@@ -18,6 +18,24 @@ type Receipt struct {
 	EnergyFee         int64 `json:"energyFee"`
 	OriginEnergyUsage int64 `json:"originEnergyUsage"`
 	EnergyUsageTotal  int64 `json:"energyUsageTotal"`
+	// Result/contractResult/logs are the execution-side fields returned by
+	// gettransactioninfobyid. They are optional because older bandwidth-only fixtures do
+	// not carry them.
+	Result          string       `json:"result,omitempty"`
+	ContractResult  []string     `json:"contractResult,omitempty"`
+	ContractAddress string       `json:"contractAddress,omitempty"`
+	Logs            []ReceiptLog `json:"logs,omitempty"`
+	// StorageWrites is populated only by an archive/state-delta capture. TronGrid's
+	// transaction-info endpoint does not expose it, so an absent map means "unverified",
+	// not an empty delta.
+	StorageWrites map[string]map[string]string `json:"storageWrites,omitempty"`
+}
+
+// ReceiptLog is the stable JSON form of protocol.TransactionInfo.Log.
+type ReceiptLog struct {
+	Address string   `json:"address"`
+	Topics  []string `json:"topics"`
+	Data    string   `json:"data"`
 }
 
 // LoadReceipts reads a txID -> Receipt map (receipts.json).

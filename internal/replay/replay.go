@@ -26,6 +26,17 @@ type TxFixture struct {
 	TxID       string   `json:"txID"`
 	RawDataHex string   `json:"rawDataHex"`
 	Signatures []string `json:"signatures"`
+	// Ret is the execution result attached to a block transaction. Older fixtures (before
+	// java-tron began returning it from the block endpoint) leave it empty; modern blocks
+	// include one entry per contract and need it for the canonical txTrieRoot.
+	Ret []TxResultFixture `json:"ret,omitempty"`
+}
+
+// TxResultFixture is the JSON-safe subset of protocol.Transaction.Result returned by
+// TronGrid's getblockbynum endpoint.
+type TxResultFixture struct {
+	Ret         string `json:"ret,omitempty"`
+	ContractRet string `json:"contractRet"`
 }
 
 // BlockFixture is one captured block plus its on-chain id/root (the oracle values).
@@ -87,6 +98,23 @@ func (tf TxFixture) BuildTx() (*core.Transaction, error) {
 			return nil, fmt.Errorf("replay: tx %s signature: %w", tf.TxID, err)
 		}
 		full.Signature = append(full.Signature, sb)
+	}
+	for _, result := range tf.Ret {
+		contractRet, ok := core.Transaction_ResultContractResult_value[result.ContractRet]
+		if !ok {
+			return nil, fmt.Errorf("replay: tx %s unknown contractRet %q", tf.TxID, result.ContractRet)
+		}
+		retCode := core.Transaction_Result_SUCESS
+		if result.Ret != "" {
+			value, ok := core.Transaction_ResultCode_value[result.Ret]
+			if !ok {
+				return nil, fmt.Errorf("replay: tx %s unknown ret %q", tf.TxID, result.Ret)
+			}
+			retCode = core.Transaction_ResultCode(value)
+		}
+		full.Ret = append(full.Ret, &core.Transaction_Result{
+			Ret: retCode, ContractRet: core.Transaction_ResultContractResult(contractRet),
+		})
 	}
 	return full, nil
 }

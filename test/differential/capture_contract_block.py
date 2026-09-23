@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Capture one complete mainnet block and a selected contract receipt.
+
+The resulting JSON is the input to ``go test ./test/differential -run
+TestMainnetContractBlockSignoff``.  ``getblockbynum`` supplies every transaction (including
+the modern ``ret`` entries that are part of the transaction Merkle leaf); the selected
+``gettransactioninfobyid`` response supplies the execution receipt and event logs.
+
+An execution sign-off also needs the callee's historical code/storage/balances.  Public
+TronGrid endpoints expose current state, not an archive snapshot, so pass a separately
+captured ``PreState`` JSON with ``--prestate`` when available.  Without it this script still
+produces an auditable block/root fixture, but the contract execution scope is intentionally
+not expected to pass until the archive snapshot is supplied.
+
+Examples::
+
+    python3 test/differential/capture_contract_block.py --block 86495208 \
+      --tx-id 8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f \
+      --prestate /path/to/prestate.json
+
+The default endpoint is TronGrid mainnet; override it with ``TRONGRID_BASE`` for a compatible
+gateway.  Network capture is deliberately separate from the offline Go test.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+from datetime import datetime, timezone
+
+
+BASE = os.environ.get("TRONGRID_BASE", "https://api.trongrid.io/wallet").rstrip("/")
+TESTDATA = os.path.join(os.path.dirname(__file__), "testdata")
+DEFAULT_OUTPUT = os.path.join(TESTDATA, "contract_block.json")
+
+
+def call(endpoint, payload):
+    output = subprocess.check_output([
+        "curl", "-sS", "--max-time", "60", "-X", "POST", f"{BASE}/{endpoint}",
+        "-H", "Content-Type: application/json", "-d", json.dumps(payload),
+    ])
+    response = json.loads(output)
+    if response.get("Error") or response.get("error"):
+        raise RuntimeError(f"{endpoint} failed: {response}")
+    return response
+
+
+def tx_fixture(tx):
+    return {
+        "txID": tx["txID"],
+        "rawDataHex": tx["raw_data_hex"],
+        "signatures": tx.get("signature", []),
+        # Result is part of Transaction.toByteArray(), hence part of txTrieRoot.
+        "ret": [
+            {"ret": item.get("ret", ""), "contractRet": item.get("contractRet", "")}
+            for item in tx.get("ret", [])
+        ],
+    }
+
+
+def block_fixture(block):
+    header = block["block_header"]["raw_data"]
+    return {
+        "number": header.get("number", 0),
+        "blockID": block["blockID"],
+        "timestamp": header.get("timestamp", 0),
+        "parentHash": header.get("parentHash", ""),
+        "txTrieRoot": header.get("txTrieRoot", ""),
+        "witnessAddress": header.get("witness_address", ""),
+        "witnessId": header.get("witness_id", 0),
+        "version": header.get("version", 0),
+        "accountStateRoot": header.get("accountStateRoot", ""),
+        "transactions": [tx_fixture(tx) for tx in block.get("transactions", [])],
+    }
+
+
+def is_contract(tx):
+    return any(item.get("type") in ("CreateSmartContract", "TriggerSmartContract")
+               for item in tx.get("raw_data", {}).get("contract", []))
+
+
+def select_transaction(block, tx_id):
+    transactions = block.get("transactions", [])
+    if tx_id:
+        for tx in transactions:
+            if tx.get("txID", "").lower() == tx_id.lower():
+                return tx
+        raise RuntimeError(f"transaction {tx_id} is not in block {block['blockID']}")
+    for tx in transactions:
+        if is_contract(tx) and any(item.get("contractRet") == "SUCCESS"
+                                   for item in tx.get("ret", [])):
+            return tx
+    raise RuntimeError("block has no successful Create/TriggerSmartContract transaction")
+
+
+def receipt_fixture(info):
+    receipt = info.get("receipt", {})
+    logs = []
+    for log in info.get("log", []):
+        logs.append({
+            "address": log.get("address", ""),
+            "topics": log.get("topics", []),
+            "data": log.get("data", ""),
+        })
+    return {
+        "fee": info.get("fee", 0),
+        "netUsage": receipt.get("net_usage", 0),
+        "netFee": receipt.get("net_fee", 0),
+        "energyUsage": receipt.get("energy_usage", 0),
+        "energyFee": receipt.get("energy_fee", 0),
+        "originEnergyUsage": receipt.get("origin_energy_usage", 0),
+        "energyUsageTotal": receipt.get("energy_usage_total", 0),
+        "result": info.get("result", ""),
+        "contractResult": info.get("contractResult", []),
+        "contractAddress": info.get("contract_address", ""),
+        "logs": logs,
+    }
+
+
+def load_prestate(path):
+    if not path:
+        return None
+    with open(path) as source:
+        value = json.load(source)
+    # Accept either the direct PreState schema or a wrapper produced by a capture tool.
+    if "prestate" in value and isinstance(value["prestate"], dict):
+        value = value["prestate"]
+    if not isinstance(value, dict) or not isinstance(value.get("accounts"), dict):
+        raise ValueError("prestate must contain an accounts object")
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--block", type=int, help="mainnet block number (default: latest)")
+    parser.add_argument("--tx-id", help="selected contract transaction id")
+    parser.add_argument("--prestate", help="archive PreState JSON for the selected contract")
+    parser.add_argument("--output", default=DEFAULT_OUTPUT, help="fixture output path")
+    args = parser.parse_args()
+
+    block = call("getnowblock", {}) if args.block is None else call("getblockbynum", {"num": args.block})
+    selected = select_transaction(block, args.tx_id)
+    tx_id = selected["txID"]
+    info = call("gettransactioninfobyid", {"value": tx_id})
+    prestate = load_prestate(args.prestate)
+    fixture = {
+        "schemaVersion": 1,
+        "network": "mainnet",
+        "capturedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "source": {
+            "endpoint": BASE,
+            "blockNumber": block.get("block_header", {}).get("raw_data", {}).get("number", 0),
+            "blockID": block.get("blockID", ""),
+            "selectedTxID": tx_id,
+            "note": "ret entries are preserved for canonical txTrieRoot; execution requires historical PreState",
+        },
+        "block": block_fixture(block),
+        "receipts": {tx_id: receipt_fixture(info)},
+        "scope": {
+            "contractTxIDs": [tx_id],
+            "compareEnergy": False,
+            "compareReturn": bool(info.get("contractResult")),
+            "compareLogs": bool(info.get("log")),
+            "compareStorage": False,
+        },
+    }
+    if prestate is not None:
+        fixture["prestate"] = prestate
+    os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
+    with open(args.output, "w") as destination:
+        json.dump(fixture, destination, indent=2)
+        destination.write("\n")
+    print(f"wrote {args.output}: block {fixture['block']['number']}, tx {tx_id}")
+    if prestate is None:
+        print("warning: no historical prestate supplied; root is verifiable, execution scope is not expected to pass")
+
+
+if __name__ == "__main__":
+    main()

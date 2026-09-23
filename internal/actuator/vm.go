@@ -1,6 +1,7 @@
 package actuator
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/holiman/uint256"
@@ -17,12 +18,21 @@ var mainnetChainID = uint256.NewInt(728126428)
 // the execution result. M3.5b threads these into the differential fixtures; for now they
 // let the pipeline (and tests) observe what the VM did.
 type Receipt struct {
+	// TxID identifies the transaction that produced this receipt. It lets an offline
+	// mainnet fixture match receipts by identity instead of relying on positional order.
+	TxID            []byte
 	Energy          resource.Receipt
 	ContractAddress []byte // 21-byte 0x41 address (deployed addr for CreateSmartContract)
 	Return          []byte
+	Result          string // normalized SUCCESS/REVERT/fault result
+	FaultPC         int
+	FaultOp         byte
 	Reverted        bool
 	VMError         string
 	Logs            []*tvm.Log // LOG0..LOG4 events; empty when the top-level frame reverted
+	// StorageWrites is the net address -> slot -> value delta that survived the top-level
+	// execution. Reverted frames disappear before this is collected.
+	StorageWrites map[string]map[string]string
 }
 
 // vmActuator executes CreateSmartContract (create=true) and TriggerSmartContract on the
@@ -211,14 +221,63 @@ func (a vmActuator) Execute(ctx *Context) error {
 		logs = evm.Logs()
 	}
 	ctx.Receipt = &Receipt{
+		TxID:            append([]byte(nil), ctx.TxID...),
 		Energy:          bill,
 		ContractAddress: contractAddr,
 		Return:          res.Return,
+		Result:          vmResultKind(res),
+		FaultPC:         res.FaultPC,
+		FaultOp:         res.FaultOp,
 		Reverted:        reverted,
 		VMError:         errString(res.Err),
 		Logs:            logs,
+		StorageWrites:   sdb.StorageWrites(),
 	}
 	return nil
+}
+
+// vmResultKind is the receipt-side normalization shared by the differential sign-off. Keep
+// this mapping aligned with vmoracle.resultKind: java-tron exposes a coarse contract result
+// while the raw VM error remains available in VMError for diagnostics.
+func vmResultKind(res *tvm.Result) string {
+	if res.Reverted {
+		return "REVERT"
+	}
+	switch {
+	case res.Err == nil:
+		return "SUCCESS"
+	case errors.Is(res.Err, tvm.ErrOutOfEnergy):
+		return "OUT_OF_ENERGY"
+	case errors.Is(res.Err, tvm.ErrInvalidOpcode):
+		return "ILLEGAL_OPERATION"
+	case errors.Is(res.Err, tvm.ErrBadJumpDest):
+		return "BAD_JUMP_DESTINATION"
+	case errors.Is(res.Err, tvm.ErrStackUnderflow):
+		return "STACK_TOO_SMALL"
+	case errors.Is(res.Err, tvm.ErrStackOverflow):
+		return "STACK_TOO_LARGE"
+	case errors.Is(res.Err, tvm.ErrStaticStateChange):
+		return "STATE_CHANGE_IN_STATIC"
+	default:
+		return "FAULT"
+	}
+}
+
+// StorageWritesCopy returns a detached JSON-friendly copy of the receipt's storage delta.
+// Callers can safely retain it after the receipt is discarded by the block pipeline.
+func (r *Receipt) StorageWritesCopy() map[string]map[string]string {
+	if r == nil || r.StorageWrites == nil {
+		return nil
+	}
+	out := make(map[string]map[string]string, len(r.StorageWrites))
+	for addr, slots := range r.StorageWrites {
+		copySlots := make(map[string]string, len(slots))
+		for slot, value := range slots {
+			copySlots[slot] = value
+		}
+		out[addr] = copySlots
+	}
+	return out
 }
 
 func errString(err error) string {

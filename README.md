@@ -2,7 +2,11 @@
 
 A **Go implementation of a TRON full node**, protocol-compatible with the canonical Java node ([`tronprotocol/java-tron`](https://github.com/tronprotocol/java-tron)) — a client-diversity effort for the TRON network.
 
-> **Status:** early design / scaffold. Not yet a working node.
+> **Status:** milestone 1 delivered: a complete real-mainnet contract block is reconstructed,
+> root/parent-linked, and one captured contract receipt/log is differentially signed off
+> offline. This is **not yet a usable full node**; persistence/bootstrap, complete fee and
+> high-frequency transaction coverage, P2P/API sync, and shadow/Witness production hardening
+> remain subsequent milestones.
 
 ## What this is (and isn't)
 
@@ -21,6 +25,37 @@ cmd/toolkit     DB/keystore maintenance
 internal/       types, crypto, address, db, state, actuator, tvm, consensus, node, p2p, api, ...
 test/           differential replay harness + vectors
 ```
+
+## Verified milestone: real mainnet contract block
+
+The first acceptance slice is kept offline and reproducible:
+
+```sh
+make contract-signoff
+# or: go test ./test/differential -run TestMainnetContractBlockSignoff -count=1
+```
+
+`test/differential/testdata/contract_block.json` contains the complete transaction list for a
+mainnet block. The test recomputes every transaction Merkle leaf (including modern transaction
+`ret` fields), checks the block id and transaction root, links the block to its captured parent
+identity, and executes the selected USDT `TriggerSmartContract` through `Manager`/TVM. The
+captured execution result and event log match the on-chain transaction-info oracle. Energy and
+storage-delta comparisons are reported as deferred because they require an archive resource/state
+snapshot; they are not silently treated as verified.
+
+The exact signed-off and deferred dimensions are recorded in [`SCOPE.md`](SCOPE.md); this
+ledger is the boundary for milestone 1 and does not claim full-node readiness.
+
+To capture another block (network access required):
+
+```sh
+python3 test/differential/capture_contract_block.py --block <height> --tx-id <txid> \
+  --prestate <archive-prestate.json>
+```
+
+The capture script preserves the block's transaction `ret` entries so the offline root check is
+canonical. A historical `PreState` is intentionally an explicit input: current-state RPC data
+cannot prove a mid-chain execution equivalence.
 
 ## License
 

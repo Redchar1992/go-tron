@@ -1,0 +1,96 @@
+package replay
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+// ContractBlockFixture is the offline, auditable input for the first real-mainnet
+// contract-block sign-off.  Block contains the complete serialized transaction list (so the
+// txTrieRoot and block id are recomputed, never trusted); Receipts carries the oracle values
+// returned by gettransactioninfobyid for the contract transactions selected by Scope.
+//
+// PreState and ChainState are optional.  A fixture without them can still sign off block
+// roots and receipt metadata, while a fixture with both enables execution/energy replay from
+// a mid-chain snapshot.  Keeping these explicit prevents an empty local state from being
+// mistaken for historical equivalence.
+type ContractBlockFixture struct {
+	SchemaVersion int                `json:"schemaVersion"`
+	Network       string             `json:"network"`
+	CapturedAt    string             `json:"capturedAt,omitempty"`
+	Block         BlockFixture       `json:"block"`
+	Receipts      map[string]Receipt `json:"receipts"`
+	PreState      *PreState          `json:"prestate,omitempty"`
+	ChainState    *ChainState        `json:"chainstate,omitempty"`
+	Scope         ContractBlockScope `json:"scope"`
+}
+
+// ContractBlockScope controls which execution dimensions are asserted.  Result/return/log
+// checks are safe with a transaction-info fixture; energy requires historical resource state
+// and is therefore opt-in until ChainState has been captured. StorageWrites likewise needs a
+// state-delta/archive capture because TronGrid does not include storage diffs in receipts.
+type ContractBlockScope struct {
+	ContractTxIDs  []string `json:"contractTxIDs,omitempty"`
+	CompareEnergy  bool     `json:"compareEnergy"`
+	CompareReturn  bool     `json:"compareReturn"`
+	CompareLogs    bool     `json:"compareLogs"`
+	CompareStorage bool     `json:"compareStorage"`
+}
+
+// ContractDivergence is a field-level mismatch in a selected contract transaction.
+type ContractDivergence struct {
+	TxID  string `json:"txID"`
+	Field string `json:"field"`
+	Got   string `json:"got"`
+	Want  string `json:"want"`
+}
+
+// ContractBlockReport records the verifiable result of a contract-block sign-off.  A report
+// can be green while Unverified is non-zero: those are dimensions deliberately deferred by
+// Scope (for example energy before the chainstate fixture exists), not silently passed.
+type ContractBlockReport struct {
+	BlockNumber      int64                `json:"blockNumber"`
+	BlockID          string               `json:"blockID"`
+	RootMatched      bool                 `json:"rootMatched"`
+	ParentLinked     bool                 `json:"parentLinked"`
+	ContractTxs      int                  `json:"contractTxs"`
+	Checked          int                  `json:"checked"`
+	Matched          int                  `json:"matched"`
+	Unverified       int                  `json:"unverified"`
+	UnverifiedFields []string             `json:"unverifiedFields,omitempty"`
+	Divergences      []ContractDivergence `json:"divergences,omitempty"`
+}
+
+// LoadContractBlock reads a signed-off contract-block fixture.  Validation that depends on
+// protobuf reconstruction (root/id) is performed by SignoffContractBlock, not by the JSON
+// loader, so callers can inspect malformed fixtures and report the precise failure.
+func LoadContractBlock(path string) (*ContractBlockFixture, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var f ContractBlockFixture
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("replay: parse contract block %s: %w", path, err)
+	}
+	if f.SchemaVersion != 1 {
+		return nil, fmt.Errorf("replay: unsupported contract fixture schema %d", f.SchemaVersion)
+	}
+	if f.Network != "mainnet" {
+		return nil, fmt.Errorf("replay: contract fixture network %q is not mainnet", f.Network)
+	}
+	if len(f.Block.Transactions) == 0 {
+		return nil, fmt.Errorf("replay: contract fixture block %d has no transactions", f.Block.Number)
+	}
+	if f.Receipts == nil {
+		f.Receipts = map[string]Receipt{}
+	}
+	return &f, nil
+}
+
+// HexBytes is a small normalization helper shared by contract sign-off comparisons and
+// fixture capture.  The API returns both bare hex and 0x-prefixed values depending on the
+// endpoint; the protocol value is compared case-insensitively without the prefix.
+func HexBytes(value []byte) string { return hex.EncodeToString(value) }

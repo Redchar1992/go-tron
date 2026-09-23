@@ -53,6 +53,10 @@ type Manager struct {
 	lenient       bool         // replay-provisioning: auto-fund missing TransferContract owners
 	receiptSink   func(blockNum int64, receipts []*actuator.Receipt)
 	stateProvider actuator.StateProvider
+	// replayFilter narrows execution for a mid-chain differential fixture to the transactions
+	// whose historical pre-state was captured. Block roots are still checked over the complete
+	// transaction list; skipped transactions are an explicit scope choice, not a silent no-op.
+	replayFilter func(*core.Transaction) bool
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
@@ -83,6 +87,11 @@ func (m *Manager) SetReceiptSink(fn func(blockNum int64, receipts []*actuator.Re
 // (default) means genesis-contiguous replay, where all state is built by the replay.
 func (m *Manager) SetStateProvider(p actuator.StateProvider) { m.stateProvider = p }
 
+// SetReplayExecutionFilter limits transaction execution during a diagnostic replay. It is
+// intended for a contract-block sign-off where the fixture has state for one or a few target
+// transactions but not for every unrelated transaction in the same mainnet block.
+func (m *Manager) SetReplayExecutionFilter(fn func(*core.Transaction) bool) { m.replayFilter = fn }
+
 // EnableReplayProvisioning makes processBlock auto-fund TransferContract owners that are
 // missing or underfunded. It is for differential replay starting from a non-genesis
 // block, where full prior state is unavailable: it lets the pipeline exercise real dense
@@ -103,6 +112,22 @@ func (m *Manager) Start(root *core.Block) error {
 	if err := m.khaos.Start(root); err != nil {
 		return fmt.Errorf("manager: seed khaos: %w", err)
 	}
+	return m.finishStart(root)
+}
+
+// StartAt seeds a mid-chain replay from a trusted snapshot identity. The snapshot block
+// header may be synthetic (fixtures often omit the full parent header), but parentID is the
+// real on-chain hash and is used to link the first block pushed after the snapshot. This is
+// deliberately separate from Start so normal node bootstrap always recomputes its genesis
+// id from bytes.
+func (m *Manager) StartAt(root *core.Block, id []byte) error {
+	if err := m.khaos.StartWithID(root, id); err != nil {
+		return fmt.Errorf("manager: seed khaos snapshot: %w", err)
+	}
+	return m.finishStart(root)
+}
+
+func (m *Manager) finishStart(root *core.Block) error {
 	ts := root.GetBlockHeader().GetRawData().GetTimestamp()
 	if err := m.state.Properties.SaveLatestBlockHeaderTimestamp(ts); err != nil {
 		return fmt.Errorf("manager: seed header timestamp: %w", err)
@@ -307,6 +332,9 @@ func (m *Manager) processBlock(b *core.Block) error {
 	}
 	var receipts []*actuator.Receipt
 	for i, tx := range b.GetTransactions() {
+		if m.replayFilter != nil && !m.replayFilter(tx) {
+			continue
+		}
 		if m.lenient {
 			if err := m.provisionReplay(tx); err != nil {
 				return fmt.Errorf("manager: block %d tx %d provision: %w", block.Number(b), i, err)

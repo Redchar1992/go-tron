@@ -2,6 +2,7 @@ package actuator
 
 import (
 	"bytes"
+	"encoding/hex"
 	"testing"
 
 	"google.golang.org/protobuf/types/known/anypb"
@@ -141,6 +142,9 @@ func TestVMDeployAndTriggerPersists(t *testing.T) {
 	if trig.Receipts[0].Reverted {
 		t.Fatalf("trigger reverted: %s", trig.Receipts[0].VMError)
 	}
+	if got := trig.Receipts[0].StorageWrites[hex.EncodeToString(addr)][hex.EncodeToString(slot0[:])]; got != "000000000000000000000000000000000000000000000000000000000000002a" {
+		t.Fatalf("storage receipt delta = %q, want slot 0 -> 42", got)
+	}
 
 	v, present, err := st.Storage.Get(addr, slot0)
 	if err != nil {
@@ -167,6 +171,9 @@ func TestVMRevertRollsBack(t *testing.T) {
 
 	if !rec.Reverted {
 		t.Fatal("expected reverted trigger")
+	}
+	if len(rec.StorageWrites) != 0 {
+		t.Fatalf("reverted receipt reported storage writes: %v", rec.StorageWrites)
 	}
 	if _, present, _ := st.Storage.Get(addr, slot0); present {
 		t.Fatal("storage write survived a revert")

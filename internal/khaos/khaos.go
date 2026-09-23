@@ -58,9 +58,21 @@ func (k *KhaosDB) Start(root *core.Block) error {
 	if err != nil {
 		return err
 	}
+	return k.StartWithID(root, id)
+}
+
+// StartWithID seeds the tree from a snapshot block whose canonical id is already known.
+// Mid-chain replay fixtures commonly carry the target block's parent id but not the full
+// parent header, so recomputing that id from a synthetic header would be incorrect. The
+// supplied id is treated as the trusted snapshot identity; future Push calls still verify
+// their own block ids normally.
+func (k *KhaosDB) StartWithID(root *core.Block, id []byte) error {
+	if len(id) != block.HashLen {
+		return errors.New("khaos: snapshot id must be 32 bytes")
+	}
 	node := &KBlock{
 		Block:    root,
-		ID:       id,
+		ID:       append([]byte(nil), id...),
 		ParentID: block.ParentHash(root),
 		Num:      block.Number(root),
 	}

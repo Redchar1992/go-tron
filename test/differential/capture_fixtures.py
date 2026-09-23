@@ -76,6 +76,14 @@ def to_fixture(b):
             "txID": tx["txID"],
             "rawDataHex": tx["raw_data_hex"],
             "signatures": tx.get("signature", []),
+            # Modern java-tron includes execution results in the block transaction.  They
+            # are part of the protobuf transaction used by txTrieRoot; preserve them rather
+            # than reconstructing a root from raw_data + signatures only.  Older endpoints
+            # may omit ret, in which case the empty list keeps legacy fixtures unchanged.
+            "ret": [
+                {"ret": item.get("ret", ""), "contractRet": item.get("contractRet", "")}
+                for item in tx.get("ret", [])
+            ],
         })
     return {
         "number": h.get("number", 0),

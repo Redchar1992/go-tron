@@ -1,6 +1,8 @@
 package actuator
 
 import (
+	"encoding/hex"
+
 	"github.com/holiman/uint256"
 
 	"github.com/Redchar1992/go-tron/internal/crypto"
@@ -48,15 +50,19 @@ type StateProvider interface {
 // storage slots) are pulled lazily from the node stores; the *Dirty flags mark what Flush
 // must write back.
 type vmAccount struct {
-	balance    uint256.Int
-	nonce      uint64
-	code       []byte
-	storage    map[[32]byte][32]byte // loaded-clean AND written slots
-	loadedSlot map[[32]byte]bool     // slots already looked up (so absence is cached)
-	dirtySlot  map[[32]byte]bool     // slots Flush must persist
-	balDirty   bool
-	codeDirty  bool
-	exists     bool
+	balance uint256.Int
+	nonce   uint64
+	code    []byte
+	storage map[[32]byte][32]byte // loaded-clean AND written slots
+	// originalStorage records the value observed on the first access to a slot.  It lets
+	// the receipt path expose a net storage delta without walking the backing store after
+	// execution (and without leaking writes from a reverted snapshot).
+	originalStorage map[[32]byte][32]byte
+	loadedSlot      map[[32]byte]bool // slots already looked up (so absence is cached)
+	dirtySlot       map[[32]byte]bool // slots Flush must persist
+	balDirty        bool
+	codeDirty       bool
+	exists          bool
 }
 
 func newVMStateDB(st *state.State, provider StateProvider) *vmStateDB {
@@ -78,6 +84,10 @@ func (a *vmAccount) clone() *vmAccount {
 	for k, v := range a.storage {
 		c.storage[k] = v
 	}
+	c.originalStorage = make(map[[32]byte][32]byte, len(a.originalStorage))
+	for k, v := range a.originalStorage {
+		c.originalStorage[k] = v
+	}
 	c.loadedSlot = make(map[[32]byte]bool, len(a.loadedSlot))
 	for k := range a.loadedSlot {
 		c.loadedSlot[k] = true
@@ -97,9 +107,10 @@ func (s *vmStateDB) load(addr []byte) *vmAccount {
 		return a
 	}
 	a := &vmAccount{
-		storage:    make(map[[32]byte][32]byte),
-		loadedSlot: make(map[[32]byte]bool),
-		dirtySlot:  make(map[[32]byte]bool),
+		storage:         make(map[[32]byte][32]byte),
+		originalStorage: make(map[[32]byte][32]byte),
+		loadedSlot:      make(map[[32]byte]bool),
+		dirtySlot:       make(map[[32]byte]bool),
 	}
 	if acct, err := s.st.Accounts.Get(addr); err == nil {
 		a.balance.SetUint64(uint64(acct.GetBalance()))
@@ -199,24 +210,59 @@ func (s *vmStateDB) GetStorage(addr []byte, key [32]byte) ([32]byte, bool) {
 	a.loadedSlot[key] = true
 	if v, present, err := s.st.Storage.Get(addr, key); err == nil && present {
 		a.storage[key] = v
+		a.originalStorage[key] = v
 		return v, true
 	}
 	if s.provider != nil {
 		if v, ok := s.provider.Storage(addr, key); ok {
 			a.storage[key] = v
+			a.originalStorage[key] = v
 			return v, true
 		}
 	}
+	// Remember an absent slot as an observed zero value.  A subsequent SetStorage to zero
+	// is therefore correctly identified as a no-op, while a non-zero write is reported. The
+	// trie observes a zero word for both an absent slot and a cleared slot.
+	a.originalStorage[key] = [32]byte{}
 	return [32]byte{}, false
 }
 
 // SetStorage writes a storage slot into the working copy and marks it for persistence.
 func (s *vmStateDB) SetStorage(addr []byte, key [32]byte, value [32]byte) {
 	a := s.load(addr)
+	if !a.loadedSlot[key] {
+		// Capture the pre-write value before replacing it.  SetStorage is also used by
+		// contracts that never SLOAD the slot first.
+		_, _ = s.GetStorage(addr, key)
+	}
 	a.storage[key] = value
 	a.loadedSlot[key] = true
 	a.dirtySlot[key] = true
 	a.exists = true
+}
+
+// StorageWrites returns the net storage delta from the successful top-level execution.
+// The returned keys are lowercase hex (21-byte address, 32-byte slot and value), matching
+// the vmoracle wire schema.  Reverted frames disappear when RevertToSnapshot restores the
+// dirty layer, so this method cannot report writes that did not survive the transaction.
+func (s *vmStateDB) StorageWrites() map[string]map[string]string {
+	out := make(map[string]map[string]string)
+	for addr, a := range s.dirty {
+		for slot := range a.dirtySlot {
+			before := a.originalStorage[slot]
+			after := a.storage[slot]
+			if before == after {
+				continue
+			}
+			if out[hex.EncodeToString([]byte(addr))] == nil {
+				out[hex.EncodeToString([]byte(addr))] = make(map[string]string)
+			}
+			// Deleting a slot is represented as the all-zero word, which is how the
+			// chain's storage trie observes a cleared value.
+			out[hex.EncodeToString([]byte(addr))][hex.EncodeToString(slot[:])] = hex.EncodeToString(after[:])
+		}
+	}
+	return out
 }
 
 // Snapshot clones the dirty layer and returns its index (matches MemStateDB semantics).
