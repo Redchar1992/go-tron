@@ -32,8 +32,10 @@ make contract-signoff
   it is not an archive proof for an arbitrary historical height. An archive `PreState` is an
   explicit input to `capture_contract_block.py` for subsequent sign-offs.
 
-## Not part of this milestone
+## Follow-up milestones
 
-Persistent database/bootstrap, complete fee and high-frequency transaction coverage, live P2P
-sync/API serving, and shadow/Witness production hardening are later milestones and are not
-claimed by this ledger.
+The first clean-restart persistence slice is implemented outside this contract-block ledger:
+`Node.Stop` flushes open canonical sessions and records `meta/chain/head`, while startup restores
+that head after checking `meta/chain/root`. It is intentionally not crash-atomic solidification.
+Complete fee and high-frequency transaction coverage, live P2P sync/API serving, and
+shadow/Witness production hardening are later milestones and are not claimed by this ledger.

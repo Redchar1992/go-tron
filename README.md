@@ -2,11 +2,12 @@
 
 A **Go implementation of a TRON full node**, protocol-compatible with the canonical Java node ([`tronprotocol/java-tron`](https://github.com/tronprotocol/java-tron)) — a client-diversity effort for the TRON network.
 
-> **Status:** milestone 1 delivered: a complete real-mainnet contract block is reconstructed,
-> root/parent-linked, and one captured contract receipt/log is differentially signed off
-> offline. This is **not yet a usable full node**; persistence/bootstrap, complete fee and
-> high-frequency transaction coverage, P2P/API sync, and shadow/Witness production hardening
-> remain subsequent milestones.
+> **Status:** milestone 1 is signed off: a complete real-mainnet contract block is reconstructed,
+> root/parent-linked, and one captured contract receipt/log/storage delta is differentially
+> signed off offline. The first persistence slice is now delivered too: a clean `Node.Stop`
+> flushes applied state and the canonical head, and a subsequent start restores both. This is
+> **not yet a usable full node**; crash-atomic solidification, complete fee and high-frequency
+> transaction coverage, P2P/API sync, and shadow/Witness production hardening remain.
 
 ## What this is (and isn't)
 
@@ -52,6 +53,22 @@ make oracle-contract-block
 
 The exact signed-off and deferred dimensions are recorded in [`SCOPE.md`](SCOPE.md); this
 ledger is the boundary for milestone 1 and does not claim full-node readiness.
+
+## Incremental slice: clean restart persistence
+
+The node now persists two internal markers in the configured KV store: the genesis identity
+(`meta/chain/root`) and the latest cleanly persisted canonical head (`meta/chain/head`). On a
+clean stop, open revoking sessions are committed before the head marker is written. On restart,
+the configured genesis is checked against the root marker and the durable head is seeded into
+`Manager` so state reads and the next block continue from the same tip.
+
+This is deliberately **not** a crash-consistency claim: state writes and the head marker are not
+yet one atomic journal/solidification record, and a process killed during shutdown still needs a
+recovery protocol. The restart acceptance test is:
+
+```sh
+go test ./internal/node -run TestNodePersistsAppliedHeadAndStateAcrossRestart -count=1
+```
 
 To capture another block (network access required):
 

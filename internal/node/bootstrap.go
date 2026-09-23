@@ -16,6 +16,11 @@ import (
 // lets a process restart reconstruct Manager without trusting an external RPC.
 var chainRootKey = []byte("meta/chain/root")
 
+// chainHeadKey stores the latest cleanly persisted canonical head. The root marker remains
+// the configured genesis identity; keeping both lets bootstrap validate genesis while restoring
+// durable state at a later head.
+var chainHeadKey = []byte("meta/chain/head")
+
 var deterministicProto = proto.MarshalOptions{Deterministic: true}
 
 func persistChainRoot(store db.KV, root *core.Block) error {
@@ -27,33 +32,49 @@ func persistChainRoot(store db.KV, root *core.Block) error {
 }
 
 func loadChainRoot(store db.KV) (*core.Block, error) {
-	encoded, err := store.Get(chainRootKey)
+	return loadPersistedBlock(store, chainRootKey, "chain root")
+}
+
+func loadChainHead(store db.KV) (*core.Block, error) {
+	return loadPersistedBlock(store, chainHeadKey, "chain head")
+}
+
+func loadPersistedBlock(store db.KV, key []byte, name string) (*core.Block, error) {
+	encoded, err := store.Get(key)
 	if err != nil {
 		if err == db.ErrNotFound {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("node: read chain root: %w", err)
+		return nil, fmt.Errorf("node: read %s: %w", name, err)
 	}
-	root := new(core.Block)
-	if err := proto.Unmarshal(encoded, root); err != nil {
-		return nil, fmt.Errorf("node: decode chain root: %w", err)
+	stored := new(core.Block)
+	if err := proto.Unmarshal(encoded, stored); err != nil {
+		return nil, fmt.Errorf("node: decode %s: %w", name, err)
 	}
-	if root.GetBlockHeader() == nil || root.GetBlockHeader().GetRawData() == nil {
-		return nil, fmt.Errorf("node: persisted chain root has no header")
+	if stored.GetBlockHeader() == nil || stored.GetBlockHeader().GetRawData() == nil {
+		return nil, fmt.Errorf("node: persisted %s has no header", name)
 	}
-	if err := validateBlock(root); err != nil {
-		return nil, fmt.Errorf("node: persisted chain root: %w", err)
+	if err := validateBlock(stored); err != nil {
+		return nil, fmt.Errorf("node: persisted %s: %w", name, err)
 	}
-	if _, err := block.ID(root); err != nil {
-		return nil, fmt.Errorf("node: persisted chain root id: %w", err)
+	if _, err := block.ID(stored); err != nil {
+		return nil, fmt.Errorf("node: persisted %s id: %w", name, err)
 	}
-	return root, nil
+	return stored, nil
 }
 
-// bootstrapChain initializes a configured fresh chain or restores the persisted root.
+func persistChainHead(store db.KV, head *core.Block) error {
+	encoded, err := deterministicProto.Marshal(head)
+	if err != nil {
+		return fmt.Errorf("node: marshal chain head: %w", err)
+	}
+	return store.Put(chainHeadKey, encoded)
+}
+
+// bootstrapChain initializes a configured fresh chain or restores the persisted canonical head.
 // It intentionally does not pretend to recover an uncommitted head: Manager's revoking
-// sessions are still memory-only until solidification is implemented. A persisted root
-// therefore always corresponds to the durable base state.
+// sessions are still memory-only until clean shutdown commits them. The root marker remains
+// the durable genesis identity, while the head marker points at the latest cleanly persisted tip.
 func (n *Node) bootstrapChain() error {
 	root, err := loadChainRoot(n.committed)
 	if err != nil {
@@ -77,10 +98,17 @@ func (n *Node) bootstrapChain() error {
 				return fmt.Errorf("node: configured genesis does not match persisted chain root (got %x want %x)", gotID, wantID)
 			}
 		}
-		if err := n.manager.Start(root); err != nil {
-			return fmt.Errorf("node: restore chain root: %w", err)
+		head, err := loadChainHead(n.committed)
+		if err != nil {
+			return err
 		}
-		n.log.Info("node: restored chain root", "number", block.Number(root), "id", fmt.Sprintf("%x", mustBlockID(root)))
+		if head == nil {
+			head = root // backward-compatible with databases created before head persistence
+		}
+		if err := n.manager.Start(head); err != nil {
+			return fmt.Errorf("node: restore chain head: %w", err)
+		}
+		n.log.Info("node: restored durable head", "number", block.Number(head), "id", fmt.Sprintf("%x", mustBlockID(head)))
 		return nil
 	}
 
@@ -95,6 +123,9 @@ func (n *Node) bootstrapChain() error {
 	if err := persistChainRoot(n.committed, root); err != nil {
 		return fmt.Errorf("node: persist chain root: %w", err)
 	}
+	if err := persistChainHead(n.committed, root); err != nil {
+		return fmt.Errorf("node: persist chain head: %w", err)
+	}
 	n.log.Info("node: initialized genesis", "number", block.Number(root), "id", fmt.Sprintf("%x", mustBlockID(root)))
 	return nil
 }
@@ -107,3 +138,6 @@ func mustBlockID(b *core.Block) []byte {
 // GenesisRootKey is exposed for tooling that needs to inspect the durable chain marker.
 // Callers should treat the key as opaque and use loadChainRoot through Node startup.
 func GenesisRootKey() []byte { return append([]byte(nil), chainRootKey...) }
+
+// ChainHeadKey is exposed for tooling that inspects the durable canonical head marker.
+func ChainHeadKey() []byte { return append([]byte(nil), chainHeadKey...) }

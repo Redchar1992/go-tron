@@ -11,9 +11,10 @@
 // Invariant: len(m.applied) == m.db.Depth() == number of blocks applied above the
 // committed base, and m.applied is exactly the current head's branch above that base.
 //
-// M2 scope: solidification/flush-to-base (driven by the DPoS solid block) is deferred,
-// so applied blocks stay in revoking sessions rather than flushing to the base KV. Fee /
-// energy accounting is deferred (see internal/actuator). The consensus property M2
+// M2 scope: live solidification/flush-to-base (driven by the DPoS solid block) is deferred,
+// so applied blocks stay in revoking sessions during normal operation rather than flushing to
+// the base KV. A clean Node shutdown can explicitly commit that branch for restart persistence.
+// Fee / energy accounting is deferred (see internal/actuator). The consensus property M2
 // verifies is ROOT equivalence: our recomputed txTrieRoot and block id equal the real
 // mainnet block's, for every replayed block.
 //
@@ -102,6 +103,20 @@ func (m *Manager) EnableReplayProvisioning() { m.lenient = true }
 
 // Head returns the current chain tip node, or nil before InitGenesis.
 func (m *Manager) Head() *khaos.KBlock { return m.khaos.Head() }
+
+// CommitApplied flushes the canonical branch's open revoking sessions into the committed
+// database. A live Manager keeps these sessions open so fork switching can revoke them; a
+// clean Node shutdown calls this after services stop, making the current head's state durable
+// before its block header is persisted. It is deliberately not called by PushBlock.
+func (m *Manager) CommitApplied() error {
+	for m.db.Depth() > 0 {
+		if _, err := m.db.Commit(); err != nil {
+			return fmt.Errorf("manager: commit applied state: %w", err)
+		}
+	}
+	m.applied = nil
+	return nil
+}
 
 // Start seeds KhaosDB with a root block (genesis or a snapshot block) as the head,
 // without touching account state, and records the root's header timestamp as

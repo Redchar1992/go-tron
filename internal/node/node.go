@@ -109,22 +109,45 @@ func (n *Node) Start(ctx context.Context) error {
 // Stop tears subsystems down in reverse order. Best-effort; logs and continues.
 func (n *Node) Stop() error {
 	n.log.Info("node: stopping")
+	var stopErr error
 	if err := n.api.Stop(); err != nil {
 		n.log.Error("api stop", "err", err)
+		stopErr = err
 	}
 	if err := n.p2p.Stop(); err != nil {
 		n.log.Error("p2p stop", "err", err)
+		if stopErr == nil {
+			stopErr = err
+		}
 	}
 	if n.committed != nil {
+		if n.manager != nil {
+			if err := n.manager.CommitApplied(); err != nil {
+				n.log.Error("persist applied state", "err", err)
+				if stopErr == nil {
+					stopErr = err
+				}
+			} else if head := n.manager.Head(); head != nil {
+				if err := persistChainHead(n.committed, head.Block); err != nil {
+					n.log.Error("persist chain head", "err", err)
+					if stopErr == nil {
+						stopErr = err
+					}
+				}
+			}
+		}
 		if err := n.committed.Close(); err != nil {
 			n.log.Error("storage close", "err", err)
+			if stopErr == nil {
+				stopErr = err
+			}
 		}
 		n.committed = nil
 		n.database = nil
 		n.manager = nil
 	}
 	n.log.Info("node: stopped")
-	return nil
+	return stopErr
 }
 
 // Manager returns the chain manager constructed during Start, or nil before Start.
