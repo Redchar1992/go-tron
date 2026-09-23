@@ -7,7 +7,7 @@
     "blockTag": "latest",
     "blockNumber": 86495208,
     "blockID": "000000000527cfe8b6a608a53f567089b3792c7124280028ca61273a5c7a4eeb",
-    "note": "first successful USDT TriggerSmartContract in latest block; code/storage captured at latest (target is first same-contract call) ; energy intentionally deferred until chainstate capture"
+    "note": "first successful USDT TriggerSmartContract in latest block; code/storage captured at latest (target is first same-contract call); storage delta cross-checked with java-tron oracle; energy intentionally deferred until chainstate capture"
   },
   "block": {
     "number": 86495208,
@@ -7281,7 +7281,13 @@
           ],
           "data": "000000000000000000000000000000000000000000000000000000011e1a3000"
         }
-      ]
+      ],
+      "storageWrites": {
+        "41a614f803b6fd780986a42c78ec9c7f77e6ded13c": {
+          "9394a60b133629284ac9eedff59153fab66f44a29c82ff14810c9c98552d1b88": "00000000000000000000000000000000000000000000000000003550cd43ef26",
+          "c78c94e4fde2a78b6b8aabca75d379f3d629275cddc06ef3d80efcc4077277a3": "000000000000000000000000000000000000000000000000000000011e1a3000"
+        }
+      }
     }
   },
   "prestate": {
@@ -7307,6 +7313,7 @@
     ],
     "compareEnergy": false,
     "compareReturn": true,
-    "compareLogs": true
+    "compareLogs": true,
+    "compareStorage": true
   }
 }

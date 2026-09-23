@@ -16,7 +16,8 @@ Examples::
 
     python3 test/differential/capture_contract_block.py --block 86495208 \
       --tx-id 8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f \
-      --prestate /path/to/prestate.json
+      --prestate /path/to/prestate.json --storage-writes /path/to/storage.json \
+      --chainstate /path/to/chainstate.json --compare-energy
 
 The default endpoint is TronGrid mainnet; override it with ``TRONGRID_BASE`` for a compatible
 gateway.  Network capture is deliberately separate from the offline Go test.
@@ -130,11 +131,36 @@ def load_prestate(path):
     return value
 
 
+def load_json_object(path, description):
+    with open(path) as source:
+        value = json.load(source)
+    if not isinstance(value, dict):
+        raise ValueError(f"{description} must be a JSON object")
+    return value
+
+
+def load_storage_writes(path, tx_id):
+    value = load_json_object(path, "storage writes")
+    # Accept a direct address -> slot -> value map, a txID -> map capture, or a wrapper
+    # containing `storageWrites` so the java-tron oracle output can be passed through.
+    if "storageWrites" in value and isinstance(value["storageWrites"], dict):
+        value = value["storageWrites"]
+    elif tx_id in value and isinstance(value[tx_id], dict):
+        value = value[tx_id]
+    if not all(isinstance(slots, dict) for slots in value.values()):
+        raise ValueError("storage writes must map addresses to slot/value objects")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--block", type=int, help="mainnet block number (default: latest)")
     parser.add_argument("--tx-id", help="selected contract transaction id")
     parser.add_argument("--prestate", help="archive PreState JSON for the selected contract")
+    parser.add_argument("--chainstate", help="archive ChainState JSON for the selected block parent")
+    parser.add_argument("--storage-writes", help="java-tron/state-trace storage delta JSON")
+    parser.add_argument("--compare-energy", action="store_true",
+                        help="enable energy comparison (requires a matching ChainState)")
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help="fixture output path")
     args = parser.parse_args()
 
@@ -143,6 +169,10 @@ def main():
     tx_id = selected["txID"]
     info = call("gettransactioninfobyid", {"value": tx_id})
     prestate = load_prestate(args.prestate)
+    chainstate = load_json_object(args.chainstate, "chainstate") if args.chainstate else None
+    storage_writes = load_storage_writes(args.storage_writes, tx_id) if args.storage_writes else None
+    if args.compare_energy and chainstate is None:
+        raise ValueError("--compare-energy requires --chainstate")
     fixture = {
         "schemaVersion": 1,
         "network": "mainnet",
@@ -161,11 +191,16 @@ def main():
             "compareEnergy": False,
             "compareReturn": bool(info.get("contractResult")),
             "compareLogs": bool(info.get("log")),
-            "compareStorage": False,
+            "compareStorage": storage_writes is not None,
         },
     }
     if prestate is not None:
         fixture["prestate"] = prestate
+    if chainstate is not None:
+        fixture["chainstate"] = chainstate
+    if storage_writes is not None:
+        fixture["receipts"][tx_id]["storageWrites"] = storage_writes
+    fixture["scope"]["compareEnergy"] = args.compare_energy
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "w") as destination:
         json.dump(fixture, destination, indent=2)

@@ -15,6 +15,11 @@ import (
 // MapProvider satisfies actuator.StateProvider structurally (its methods use only builtin
 // types), so this package needs no dependency on internal/actuator.
 type PreState struct {
+	// Number/BlockID identify the state height when the snapshot came from an archive source.
+	// They are optional for legacy/latest-state fixtures, but SignoffContractBlock validates
+	// them whenever present so a state from the wrong height cannot be accepted accidentally.
+	Number   int64                 `json:"number,omitempty"`
+	BlockID  string                `json:"blockID,omitempty"`
 	Accounts map[string]PreAccount `json:"accounts"` // hex 0x41 address -> account pre-state
 }
 

@@ -39,9 +39,16 @@ make contract-signoff
 mainnet block. The test recomputes every transaction Merkle leaf (including modern transaction
 `ret` fields), checks the block id and transaction root, links the block to its captured parent
 identity, and executes the selected USDT `TriggerSmartContract` through `Manager`/TVM. The
-captured execution result and event log match the on-chain transaction-info oracle. Energy and
-storage-delta comparisons are reported as deferred because they require an archive resource/state
-snapshot; they are not silently treated as verified.
+captured execution result and event log match the on-chain transaction-info oracle. The storage
+delta also matches the pinned java-tron replay oracle over the captured state. Energy comparison
+is still reported as deferred because it requires an archive resource/state snapshot; it is not
+silently treated as verified.
+
+The Java cross-check is intentionally gated because it starts Gradle/JDK tooling:
+
+```sh
+make oracle-contract-block
+```
 
 The exact signed-off and deferred dimensions are recorded in [`SCOPE.md`](SCOPE.md); this
 ledger is the boundary for milestone 1 and does not claim full-node readiness.
@@ -56,6 +63,17 @@ python3 test/differential/capture_contract_block.py --block <height> --tx-id <tx
 The capture script preserves the block's transaction `ret` entries so the offline root check is
 canonical. A historical `PreState` is intentionally an explicit input: current-state RPC data
 cannot prove a mid-chain execution equivalence.
+
+For an archive JSON-RPC endpoint, capture parent-height code/storage with:
+
+```sh
+python3 test/differential/capture_archive_prestate.py --rpc <archive-jsonrpc> \
+  --block <parent-height> --block-id <parent-id> --address <41-address> \
+  --slot <41-address>:<32-byte-slot> --output prestate.json
+```
+
+The slot list and the separate `ChainState` resource snapshot are intentional: a generic archive
+RPC cannot infer every TVM storage read or historical staking/resource field safely.
 
 ## License
 

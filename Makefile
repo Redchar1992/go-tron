@@ -3,7 +3,7 @@ COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 PKG     := github.com/Redchar1992/go-tron/internal/version
 LDFLAGS := -X $(PKG).Version=$(VERSION) -X $(PKG).GitCommit=$(COMMIT)
 
-.PHONY: build run test vet fmt fmtcheck tidy clean oracle-ping oracle-corpus oracle-mainnet oracle-mainnet-live capture-mainnet-corpus capture-mainnet-live capture-contract-block contract-signoff
+.PHONY: build run test vet fmt fmtcheck tidy clean oracle-ping oracle-corpus oracle-mainnet oracle-mainnet-live oracle-contract-block capture-mainnet-corpus capture-mainnet-live capture-contract-block capture-archive-prestate contract-signoff
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/gotron ./cmd/gotron
@@ -41,6 +41,9 @@ oracle-mainnet:
 oracle-mainnet-live:
 	@JTRON_ORACLE_INTEGRATION=1 go test -run 'TestJavaOracleMainnetLiveFixture' -count=1 ./internal/vmoracle
 
+oracle-contract-block:
+	@JTRON_ORACLE_INTEGRATION=1 go test -run 'TestJavaOracleMainnetContractBlock' -count=1 ./internal/vmoracle
+
 capture-mainnet-corpus:
 	@python3 test/differential/capture_contract_corpus.py
 
@@ -49,6 +52,9 @@ capture-mainnet-live:
 
 capture-contract-block:
 	@python3 test/differential/capture_contract_block.py
+
+capture-archive-prestate:
+	@python3 test/differential/capture_archive_prestate.py
 
 contract-signoff:
 	@go test ./test/differential -run TestMainnetContractBlockSignoff -count=1

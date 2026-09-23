@@ -43,6 +43,12 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		return report, err
 	}
 	report.RootMatched = true
+	if f.PreState != nil && f.PreState.Number != 0 && f.PreState.Number != f.Block.Number-1 {
+		return report, fmt.Errorf("node: prestate height %d does not match block parent %d", f.PreState.Number, f.Block.Number-1)
+	}
+	if f.ChainState != nil && f.ChainState.Number != 0 && f.ChainState.Number != f.Block.Number-1 {
+		return report, fmt.Errorf("node: chainstate height %d does not match block parent %d", f.ChainState.Number, f.Block.Number-1)
+	}
 
 	parent, err := hex.DecodeString(f.Block.ParentHash)
 	if err != nil || len(parent) != block.HashLen {

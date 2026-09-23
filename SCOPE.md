@@ -13,6 +13,8 @@ This ledger describes the first verifiable milestone only. It is intentionally n
   `8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f3`) executes through the
   production actuator/TVM path. Its normalized result and event log match the captured
   `gettransactioninfobyid` oracle.
+- Its net storage delta matches the pinned java-tron oracle when the gated integration check is
+  run with `JTRON_ORACLE_INTEGRATION=1`.
 
 Run the acceptance test with:
 
@@ -24,8 +26,8 @@ make contract-signoff
 
 - Energy usage/fee and origin-energy accounting for the selected transaction: no historical
   resource (`ChainState`) snapshot is committed yet.
-- Storage-write equality: the current fixture carries the VM's historical code/storage bring-up
-  data but no independently captured on-chain state-delta oracle.
+- On-chain storage-delta provenance: the fixture's storage map is independently checked by
+  java-tron over the captured state, but TronGrid does not expose a historical storage trace.
 - The committed pre-state was captured from the latest-state endpoint for this bring-up slice;
   it is not an archive proof for an arbitrary historical height. An archive `PreState` is an
   explicit input to `capture_contract_block.py` for subsequent sign-offs.
