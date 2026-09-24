@@ -35,15 +35,18 @@ make contract-signoff
 ## Follow-up milestones
 
 The persistence slice is implemented outside this contract-block ledger: accepted blocks are
-written to `meta/chain/journal/`, `Node.Stop` atomically flushes open canonical sessions,
-records `meta/chain/head`, and compacts the journal, while startup replays journal entries left
-by an unclean close after checking `meta/chain/root`. This is bounded crash recovery, not
-long-term solidification or a claim that corrupted journal bytes can be repaired.
+written to `meta/chain/journal/` and retained by content id under `meta/chain/blocks/`,
+`Node.Stop` atomically flushes open canonical sessions, records `meta/chain/head`, and compacts
+the journal, while startup rebuilds the durable canonical ancestry and replays journal entries
+left by an unclean close after checking `meta/chain/root`. This is bounded crash recovery plus
+historical lookup retention, not long-term solidification or a claim that corrupted journal or
+block bytes can be repaired.
 The live fee slice now covers bandwidth recovery/burn and TRX/TRC10 transfer/account-creation
 paths; contract-specific surcharges and the complete fee matrix remain open. Bounded internal
 `GTS1` peer sync and HTTP/JSON-RPC reads are implemented, but java-tron libp2p/gRPC/submission
 parity is not claimed. Signed transaction admission/relay and local block-pool inclusion now
-exist, but broad transaction-type/mempool policy and gRPC parity are not claimed. A guarded shadow monitor and Witness scheduler (including optional
-secp256k1 signing via an environment key) are implemented for private bring-up; top-27 ranking
-is available behind an explicit schedule gate, while maintenance-time rotation, HSM/KMS custody,
-transaction-pool policy, and public-network production parity remain open.
+exist, but broad transaction-type/mempool policy and gRPC parity are not claimed. A guarded
+shadow monitor and Witness scheduler (including optional secp256k1 signing via an environment
+key) are implemented for private bring-up; top-27 ranking is available behind an explicit
+schedule gate and refreshes after maintenance, while standby/isJobs election details, HSM/KMS
+custody, transaction-pool policy, and public-network production parity remain open.

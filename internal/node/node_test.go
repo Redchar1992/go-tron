@@ -268,6 +268,58 @@ func TestNodePersistsAppliedHeadAndStateAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestNodeRestoresCanonicalBlockAncestryAcrossRestart(t *testing.T) {
+	cfg := config.Default()
+	cfg.Storage.Dir = t.TempDir()
+	cfg.Storage.Engine = "pebble"
+	cfg.HTTP.Enable = false
+	cfg.GRPC.Enable = false
+	cfg.JSONRPC.Enable = false
+	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	n := New(cfg, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
+	if err := n.Start(context.Background()); err != nil {
+		t.Fatalf("initial Start: %v", err)
+	}
+	genesisID := append([]byte(nil), n.Manager().Head().ID...)
+	first := mkBlock(t, 1, genesisID, 2234)
+	if err := n.Manager().PushBlock(first); err != nil {
+		t.Fatalf("push block 1: %v", err)
+	}
+	firstID := append([]byte(nil), n.Manager().Head().ID...)
+	second := mkBlock(t, 2, firstID, 3234)
+	if err := n.Manager().PushBlock(second); err != nil {
+		t.Fatalf("push block 2: %v", err)
+	}
+	secondID := append([]byte(nil), n.Manager().Head().ID...)
+	if err := n.Stop(); err != nil {
+		t.Fatalf("first Stop: %v", err)
+	}
+
+	n = New(cfg, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
+	if err := n.Start(context.Background()); err != nil {
+		t.Fatalf("restore Start: %v", err)
+	}
+	defer n.Stop()
+	if got := n.Manager().Head(); got == nil || got.Num != 2 || !bytesEqual(got.ID, secondID) {
+		t.Fatalf("restored head = %+v, want block 2 id %x", got, secondID)
+	}
+	for number, want := range map[int64][]byte{0: genesisID, 1: firstID, 2: secondID} {
+		got, err := n.Manager().BlockByNumber(number)
+		if err != nil {
+			t.Fatalf("BlockByNumber(%d): %v", number, err)
+		}
+		id, err := block.ID(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytesEqual(id, want) {
+			t.Fatalf("BlockByNumber(%d) id = %x, want %x", number, id, want)
+		}
+	}
+}
+
 func TestNodeRejectsGenesisNetworkMismatch(t *testing.T) {
 	dir := t.TempDir()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

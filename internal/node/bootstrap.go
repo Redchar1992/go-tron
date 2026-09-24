@@ -22,6 +22,13 @@ var chainRootKey = []byte("meta/chain/root")
 // durable state at a later head.
 var chainHeadKey = []byte("meta/chain/head")
 
+// chainBlockPrefix stores every accepted block body by its content id.  Unlike the
+// pre-apply journal below, these entries survive a clean checkpoint so a restart can
+// rebuild the retained canonical ancestry instead of reducing KhaosDB to a single head.
+// Keeping the block bytes separate from state/head lets an unclean restart replay only
+// journal entries above the last durable head.
+var chainBlockPrefix = []byte("meta/chain/blocks/")
+
 // chainJournalPrefix stores accepted block bytes until their state/head pair reaches a
 // clean durable checkpoint. A crash leaves these entries for startup replay; stale entries
 // at or below the durable head are harmless and are compacted on the next clean stop.
@@ -34,7 +41,21 @@ func persistChainRoot(store db.KV, root *core.Block) error {
 	if err != nil {
 		return fmt.Errorf("node: marshal chain root: %w", err)
 	}
-	return store.Put(chainRootKey, encoded)
+	id, err := block.ID(root)
+	if err != nil {
+		return fmt.Errorf("node: chain root id: %w", err)
+	}
+	mutations := []db.Mutation{
+		{Key: chainRootKey, Value: encoded},
+		{Key: storedBlockKey(id), Value: encoded},
+	}
+	if atomic, ok := store.(db.AtomicKV); ok {
+		return atomic.Apply(mutations)
+	}
+	if err := store.Put(mutations[0].Key, mutations[0].Value); err != nil {
+		return err
+	}
+	return store.Put(mutations[1].Key, mutations[1].Value)
 }
 
 func loadChainRoot(store db.KV) (*core.Block, error) {
@@ -77,6 +98,86 @@ func persistChainHead(store db.KV, head *core.Block) error {
 	return store.Put(chainHeadKey, encoded)
 }
 
+func storedBlockKey(id []byte) []byte {
+	key := append([]byte(nil), chainBlockPrefix...)
+	return append(key, id...)
+}
+
+func loadStoredBlock(store db.KV, id []byte) (*core.Block, error) {
+	encoded, err := store.Get(storedBlockKey(id))
+	if err != nil {
+		return nil, err
+	}
+	b := new(core.Block)
+	if err := proto.Unmarshal(encoded, b); err != nil {
+		return nil, fmt.Errorf("node: decode stored block %x: %w", id, err)
+	}
+	if err := validateBlock(b); err != nil {
+		return nil, fmt.Errorf("node: stored block %x: %w", id, err)
+	}
+	got, err := block.ID(b)
+	if err != nil {
+		return nil, fmt.Errorf("node: stored block %x id: %w", id, err)
+	}
+	if !bytes.Equal(got, id) {
+		return nil, fmt.Errorf("node: stored block key %x does not match encoded id %x", id, got)
+	}
+	return b, nil
+}
+
+// loadCanonicalBlocks follows the persisted head's parent links back to the persisted
+// root.  The boolean reports whether a block-store ancestry was available; old databases
+// created before block retention return false and keep their previous head-only behavior.
+func loadCanonicalBlocks(store db.KV, root, head *core.Block) ([]*core.Block, bool, error) {
+	rootID, err := block.ID(root)
+	if err != nil {
+		return nil, false, err
+	}
+	headID, err := block.ID(head)
+	if err != nil {
+		return nil, false, err
+	}
+	if bytes.Equal(rootID, headID) {
+		return nil, true, nil
+	}
+	if _, err := store.Get(storedBlockKey(headID)); err != nil {
+		if err == db.ErrNotFound {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("node: inspect persisted head block: %w", err)
+	}
+
+	var reverse []*core.Block
+	current := head
+	currentID := headID
+	for {
+		if bytes.Equal(currentID, rootID) {
+			break
+		}
+		reverse = append(reverse, current)
+		parentID := block.ParentHash(current)
+		if len(parentID) != block.HashLen {
+			return nil, true, fmt.Errorf("node: persisted canonical block %x has invalid parent id", currentID)
+		}
+		parent, err := loadStoredBlock(store, parentID)
+		if err != nil {
+			return nil, true, fmt.Errorf("node: load persisted parent %x of %x: %w", parentID, currentID, err)
+		}
+		parentNum := block.Number(parent)
+		currentNum := block.Number(current)
+		if currentNum != parentNum+1 {
+			return nil, true, fmt.Errorf("node: persisted canonical height gap %d -> %d", parentNum, currentNum)
+		}
+		current, currentID = parent, parentID
+	}
+
+	chain := make([]*core.Block, len(reverse))
+	for i := range reverse {
+		chain[len(reverse)-1-i] = reverse[i]
+	}
+	return chain, true, nil
+}
+
 func journalKey(id []byte) []byte {
 	key := append([]byte(nil), chainJournalPrefix...)
 	return append(key, id...)
@@ -91,7 +192,20 @@ func persistJournalBlock(store db.KV, b *core.Block) error {
 	if err != nil {
 		return fmt.Errorf("node: marshal journal block: %w", err)
 	}
-	return store.Put(journalKey(id), encoded)
+	// Journal and retained block storage intentionally share one durable batch when the
+	// backend supports it. A crash therefore leaves both the replay source and the historical
+	// lookup body visible together, rather than exposing a half-written ancestry entry.
+	mutations := []db.Mutation{
+		{Key: journalKey(id), Value: encoded},
+		{Key: storedBlockKey(id), Value: encoded},
+	}
+	if atomic, ok := store.(db.AtomicKV); ok {
+		return atomic.Apply(mutations)
+	}
+	if err := store.Put(mutations[0].Key, mutations[0].Value); err != nil {
+		return err
+	}
+	return store.Put(mutations[1].Key, mutations[1].Value)
 }
 
 func loadJournalBlocks(store db.KV) ([]*core.Block, error) {
@@ -168,7 +282,20 @@ func (n *Node) bootstrapChain() error {
 		if head == nil {
 			head = root // backward-compatible with databases created before head persistence
 		}
-		if err := n.manager.Start(head); err != nil {
+		canonical, available, err := loadCanonicalBlocks(n.committed, root, head)
+		if err != nil {
+			return err
+		}
+		if available {
+			if err := n.manager.Start(root); err != nil {
+				return fmt.Errorf("node: restore chain root: %w", err)
+			}
+			if err := n.manager.RestoreCanonical(canonical); err != nil {
+				return fmt.Errorf("node: restore canonical ancestry: %w", err)
+			}
+		} else if err := n.manager.Start(head); err != nil {
+			// Databases written before retained block storage only have a durable head. Keep
+			// that compatibility path so the next accepted block still links correctly.
 			return fmt.Errorf("node: restore chain head: %w", err)
 		}
 		n.log.Info("node: restored durable head", "number", block.Number(head), "id", fmt.Sprintf("%x", mustBlockID(head)))

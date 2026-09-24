@@ -298,11 +298,21 @@ func (n *Node) configureWitness() error {
 		if len(rules.Witnesses) == 0 {
 			return errors.New("node: witness schedule is empty")
 		}
+		// Keep the initial snapshot for diagnostics, but resolve every later slot from
+		// current state so a maintenance vote tally can rotate the active set without a
+		// process restart.
+		rules.RequireSchedule = true
+		rules.Schedule = n.manager.ScheduledWitness
 	}
 	if signer != nil {
 		rules.VerifySignature = gotroncrypto.VerifyBlockSignature
 	}
-	n.manager.SetConsensusRules(&rules)
+	// Manager validation runs under its chain lock and refreshes the concrete active set at
+	// maintenance boundaries. Keep the live callback only in the producer, whose detached
+	// slot check can safely query the read-locked schedule between blocks.
+	managerRules := rules
+	managerRules.Schedule = nil
+	n.manager.SetConsensusRules(&managerRules)
 	producerCfg := consensus.ProducerConfig{
 		Address:       addr.Bytes(),
 		Interval:      interval,

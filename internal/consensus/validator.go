@@ -16,6 +16,7 @@ var (
 	ErrNumberMismatch           = errors.New("consensus: block number mismatch")
 	ErrTimestampInvalid         = errors.New("consensus: timestamp invalid")
 	ErrWitnessInvalid           = errors.New("consensus: witness invalid")
+	ErrScheduleUnavailable      = errors.New("consensus: witness schedule unavailable")
 	ErrSignatureMissing         = errors.New("consensus: witness signature missing")
 	ErrSignatureInvalid         = errors.New("consensus: witness signature invalid")
 	ErrSignatureVerifierMissing = errors.New("consensus: witness signature verifier missing")
@@ -25,7 +26,13 @@ var (
 // Witnesses is an ordered active set for private-network schedule checks; an empty set leaves
 // witness selection to the caller while still requiring a non-empty address when requested.
 type Rules struct {
-	Witnesses        [][]byte
+	Witnesses [][]byte
+	// Schedule, when set, resolves the active witness for each block number from the
+	// current chain state. It lets a long-running node rotate after maintenance instead of
+	// freezing the genesis snapshot in memory. Returning nil means the schedule is not
+	// available and is rejected when RequireSchedule is true.
+	Schedule         func(number int64) []byte
+	RequireSchedule  bool
 	BlockInterval    time.Duration
 	MaxFutureDrift   time.Duration
 	RequireWitness   bool
@@ -37,9 +44,12 @@ type Rules struct {
 }
 
 // ExpectedWitness returns the deterministic slot assignment used by the bring-up scheduler.
-// Mainnet's maintenance/election schedule will replace this with the full DPoS active-set
-// calculation once proposals and witness snapshots are wired through state.
+// A live Schedule callback may resolve the active set from current state; the static
+// Witnesses slice remains useful for detached validation and private fixtures.
 func (r Rules) ExpectedWitness(number int64) []byte {
+	if r.Schedule != nil {
+		return append([]byte(nil), r.Schedule(number)...)
+	}
 	if len(r.Witnesses) == 0 || number < 0 {
 		return nil
 	}
@@ -78,7 +88,15 @@ func (r Rules) ValidateChild(parent, candidate *core.Block, now time.Time) error
 	if r.RequireWitness && len(h.GetWitnessAddress()) == 0 {
 		return ErrWitnessInvalid
 	}
-	if expected := r.ExpectedWitness(h.GetNumber()); len(expected) > 0 && !bytes.Equal(h.GetWitnessAddress(), expected) {
+	if r.RequireSchedule {
+		expected := r.ExpectedWitness(h.GetNumber())
+		if len(expected) == 0 {
+			return ErrScheduleUnavailable
+		}
+		if !bytes.Equal(h.GetWitnessAddress(), expected) {
+			return fmt.Errorf("%w: got %x want %x", ErrWitnessInvalid, h.GetWitnessAddress(), expected)
+		}
+	} else if expected := r.ExpectedWitness(h.GetNumber()); len(expected) > 0 && !bytes.Equal(h.GetWitnessAddress(), expected) {
 		return fmt.Errorf("%w: got %x want %x", ErrWitnessInvalid, h.GetWitnessAddress(), expected)
 	}
 	if r.RequireSignature && len(candidate.GetBlockHeader().GetWitnessSignature()) == 0 {

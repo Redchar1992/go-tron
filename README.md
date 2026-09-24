@@ -62,14 +62,17 @@ ledger is the boundary for milestone 1 and does not claim full-node readiness.
 The node persists two internal markers in the configured KV store: the genesis identity
 (`meta/chain/root`) and the latest cleanly persisted canonical head (`meta/chain/head`). Live
 accepted blocks are first written to a durable journal (`meta/chain/journal/`). On a clean stop,
-the open revoking sessions, head marker, and journal compaction share one Pebble batch; after an
-unclean close, startup replays journaled blocks above the last clean head before services bind.
+the open revoking sessions, head marker, and journal compaction share one Pebble batch; accepted
+block bodies are retained separately by content id. After an unclean close, startup replays
+journaled blocks above the last clean head before services bind; after a clean restart, the
+canonical ancestry through the durable head is rebuilt for historical block/API lookups.
 The configured genesis is checked against the root marker and the recovered head is seeded into
 `Manager` so state reads and the next block continue from the same tip.
 
-This is a bounded crash-recovery journal, not a claim of long-term solidification or arbitrary
-mid-write filesystem recovery: live fork sessions remain in memory until journal replay, and a
-corrupted journal fails startup rather than being silently ignored. The acceptance tests are:
+This is a bounded crash-recovery journal plus retained canonical block index, not a claim of
+long-term solidification or arbitrary mid-write filesystem recovery: live fork sessions remain
+in memory until journal replay, and a corrupted journal or canonical ancestry fails startup
+rather than being silently ignored. The acceptance tests are:
 
 ```sh
 go test ./internal/node -run TestNodePersistsAppliedHeadAndStateAcrossRestart -count=1
@@ -123,9 +126,10 @@ Witness mode now has an explicit safety boundary. Set `witness.address` and eith
 `[r||s||recovery-id]` block signatures) or set `witness.allowUnsigned=true` for an isolated
 private-network bring-up. Unsigned production is rejected by default; never enable it on a
 public network. The scheduler currently produces empty blocks, enforces parent/number/time/
-witness rules, and can rank a top-27 genesis witness snapshot with
-`witness.enforceSchedule=true`. Maintenance-time schedule rotation, transaction-pool policy,
-HSM/KMS custody, and java-tron wire signing policy remain open.
+witness rules, and can rank a top-27 witness set with `witness.enforceSchedule=true`. The
+active ranking is refreshed after maintenance so a long-running private node does not stay
+pinned to its genesis snapshot. Transaction-pool policy, HSM/KMS custody, and java-tron wire
+signing policy remain open.
 
 Set `shadow.enable=true` to retain bounded oracle/local comparisons. Feed an archive or
 java-tron block with `Node.ObserveShadow`; `/wallet/getshadowstatus` exposes detached recent

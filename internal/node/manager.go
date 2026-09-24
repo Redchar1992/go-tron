@@ -73,6 +73,7 @@ type Manager struct {
 	// install it before accepting network blocks to enforce parent/slot/witness invariants.
 	consensusRules *consensus.Rules
 	shadow         *consensus.Shadow
+	chainMu        sync.RWMutex
 	txMu           sync.Mutex
 	pending        map[string]*core.Transaction
 	journalSink    func(*core.Block) error
@@ -179,6 +180,12 @@ func (m *Manager) ShadowEnabled() bool { return m.shadow != nil }
 // store. It is an explicit snapshot for guarded private production; full mainnet
 // maintenance still needs to persist and rotate the java-tron shuffled schedule.
 func (m *Manager) ActiveWitnesses() ([][]byte, error) {
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
+	return m.activeWitnessesUnsafe()
+}
+
+func (m *Manager) activeWitnessesUnsafe() ([][]byte, error) {
 	var all []*core.Witness
 	if err := m.state.Witnesses.Each(func(w *core.Witness) error {
 		all = append(all, w)
@@ -187,6 +194,34 @@ func (m *Manager) ActiveWitnesses() ([][]byte, error) {
 		return nil, err
 	}
 	return consensus.ElectActiveWitnesses(all), nil
+}
+
+// ScheduledWitness resolves the active witness for a block number from the current state.
+// The schedule is recomputed at call time so maintenance-time vote changes become visible
+// to the validator and producer without restarting the node.
+func (m *Manager) ScheduledWitness(number int64) []byte {
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
+	return m.scheduledWitnessUnsafe(number)
+}
+
+func (m *Manager) scheduledWitnessUnsafe(number int64) []byte {
+	active, err := m.activeWitnessesUnsafe()
+	if err != nil {
+		return nil
+	}
+	return consensus.ScheduledWitness(active, number)
+}
+
+func (m *Manager) refreshConsensusScheduleUnsafe() {
+	if m.consensusRules == nil || !m.consensusRules.RequireSchedule {
+		return
+	}
+	active, err := m.activeWitnessesUnsafe()
+	if err != nil || len(active) == 0 {
+		return
+	}
+	m.consensusRules.Witnesses = active
 }
 
 // EnableReplayProvisioning makes processBlock auto-fund Transfer/Freeze/Vote prerequisites
@@ -203,13 +238,39 @@ func (m *Manager) EnableReplayProvisioning() {
 }
 
 // Head returns the current chain tip node, or nil before InitGenesis.
-func (m *Manager) Head() *khaos.KBlock { return m.khaos.Head() }
+func (m *Manager) headUnsafe() *khaos.KBlock { return m.khaos.Head() }
+
+// Head returns a detached head snapshot. Parent is intentionally omitted so callers cannot
+// traverse mutable Khaos nodes after the read lock is released; use BlockByNumber or
+// ChainFrom for ancestry queries.
+func (m *Manager) Head() *khaos.KBlock {
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
+	return snapshotKBlock(m.headUnsafe())
+}
+
+func snapshotKBlock(head *khaos.KBlock) *khaos.KBlock {
+	if head == nil {
+		return nil
+	}
+	out := &khaos.KBlock{
+		ID:       append([]byte(nil), head.ID...),
+		ParentID: append([]byte(nil), head.ParentID...),
+		Num:      head.Num,
+	}
+	if head.Block != nil {
+		out.Block = proto.Clone(head.Block).(*core.Block)
+	}
+	return out
+}
 
 // HeadBlock returns a detached snapshot for read-only API consumers. Khaos retains the
 // canonical pointer and the manager may replace it during a fork switch, so returning a
 // protobuf clone keeps JSON encoding independent of the chain-processing goroutine.
 func (m *Manager) HeadBlock() *core.Block {
-	head := m.Head()
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
+	head := m.headUnsafe()
 	if head == nil || head.Block == nil {
 		return nil
 	}
@@ -217,10 +278,13 @@ func (m *Manager) HeadBlock() *core.Block {
 }
 
 // BlockByNumber returns a detached retained block from the canonical head's ancestor
-// chain. The lookup is intentionally bounded by Khaos retention until the durable block
-// index/solidification store is added.
+// chain. Node restart rebuilds this recent canonical ancestry from the durable block store;
+// live retention is still bounded by the Khaos configuration until solidification grows a
+// full archive index.
 func (m *Manager) BlockByNumber(number int64) (*core.Block, error) {
-	for current := m.Head(); current != nil; current = current.Parent {
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
+	for current := m.headUnsafe(); current != nil; current = current.Parent {
 		if current.Num == number {
 			if current.Block == nil {
 				return nil, errors.New("manager: retained block is nil")
@@ -233,6 +297,8 @@ func (m *Manager) BlockByNumber(number int64) (*core.Block, error) {
 
 // BlockByID returns a detached retained block by canonical id.
 func (m *Manager) BlockByID(id []byte) (*core.Block, error) {
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
 	n := m.khaos.Get(id)
 	if n == nil || n.Block == nil {
 		return nil, fmt.Errorf("manager: block %x not retained", id)
@@ -247,10 +313,12 @@ const maxPendingTransactions = 4096
 // native/VM execution and live fee charging, then rolls the session back; the canonical
 // state changes only when the transaction is included in a block.
 func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
 	if tx == nil || tx.GetRawData() == nil || len(tx.GetRawData().GetContract()) == 0 {
 		return nil, errors.New("manager: transaction has no raw data or contract")
 	}
-	head := m.Head()
+	head := m.headUnsafe()
 	if head == nil || head.Block == nil {
 		return nil, errors.New("manager: transaction submission before chain bootstrap")
 	}
@@ -347,6 +415,8 @@ func (m *Manager) removePending(txs []*core.Transaction) {
 
 // Account returns a detached account snapshot for API consumers.
 func (m *Manager) Account(addr []byte) (*core.Account, error) {
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
 	a, err := m.state.Accounts.Get(addr)
 	if err != nil {
 		return nil, err
@@ -358,6 +428,8 @@ func (m *Manager) Account(addr []byte) (*core.Account, error) {
 // transport. Khaos retains the recent fork tree; a production solidification store will
 // eventually extend this lookup below the in-memory window.
 func (m *Manager) ChainFrom(id []byte, limit int) ([]*core.Block, error) {
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
 	if limit <= 0 {
 		return nil, errors.New("manager: chain batch limit must be positive")
 	}
@@ -427,10 +499,39 @@ func (m *Manager) CommitAppliedWithHeadAndMutations(head *core.Block, extra []db
 // root's timestamp as "now" — exactly what a java-tron node that had applied the root
 // would report. Replay begins from the root's children.
 func (m *Manager) Start(root *core.Block) error {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
 	if err := m.khaos.Start(root); err != nil {
 		return fmt.Errorf("manager: seed khaos: %w", err)
 	}
 	return m.finishStart(root)
+}
+
+// RestoreCanonical rebuilds KhaosDB's canonical ancestry from durable block bytes after
+// the state/head checkpoint has been restored.  It deliberately does not execute
+// transactions: the committed state already represents the persisted head, so replaying
+// these blocks would double-apply balances and resource windows.  Unclean blocks remain
+// outside this path because the durable head marker still points at the last clean state;
+// recoverJournal applies those blocks through the normal Manager pipeline afterward.
+func (m *Manager) RestoreCanonical(blocks []*core.Block) error {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
+	return m.restoreCanonicalUnsafe(blocks)
+}
+
+func (m *Manager) restoreCanonicalUnsafe(blocks []*core.Block) error {
+	for i, b := range blocks {
+		if b == nil {
+			return fmt.Errorf("manager: canonical block %d is nil", i)
+		}
+		if err := validateBlock(b); err != nil {
+			return fmt.Errorf("manager: canonical block %d: %w", i, err)
+		}
+		if _, err := m.khaos.Push(b); err != nil {
+			return fmt.Errorf("manager: restore canonical block %d: %w", block.Number(b), err)
+		}
+	}
+	return nil
 }
 
 // StartAt seeds a mid-chain replay from a trusted snapshot identity. The snapshot block
@@ -439,6 +540,8 @@ func (m *Manager) Start(root *core.Block) error {
 // deliberately separate from Start so normal node bootstrap always recomputes its genesis
 // id from bytes.
 func (m *Manager) StartAt(root *core.Block, id []byte) error {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
 	if err := m.khaos.StartWithID(root, id); err != nil {
 		return fmt.Errorf("manager: seed khaos snapshot: %w", err)
 	}
@@ -471,9 +574,16 @@ func (m *Manager) finishStart(root *core.Block) error {
 //     witness's brokerage + (post-tally) vote count into the new cycle's per-cycle slots.
 //
 // Phases 1 and 3 are dormant from genesis (their gate flags default off), so a from-genesis
-// chain sees only the tally — unchanged behavior. DEFERRED: the SR election (sort/elect the
-// active 27 + isJobs), the standby incentive, and the GR-power removal.
+// chain sees only the tally — unchanged behavior. The guarded active-27 ranking is refreshed
+// for witness validation when maintenance runs; standby incentives, isJobs persistence, and
+// GR-power removal remain deferred.
 func (m *Manager) RunMaintenance() error {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
+	return m.runMaintenanceUnsafe()
+}
+
+func (m *Manager) runMaintenanceUnsafe() error {
 	props := m.state.Properties
 	curCycle, err := props.CurrentCycleNumber()
 	if err != nil {
@@ -552,6 +662,10 @@ func (m *Manager) RunMaintenance() error {
 			return err
 		}
 	}
+	// The next slot must use the post-maintenance vote ranking. This snapshot is updated
+	// while PushBlock holds the manager write lock, so network validation and production see
+	// one coherent schedule until the next maintenance window.
+	m.refreshConsensusScheduleUnsafe()
 	return nil
 }
 
@@ -559,6 +673,8 @@ func (m *Manager) RunMaintenance() error {
 // seeds KhaosDB with the genesis block as the head. Genesis state is committed directly
 // (no revoking session) — it is the base every replayed block builds on.
 func (m *Manager) InitGenesis(cfg *genesis.Config) error {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
 	if m.db.Depth() != 0 {
 		return errors.New("manager: InitGenesis must run on a fresh database")
 	}
@@ -569,7 +685,10 @@ func (m *Manager) InitGenesis(cfg *genesis.Config) error {
 	if err != nil {
 		return fmt.Errorf("manager: build genesis block: %w", err)
 	}
-	return m.Start(gb)
+	if err := m.khaos.Start(gb); err != nil {
+		return fmt.Errorf("manager: seed khaos: %w", err)
+	}
+	return m.finishStart(gb)
 }
 
 // validateBlock recomputes the transaction Merkle root and checks it against the root
@@ -590,6 +709,12 @@ func validateBlock(b *core.Block) error {
 // head linearly or switches to it as a longer branch. A duplicate or shorter side
 // branch is a no-op (stored only). Mirrors java-tron Manager.pushBlock ordering.
 func (m *Manager) PushBlock(b *core.Block) error {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
+	return m.pushBlockUnsafe(b)
+}
+
+func (m *Manager) pushBlockUnsafe(b *core.Block) error {
 	id, err := block.ID(b)
 	if err != nil {
 		return err
@@ -600,7 +725,7 @@ func (m *Manager) PushBlock(b *core.Block) error {
 	if err := validateBlock(b); err != nil {
 		return err
 	}
-	oldHead := m.khaos.Head()
+	oldHead := m.headUnsafe()
 	if oldHead == nil {
 		return errors.New("manager: PushBlock before InitGenesis")
 	}
@@ -626,7 +751,7 @@ func (m *Manager) PushBlock(b *core.Block) error {
 	}
 
 	// Not the new head: a shorter side branch. Stored in khaos, state untouched.
-	if !bytes.Equal(m.khaos.Head().ID, node.ID) {
+	if !bytes.Equal(m.headUnsafe().ID, node.ID) {
 		return nil
 	}
 
@@ -720,7 +845,7 @@ func (m *Manager) processBlock(b *core.Block) error {
 		return fmt.Errorf("manager: block %d next-maintenance: %w", block.Number(b), err)
 	}
 	if hdr.GetTimestamp() >= next {
-		if err := m.RunMaintenance(); err != nil {
+		if err := m.runMaintenanceUnsafe(); err != nil {
 			return fmt.Errorf("manager: block %d maintenance: %w", block.Number(b), err)
 		}
 		if err := m.state.Properties.UpdateNextMaintenanceTime(hdr.GetTimestamp()); err != nil {

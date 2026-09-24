@@ -121,6 +121,29 @@ func TestProducerSkipsSlotsAssignedToAnotherWitness(t *testing.T) {
 	}
 }
 
+func TestRulesResolveRotatingScheduleAtValidationTime(t *testing.T) {
+	active := [][]byte{{0x41, 1}, {0x41, 2}}
+	rules := Rules{
+		RequireWitness:  true,
+		RequireSchedule: true,
+		Schedule: func(number int64) []byte {
+			return ScheduledWitness(active, number-1)
+		},
+	}
+	parent := emptyParent(t)
+	child, err := BuildEmptyBlock(parent, active[0], time.UnixMilli(2000), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rules.ValidateChild(parent, child, time.UnixMilli(2000)); err != nil {
+		t.Fatalf("initial rotating schedule rejected child: %v", err)
+	}
+	active = [][]byte{{0x41, 9}, {0x41, 8}}
+	if err := rules.ValidateChild(parent, child, time.UnixMilli(2000)); !errors.Is(err, ErrWitnessInvalid) {
+		t.Fatalf("rotated schedule error = %v, want ErrWitnessInvalid", err)
+	}
+}
+
 func TestShadowRetainsBoundedReportsAndCountsMismatches(t *testing.T) {
 	shadow := NewShadow(1)
 	block1 := emptyParent(t)
