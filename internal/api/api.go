@@ -23,10 +23,12 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/consensus"
+	apiProto "github.com/Redchar1992/go-tron/internal/proto/api"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
@@ -188,6 +190,8 @@ func (s *Server) httpHandler() http.Handler {
 	mux.HandleFunc("/wallet/getnowblock", s.handleNowBlock)
 	mux.HandleFunc("/wallet/getblockbynum", s.handleBlockByNumber)
 	mux.HandleFunc("/wallet/getblockbyid", s.handleBlockByID)
+	mux.HandleFunc("/wallet/gettransactionbyid", s.handleTransactionByID)
+	mux.HandleFunc("/wallet/gettransactioninfobyid", s.handleTransactionInfoByID)
 	mux.HandleFunc("/wallet/getaccount", s.handleAccount)
 	mux.HandleFunc("/wallet/getnodeinfo", s.handleNodeInfo)
 	mux.HandleFunc("/wallet/getshadowstatus", s.handleShadowStatus)
@@ -237,6 +241,11 @@ type blockBackend interface {
 	BlockByID([]byte) (*core.Block, error)
 }
 
+type transactionReader interface {
+	TransactionByID([]byte) (*core.Transaction, *core.Block, error)
+	TransactionInfoByID([]byte) (*core.TransactionInfo, error)
+}
+
 func (s *Server) handleBlockByNumber(w http.ResponseWriter, r *http.Request) {
 	b, ok := s.backendSnapshot().(blockBackend)
 	if !ok {
@@ -279,6 +288,44 @@ func (s *Server) handleBlockByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeProtoJSON(w, result)
+}
+
+func (s *Server) handleTransactionByID(w http.ResponseWriter, r *http.Request) {
+	reader, ok := s.backendSnapshot().(transactionReader)
+	if !ok {
+		writeAPIError(w, http.StatusServiceUnavailable, "transaction lookup is not available")
+		return
+	}
+	id, err := parseBytesParam(r, block.HashLen)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tx, _, err := reader.TransactionByID(id)
+	if err != nil {
+		writeAPIError(w, http.StatusNotFound, "transaction not found")
+		return
+	}
+	writeProtoJSON(w, tx)
+}
+
+func (s *Server) handleTransactionInfoByID(w http.ResponseWriter, r *http.Request) {
+	reader, ok := s.backendSnapshot().(transactionReader)
+	if !ok {
+		writeAPIError(w, http.StatusServiceUnavailable, "transaction lookup is not available")
+		return
+	}
+	id, err := parseBytesParam(r, block.HashLen)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	info, err := reader.TransactionInfoByID(id)
+	if err != nil {
+		writeAPIError(w, http.StatusNotFound, "transaction info not found")
+		return
+	}
+	writeProtoJSON(w, info)
 }
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
@@ -496,6 +543,48 @@ func (s *Server) rpcResult(method string, params []json.RawMessage) (any, error)
 			return rpcBlock(candidate), nil
 		}
 		return nil, nil
+	case "eth_getTransactionByHash":
+		if len(params) == 0 {
+			return nil, errors.New("invalid params: missing transaction hash")
+		}
+		var value string
+		if err := json.Unmarshal(params[0], &value); err != nil {
+			return nil, errors.New("invalid params: transaction hash must be a string")
+		}
+		id, err := decodeFixedHex(value, block.HashLen)
+		if err != nil {
+			return nil, fmt.Errorf("invalid params: transaction hash: %w", err)
+		}
+		reader, ok := b.(transactionReader)
+		if !ok {
+			return nil, nil
+		}
+		tx, containing, err := reader.TransactionByID(id)
+		if err != nil {
+			return nil, nil
+		}
+		return rpcTransaction(tx, containing), nil
+	case "eth_getTransactionReceipt":
+		if len(params) == 0 {
+			return nil, errors.New("invalid params: missing transaction hash")
+		}
+		var value string
+		if err := json.Unmarshal(params[0], &value); err != nil {
+			return nil, errors.New("invalid params: transaction hash must be a string")
+		}
+		id, err := decodeFixedHex(value, block.HashLen)
+		if err != nil {
+			return nil, fmt.Errorf("invalid params: transaction hash: %w", err)
+		}
+		reader, ok := b.(transactionReader)
+		if !ok {
+			return nil, nil
+		}
+		info, err := reader.TransactionInfoByID(id)
+		if err != nil {
+			return nil, nil
+		}
+		return rpcTransactionReceipt(info), nil
 	case "eth_sendRawTransaction":
 		if len(params) == 0 {
 			return nil, errors.New("invalid params: missing raw transaction")
@@ -537,6 +626,70 @@ func rpcBlock(b *core.Block) map[string]any {
 		"timestamp":    quantity(head.GetTimestamp()),
 		"transactions": []any{},
 	}
+}
+
+func rpcTransaction(tx *core.Transaction, containing *core.Block) map[string]any {
+	id := actuator.TxID(tx)
+	blockID := mustBlockID(containing)
+	number := containing.GetBlockHeader().GetRawData().GetNumber()
+	return map[string]any{
+		"hash":             "0x" + hex.EncodeToString(id),
+		"blockHash":        "0x" + hex.EncodeToString(blockID),
+		"blockNumber":      quantity(number),
+		"transactionIndex": quantity(0),
+		"input":            "0x" + hex.EncodeToString(mustMarshalTransaction(tx)),
+	}
+}
+
+func rpcTransactionReceipt(info *core.TransactionInfo) map[string]any {
+	status := "0x1"
+	if info.GetResult() == core.TransactionInfo_FAILED {
+		status = "0x0"
+	}
+	return map[string]any{
+		"transactionHash":   "0x" + hex.EncodeToString(info.GetId()),
+		"blockNumber":       quantity(info.GetBlockNumber()),
+		"status":            status,
+		"cumulativeGasUsed": quantity(info.GetReceipt().GetEnergyUsageTotal()),
+	}
+}
+
+func mustMarshalTransaction(tx *core.Transaction) []byte {
+	encoded, _ := proto.MarshalOptions{Deterministic: true}.Marshal(tx)
+	return encoded
+}
+
+func decodeFixedHex(value string, size int) ([]byte, error) {
+	value = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(value), "0x"), "0X")
+	b, err := hex.DecodeString(value)
+	if err != nil || len(b) != size {
+		return nil, fmt.Errorf("want %d-byte hex", size)
+	}
+	return b, nil
+}
+
+func parseBytesParam(r *http.Request, size int) ([]byte, error) {
+	value := strings.TrimSpace(r.URL.Query().Get("value"))
+	if value == "" && r.Body != nil {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			return nil, fmt.Errorf("read request: %w", err)
+		}
+		var message apiProto.BytesMessage
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: false}).Unmarshal(body, &message); err == nil && len(message.GetValue()) == size {
+			return append([]byte(nil), message.GetValue()...), nil
+		}
+		var object struct {
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal(body, &object); err == nil {
+			value = object.Value
+		}
+	}
+	if value == "" {
+		return nil, errors.New("value is required")
+	}
+	return decodeFixedHex(value, size)
 }
 
 func parseAddress(raw string) ([]byte, error) {

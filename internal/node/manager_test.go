@@ -1,10 +1,12 @@
 package node
 
 import (
+	"bytes"
 	"testing"
 
 	"google.golang.org/protobuf/types/known/anypb"
 
+	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/genesis"
@@ -108,6 +110,37 @@ func TestLinearReplayAppliesState(t *testing.T) {
 	}
 	if m.Head().Num != 1 {
 		t.Fatalf("head num = %d, want 1", m.Head().Num)
+	}
+}
+
+func TestTransactionLookupReturnsRetainedBlockAndInfo(t *testing.T) {
+	m, gid := newManagerWithA(t)
+	tx := transfer(t, addrA, addrB, 100)
+	tx.RawData.Data = []byte{0x01}
+	tx.Ret = []*core.Transaction_Result{{ContractRet: core.Transaction_Result_SUCCESS}}
+	b := mkBlock(t, 1, gid, 1000, tx)
+	if err := m.PushBlock(b); err != nil {
+		t.Fatal(err)
+	}
+	id := actuator.TxID(tx)
+	got, containing, err := m.TransactionByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(actuator.TxID(got), id) || containing.GetBlockHeader().GetRawData().GetNumber() != 1 {
+		t.Fatalf("transaction lookup = %x in block %d", actuator.TxID(got), containing.GetBlockHeader().GetRawData().GetNumber())
+	}
+	info, err := m.TransactionInfoByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(info.GetId(), id) || info.GetBlockNumber() != 1 || info.GetReceipt().GetResult() != core.Transaction_Result_SUCCESS {
+		t.Fatalf("transaction info = %+v", info)
+	}
+	got.RawData.Data[0] = 0xff
+	original, _, err := m.TransactionByID(id)
+	if err != nil || original.GetRawData().GetData()[0] == 0xff {
+		t.Fatal("transaction lookup returned a mutable canonical snapshot")
 	}
 }
 

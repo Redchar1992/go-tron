@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/config"
@@ -72,6 +73,27 @@ func (m *mockBackend) BlockByID(id []byte) (*core.Block, error) {
 	}
 	return m.head, nil
 }
+func (m *mockBackend) TransactionByID(id []byte) (*core.Transaction, *core.Block, error) {
+	for _, tx := range m.head.GetTransactions() {
+		if bytes.Equal(actuator.TxID(tx), id) {
+			return proto.Clone(tx).(*core.Transaction), proto.Clone(m.head).(*core.Block), nil
+		}
+	}
+	return nil, nil, io.EOF
+}
+func (m *mockBackend) TransactionInfoByID(id []byte) (*core.TransactionInfo, error) {
+	tx, containing, err := m.TransactionByID(id)
+	if err != nil {
+		return nil, err
+	}
+	info := &core.TransactionInfo{Id: append([]byte(nil), id...), BlockNumber: containing.GetBlockHeader().GetRawData().GetNumber()}
+	for _, result := range tx.GetRet() {
+		if result != nil && result.GetContractRet() != core.Transaction_Result_DEFAULT {
+			info.Receipt = &core.ResourceReceipt{Result: result.GetContractRet()}
+		}
+	}
+	return info, nil
+}
 
 func testServer(t *testing.T) (*Server, *mockBackend, address.Address) {
 	t.Helper()
@@ -123,6 +145,32 @@ func TestWalletReadHandlers(t *testing.T) {
 	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"number":"7"`)) {
 		t.Fatalf("getblockbyid status/body = %d/%s", r.Code, r.Body.String())
 	}
+	tx := transferTestTransaction(t)
+	tx.Ret = []*core.Transaction_Result{{ContractRet: core.Transaction_Result_SUCCESS}}
+	backend.head.Transactions = []*core.Transaction{tx}
+	txID := actuator.TxID(tx)
+	r = httptest.NewRecorder()
+	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/gettransactionbyid?value=0x"+hex.EncodeToString(txID), nil))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"raw_data"`)) {
+		t.Fatalf("gettransactionbyid status/body = %d/%s", r.Code, r.Body.String())
+	}
+	body, _ := json.Marshal(map[string]string{"value": hex.EncodeToString(txID)})
+	r = httptest.NewRecorder()
+	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/wallet/gettransactioninfobyid", bytes.NewReader(body)))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"blockNumber":"7"`)) {
+		t.Fatalf("gettransactioninfobyid status/body = %d/%s", r.Code, r.Body.String())
+	}
+}
+
+func transferTestTransaction(t *testing.T) *core.Transaction {
+	t.Helper()
+	parameter, err := anypb.New(&core.TransferContract{OwnerAddress: []byte{0x41, 1}, ToAddress: []byte{0x41, 2}, Amount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &core.Transaction{RawData: &core.TransactionRaw{Contract: []*core.Transaction_Contract{{
+		Type: core.Transaction_Contract_TransferContract, Parameter: parameter,
+	}}}}
 }
 
 func TestJSONRPCReadHandlers(t *testing.T) {
@@ -264,6 +312,24 @@ func TestGRPCWalletReadAndBroadcast(t *testing.T) {
 	}
 	if account.GetBalance() != 12345 {
 		t.Fatalf("GetAccount balance = %d, want 12345", account.GetBalance())
+	}
+	lookup := transferTestTransaction(t)
+	lookup.Ret = []*core.Transaction_Result{{ContractRet: core.Transaction_Result_SUCCESS}}
+	backend.head.Transactions = []*core.Transaction{lookup}
+	lookupID := actuator.TxID(lookup)
+	var lookedUp core.Transaction
+	if err := conn.Invoke(ctx, "/protocol.Wallet/GetTransactionById", &apiProto.BytesMessage{Value: lookupID}, &lookedUp); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(actuator.TxID(&lookedUp), lookupID) {
+		t.Fatalf("GetTransactionById id = %x, want %x", actuator.TxID(&lookedUp), lookupID)
+	}
+	var transactionInfo core.TransactionInfo
+	if err := conn.Invoke(ctx, "/protocol.WalletSolidity/GetTransactionInfoById", &apiProto.BytesMessage{Value: lookupID}, &transactionInfo); err != nil {
+		t.Fatal(err)
+	}
+	if transactionInfo.GetBlockNumber() != 7 || transactionInfo.GetReceipt().GetResult() != core.Transaction_Result_SUCCESS {
+		t.Fatalf("GetTransactionInfoById block=%d result=%s", transactionInfo.GetBlockNumber(), transactionInfo.GetReceipt().GetResult())
 	}
 
 	tx, err := anypb.New(&core.TransferContract{OwnerAddress: []byte{0x41, 1}, ToAddress: []byte{0x41, 2}, Amount: 1})

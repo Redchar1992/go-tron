@@ -46,6 +46,8 @@ var walletGRPCServiceDesc = grpc.ServiceDesc{
 		{MethodName: "GetNowBlock", Handler: grpcGetNowBlock},
 		{MethodName: "GetBlockByNum", Handler: grpcGetBlockByNum},
 		{MethodName: "GetBlockById", Handler: grpcGetBlockByID},
+		{MethodName: "GetTransactionById", Handler: grpcGetTransactionByID},
+		{MethodName: "GetTransactionInfoById", Handler: grpcGetTransactionInfoByID},
 		{MethodName: "GetAccount", Handler: grpcGetAccount},
 		{MethodName: "BroadcastTransaction", Handler: grpcBroadcastTransaction},
 		{MethodName: "GetNodeInfo", Handler: grpcGetNodeInfo},
@@ -59,6 +61,8 @@ var walletSolidityGRPCServiceDesc = grpc.ServiceDesc{
 		{MethodName: "GetNowBlock", Handler: grpcGetNowBlock},
 		{MethodName: "GetBlockByNum", Handler: grpcGetBlockByNum},
 		{MethodName: "GetBlockById", Handler: grpcGetBlockByID},
+		{MethodName: "GetTransactionById", Handler: grpcGetTransactionByID},
+		{MethodName: "GetTransactionInfoById", Handler: grpcGetTransactionInfoByID},
 		{MethodName: "GetAccount", Handler: grpcGetAccount},
 	},
 }
@@ -117,6 +121,34 @@ func grpcGetAccount(srv interface{}, ctx context.Context, dec func(interface{}) 
 		return handler(ctx, in)
 	}
 	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: "/protocol.Wallet/GetAccount"}, handler)
+}
+
+func grpcGetTransactionByID(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(apiProto.BytesMessage)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(*walletGRPCServer).getTransactionByID(ctx, req.(*apiProto.BytesMessage))
+	}
+	if interceptor == nil {
+		return handler(ctx, in)
+	}
+	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: "/protocol.Wallet/GetTransactionById"}, handler)
+}
+
+func grpcGetTransactionInfoByID(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(apiProto.BytesMessage)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(*walletGRPCServer).getTransactionInfoByID(ctx, req.(*apiProto.BytesMessage))
+	}
+	if interceptor == nil {
+		return handler(ctx, in)
+	}
+	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: "/protocol.Wallet/GetTransactionInfoById"}, handler)
 }
 
 func grpcBroadcastTransaction(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -192,6 +224,36 @@ func (s *walletGRPCServer) getAccount(_ context.Context, req *core.Account) (*co
 		return nil, status.Error(codes.NotFound, "account not found")
 	}
 	return account, nil
+}
+
+func (s *walletGRPCServer) getTransactionByID(_ context.Context, req *apiProto.BytesMessage) (*core.Transaction, error) {
+	reader, ok := s.api.backendSnapshot().(transactionReader)
+	if !ok {
+		return nil, status.Error(codes.Unavailable, "transaction lookup is not available")
+	}
+	if len(req.GetValue()) != 32 {
+		return nil, status.Error(codes.InvalidArgument, "transaction id must be 32 bytes")
+	}
+	tx, _, err := reader.TransactionByID(req.GetValue())
+	if err != nil {
+		return nil, status.Error(codes.NotFound, "transaction not found")
+	}
+	return tx, nil
+}
+
+func (s *walletGRPCServer) getTransactionInfoByID(_ context.Context, req *apiProto.BytesMessage) (*core.TransactionInfo, error) {
+	reader, ok := s.api.backendSnapshot().(transactionReader)
+	if !ok {
+		return nil, status.Error(codes.Unavailable, "transaction lookup is not available")
+	}
+	if len(req.GetValue()) != 32 {
+		return nil, status.Error(codes.InvalidArgument, "transaction id must be 32 bytes")
+	}
+	info, err := reader.TransactionInfoByID(req.GetValue())
+	if err != nil {
+		return nil, status.Error(codes.NotFound, "transaction info not found")
+	}
+	return info, nil
 }
 
 func (s *walletGRPCServer) broadcastTransaction(_ context.Context, tx *core.Transaction) (*apiProto.Return, error) {

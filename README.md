@@ -109,14 +109,18 @@ java-tron libp2p wire claim—and is bounded to the retained Khaos window until 
 provides an archive-backed sync source.
 
 The HTTP listener exposes `/healthz`, `/wallet/getnowblock`, `/wallet/getblockbynum`,
-`/wallet/getblockbyid`, `/wallet/getaccount`, `/wallet/getnodeinfo`, `/wallet/getshadowstatus`, and signed
-`/wallet/broadcasttransaction`; optional JSON-RPC exposes `web3_clientVersion`, `net_version`,
-`eth_chainId`, `eth_blockNumber`, `eth_getBalance`, head-only `eth_getBlockByNumber`, and
+`/wallet/getblockbyid`, retained `/wallet/gettransactionbyid` and
+`/wallet/gettransactioninfobyid`, `/wallet/getaccount`, `/wallet/getnodeinfo`,
+`/wallet/getshadowstatus`, and signed `/wallet/broadcasttransaction`; optional JSON-RPC exposes
+`web3_clientVersion`, `net_version`, `eth_chainId`, `eth_blockNumber`, `eth_getBalance`,
+retained `eth_getBlockByNumber`/`eth_getBlockByHash` and transaction hash lookups, and
 `eth_sendRawTransaction`. The protobuf gRPC listener exposes the high-value
 `protocol.Wallet`/`WalletSolidity` reads (`GetNowBlock`, retained block-by-number/id,
-`GetAccount`), `GetNodeInfo`, and `BroadcastTransaction`; generated-client compatibility is
-verified, while the remaining Wallet method matrix and java-tron transport parity remain
-pending. The acceptance tests are:
+`GetTransactionById`, `GetTransactionInfoById`, `GetAccount`), `GetNodeInfo`, and
+`BroadcastTransaction`; generated-client compatibility is verified, while the remaining Wallet
+method matrix and java-tron transport parity remain pending. Transaction lookup is bounded by
+the retained canonical Khaos window until a durable solidification index is added. The acceptance
+tests are:
 
 ```sh
 go test ./internal/p2p -run TestBlockSyncAcrossPeers -count=1

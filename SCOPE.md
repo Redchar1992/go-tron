@@ -45,7 +45,9 @@ The live fee slice now covers bandwidth recovery/burn, TRX/TRC10 transfer, and
 `AccountCreateContract`/account-creation paths; contract-specific surcharges and the complete
 fee matrix remain open. Bounded internal
 `GTS1` peer sync, HTTP/JSON-RPC reads, and the high-value protobuf gRPC Wallet/WalletSolidity
-read/submission surface are implemented, but java-tron libp2p/gRPC method parity is not claimed.
+read/submission surface, including retained transaction lookup and basic transaction info, are
+implemented, but java-tron libp2p/gRPC method parity is not claimed. Transaction/API history is
+bounded by the retained canonical window until a durable solidification index is added.
 Signed transaction admission/relay and local block-pool inclusion now exist, but broad
 transaction-type/mempool policy and the remaining gRPC method matrix are not claimed. A guarded
 shadow monitor and Witness scheduler (including optional secp256k1 signing via an environment

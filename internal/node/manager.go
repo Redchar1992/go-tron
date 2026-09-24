@@ -434,6 +434,65 @@ func (m *Manager) Account(addr []byte) (*core.Account, error) {
 	return proto.Clone(a).(*core.Account), nil
 }
 
+// TransactionByID searches the retained canonical ancestry for a transaction id and
+// returns detached transaction and containing-block snapshots. The lookup is intentionally
+// bounded by the Khaos retention window; a future solidification index will extend it below
+// that window without changing the API contract.
+func (m *Manager) TransactionByID(id []byte) (*core.Transaction, *core.Block, error) {
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
+	if len(id) != block.HashLen {
+		return nil, nil, fmt.Errorf("manager: transaction id must be %d bytes", block.HashLen)
+	}
+	for n := m.headUnsafe(); n != nil; n = n.Parent {
+		if n.Block == nil {
+			continue
+		}
+		for _, tx := range n.Block.GetTransactions() {
+			if tx == nil || !bytes.Equal(actuator.TxID(tx), id) {
+				continue
+			}
+			return proto.Clone(tx).(*core.Transaction), proto.Clone(n.Block).(*core.Block), nil
+		}
+	}
+	return nil, nil, fmt.Errorf("manager: transaction %x not retained", id)
+}
+
+// TransactionInfoByID returns the retained block location and canonical transaction result
+// fields. Execution receipts are populated as the durable receipt index grows; this bounded
+// implementation still reports the on-chain transaction result embedded in the transaction.
+func (m *Manager) TransactionInfoByID(id []byte) (*core.TransactionInfo, error) {
+	tx, containing, err := m.TransactionByID(id)
+	if err != nil {
+		return nil, err
+	}
+	head := containing.GetBlockHeader().GetRawData()
+	info := &core.TransactionInfo{
+		Id:             append([]byte(nil), id...),
+		BlockNumber:    head.GetNumber(),
+		BlockTimeStamp: head.GetTimestamp(),
+		Result:         core.TransactionInfo_SUCESS,
+	}
+	for _, result := range tx.GetRet() {
+		if result == nil {
+			continue
+		}
+		if result.GetFee() > info.Fee {
+			info.Fee = result.GetFee()
+		}
+		if result.GetContractRet() != core.Transaction_Result_DEFAULT {
+			if info.Receipt == nil {
+				info.Receipt = &core.ResourceReceipt{}
+			}
+			info.Receipt.Result = result.GetContractRet()
+			if result.GetContractRet() != core.Transaction_Result_SUCCESS {
+				info.Result = core.TransactionInfo_FAILED
+			}
+		}
+	}
+	return info, nil
+}
+
 // ChainFrom returns a bounded ancestor-first batch ending at id for the block-sync
 // transport. Khaos retains the recent fork tree; a production solidification store will
 // eventually extend this lookup below the in-memory window.
