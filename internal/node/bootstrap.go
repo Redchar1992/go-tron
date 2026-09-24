@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"fmt"
+	"sort"
 
 	"google.golang.org/protobuf/proto"
 
@@ -20,6 +21,11 @@ var chainRootKey = []byte("meta/chain/root")
 // the configured genesis identity; keeping both lets bootstrap validate genesis while restoring
 // durable state at a later head.
 var chainHeadKey = []byte("meta/chain/head")
+
+// chainJournalPrefix stores accepted block bytes until their state/head pair reaches a
+// clean durable checkpoint. A crash leaves these entries for startup replay; stale entries
+// at or below the durable head are harmless and are compacted on the next clean stop.
+var chainJournalPrefix = []byte("meta/chain/journal/")
 
 var deterministicProto = proto.MarshalOptions{Deterministic: true}
 
@@ -69,6 +75,63 @@ func persistChainHead(store db.KV, head *core.Block) error {
 		return fmt.Errorf("node: marshal chain head: %w", err)
 	}
 	return store.Put(chainHeadKey, encoded)
+}
+
+func journalKey(id []byte) []byte {
+	key := append([]byte(nil), chainJournalPrefix...)
+	return append(key, id...)
+}
+
+func persistJournalBlock(store db.KV, b *core.Block) error {
+	id, err := block.ID(b)
+	if err != nil {
+		return fmt.Errorf("node: journal block id: %w", err)
+	}
+	encoded, err := deterministicProto.Marshal(b)
+	if err != nil {
+		return fmt.Errorf("node: marshal journal block: %w", err)
+	}
+	return store.Put(journalKey(id), encoded)
+}
+
+func loadJournalBlocks(store db.KV) ([]*core.Block, error) {
+	pairs, err := store.Scan(chainJournalPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("node: scan block journal: %w", err)
+	}
+	blocks := make([]*core.Block, 0, len(pairs))
+	for _, pair := range pairs {
+		b := new(core.Block)
+		if err := proto.Unmarshal(pair.Value, b); err != nil {
+			return nil, fmt.Errorf("node: decode journal block %x: %w", pair.Key, err)
+		}
+		if err := validateBlock(b); err != nil {
+			return nil, fmt.Errorf("node: journal block %x: %w", pair.Key, err)
+		}
+		blocks = append(blocks, b)
+	}
+	sort.SliceStable(blocks, func(i, j int) bool {
+		ni, nj := block.Number(blocks[i]), block.Number(blocks[j])
+		if ni != nj {
+			return ni < nj
+		}
+		idi, _ := block.ID(blocks[i])
+		idj, _ := block.ID(blocks[j])
+		return bytes.Compare(idi, idj) < 0
+	})
+	return blocks, nil
+}
+
+func journalDeleteMutations(store db.KV) ([]db.Mutation, error) {
+	pairs, err := store.Scan(chainJournalPrefix)
+	if err != nil {
+		return nil, err
+	}
+	deletes := make([]db.Mutation, len(pairs))
+	for i, pair := range pairs {
+		deletes[i] = db.Mutation{Key: append([]byte(nil), pair.Key...), Delete: true}
+	}
+	return deletes, nil
 }
 
 // bootstrapChain initializes a configured fresh chain or restores the persisted canonical head.

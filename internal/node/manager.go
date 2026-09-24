@@ -75,6 +75,7 @@ type Manager struct {
 	shadow         *consensus.Shadow
 	txMu           sync.Mutex
 	pending        map[string]*core.Transaction
+	journalSink    func(*core.Block) error
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
@@ -148,6 +149,11 @@ func (m *Manager) SetConsensusRules(r *consensus.Rules) {
 // opt-in: a node cannot claim shadow coverage until an external oracle supplies expected
 // blocks through ObserveShadow.
 func (m *Manager) SetShadowMonitor(s *consensus.Shadow) { m.shadow = s }
+
+// SetBlockJournalSink installs the durable pre-apply journal used by Node crash recovery.
+// The sink is called after root validation but before a block enters KhaosDB; returning an
+// error rejects the block without mutating chain state.
+func (m *Manager) SetBlockJournalSink(fn func(*core.Block) error) { m.journalSink = fn }
 
 // ObserveShadow compares an externally supplied expected block with the current canonical
 // head and records the detached report. It never mutates chain state.
@@ -352,14 +358,25 @@ func (m *Manager) CommitApplied() error {
 // marker. It is the clean-shutdown durability boundary: a restart observes either the
 // prior committed state/head or this complete pair, never a partially written marker.
 func (m *Manager) CommitAppliedWithHead(head *core.Block) error {
+	return m.CommitAppliedWithHeadAndMutations(head, nil)
+}
+
+// CommitAppliedWithHeadAndMutations extends the clean checkpoint with caller-supplied
+// cleanup mutations (the block journal compaction in Node.Stop).
+func (m *Manager) CommitAppliedWithHeadAndMutations(head *core.Block, extra []db.Mutation) error {
 	if head == nil {
-		return m.CommitApplied()
+		if err := m.db.CommitAllAtomic(extra); err != nil {
+			return fmt.Errorf("manager: commit applied state: %w", err)
+		}
+		m.applied = nil
+		return nil
 	}
 	encoded, err := deterministicProto.Marshal(head)
 	if err != nil {
 		return fmt.Errorf("manager: marshal chain head: %w", err)
 	}
-	if err := m.db.CommitAllAtomic([]db.Mutation{{Key: chainHeadKey, Value: encoded}}); err != nil {
+	mutations := append([]db.Mutation{{Key: chainHeadKey, Value: encoded}}, extra...)
+	if err := m.db.CommitAllAtomic(mutations); err != nil {
 		return fmt.Errorf("manager: commit state and chain head: %w", err)
 	}
 	m.applied = nil
@@ -545,11 +562,16 @@ func (m *Manager) PushBlock(b *core.Block) error {
 	if err := validateBlock(b); err != nil {
 		return err
 	}
-
 	oldHead := m.khaos.Head()
 	if oldHead == nil {
 		return errors.New("manager: PushBlock before InitGenesis")
 	}
+	if m.journalSink != nil {
+		if err := m.journalSink(b); err != nil {
+			return fmt.Errorf("manager: journal block: %w", err)
+		}
+	}
+
 	if m.consensusRules != nil {
 		parent := m.khaos.Get(block.ParentHash(b))
 		if parent == nil || parent.Block == nil {

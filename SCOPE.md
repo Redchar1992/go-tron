@@ -34,9 +34,11 @@ make contract-signoff
 
 ## Follow-up milestones
 
-The first clean-restart persistence slice is implemented outside this contract-block ledger:
-`Node.Stop` flushes open canonical sessions and records `meta/chain/head`, while startup restores
-that head after checking `meta/chain/root`. It is intentionally not crash-atomic solidification.
+The persistence slice is implemented outside this contract-block ledger: accepted blocks are
+written to `meta/chain/journal/`, `Node.Stop` atomically flushes open canonical sessions,
+records `meta/chain/head`, and compacts the journal, while startup replays journal entries left
+by an unclean close after checking `meta/chain/root`. This is bounded crash recovery, not
+long-term solidification or a claim that corrupted journal bytes can be repaired.
 The live fee slice now covers bandwidth recovery/burn and TRX/TRC10 transfer/account-creation
 paths; contract-specific surcharges and the complete fee matrix remain open. Bounded internal
 `GTS1` peer sync and HTTP/JSON-RPC reads are implemented, but java-tron libp2p/gRPC/submission

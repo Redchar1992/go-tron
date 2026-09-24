@@ -59,18 +59,21 @@ ledger is the boundary for milestone 1 and does not claim full-node readiness.
 
 ## Incremental slice: clean restart persistence
 
-The node now persists two internal markers in the configured KV store: the genesis identity
-(`meta/chain/root`) and the latest cleanly persisted canonical head (`meta/chain/head`). On a
-clean stop, open revoking sessions are committed before the head marker is written. On restart,
-the configured genesis is checked against the root marker and the durable head is seeded into
+The node persists two internal markers in the configured KV store: the genesis identity
+(`meta/chain/root`) and the latest cleanly persisted canonical head (`meta/chain/head`). Live
+accepted blocks are first written to a durable journal (`meta/chain/journal/`). On a clean stop,
+the open revoking sessions, head marker, and journal compaction share one Pebble batch; after an
+unclean close, startup replays journaled blocks above the last clean head before services bind.
+The configured genesis is checked against the root marker and the recovered head is seeded into
 `Manager` so state reads and the next block continue from the same tip.
 
-This is deliberately **not** a crash-consistency claim: state writes and the head marker are not
-yet one atomic journal/solidification record, and a process killed during shutdown still needs a
-recovery protocol. The restart acceptance test is:
+This is a bounded crash-recovery journal, not a claim of long-term solidification or arbitrary
+mid-write filesystem recovery: live fork sessions remain in memory until journal replay, and a
+corrupted journal fails startup rather than being silently ignored. The acceptance tests are:
 
 ```sh
 go test ./internal/node -run TestNodePersistsAppliedHeadAndStateAcrossRestart -count=1
+go test ./internal/node -run TestNodeRecoversJournaledBlockAfterUncleanClose -count=1
 ```
 
 ## Incremental slice: live bandwidth and high-frequency transfers

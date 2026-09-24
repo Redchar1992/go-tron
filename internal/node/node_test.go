@@ -124,6 +124,39 @@ func TestNodeShadowMonitorComparesWithoutMutatingHead(t *testing.T) {
 	}
 }
 
+func TestNodeRecoversJournaledBlockAfterUncleanClose(t *testing.T) {
+	cfg := config.Default()
+	cfg.Storage.Dir = t.TempDir()
+	cfg.Storage.Engine = "pebble"
+	cfg.HTTP.Enable = false
+	cfg.GRPC.Enable = false
+	cfg.JSONRPC.Enable = false
+	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	n := New(cfg, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
+	if err := n.Start(context.Background()); err != nil {
+		t.Fatalf("initial Start: %v", err)
+	}
+	parent := append([]byte(nil), n.Manager().Head().ID...)
+	if err := n.Manager().PushBlock(mkBlock(t, 1, parent, 2234)); err != nil {
+		t.Fatalf("PushBlock: %v", err)
+	}
+	// Deliberately close only the committed engine: the revoking session and clean head
+	// marker are not flushed, while the pre-apply journal entry is durable.
+	if err := n.committed.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := New(cfg, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
+	if err := restarted.Start(context.Background()); err != nil {
+		t.Fatalf("recovery Start: %v", err)
+	}
+	defer restarted.Stop()
+	if restarted.Manager().Head() == nil || restarted.Manager().Head().Num != 1 {
+		t.Fatalf("recovered head = %+v, want journaled block 1", restarted.Manager().Head())
+	}
+}
+
 func TestNodeOpensPersistentManagerBeforeServices(t *testing.T) {
 	cfg := config.Default()
 	cfg.Storage.Dir = t.TempDir()

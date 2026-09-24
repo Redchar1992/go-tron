@@ -17,6 +17,7 @@ import (
 
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/api"
+	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/consensus"
 	gotroncrypto "github.com/Redchar1992/go-tron/internal/crypto"
@@ -84,6 +85,18 @@ func (n *Node) Start(ctx context.Context) error {
 	n.log.Info("node: storage and manager ready", "engine", n.cfg.Storage.Engine,
 		"dir", n.cfg.Storage.Dir)
 	if err := n.bootstrapChain(); err != nil {
+		_ = n.committed.Close()
+		n.committed = nil
+		n.database = nil
+		n.manager = nil
+		n.api.SetBackend(nil)
+		n.p2p.SetBackend(nil)
+		return err
+	}
+	n.manager.SetBlockJournalSink(func(b *core.Block) error {
+		return persistJournalBlock(n.committed, b)
+	})
+	if err := n.recoverJournal(); err != nil {
 		_ = n.committed.Close()
 		n.committed = nil
 		n.database = nil
@@ -186,10 +199,18 @@ func (n *Node) Stop() error {
 	if n.committed != nil {
 		if n.manager != nil {
 			var err error
+			extra, journalErr := journalDeleteMutations(n.committed)
+			if journalErr != nil {
+				n.log.Error("scan block journal for compaction", "err", journalErr)
+				extra = nil
+				if stopErr == nil {
+					stopErr = journalErr
+				}
+			}
 			if head := n.manager.Head(); head != nil {
-				err = n.manager.CommitAppliedWithHead(head.Block)
+				err = n.manager.CommitAppliedWithHeadAndMutations(head.Block, extra)
 			} else {
-				err = n.manager.CommitApplied()
+				err = n.manager.CommitAppliedWithHeadAndMutations(nil, extra)
 			}
 			if err != nil {
 				n.log.Error("persist applied state", "err", err)
@@ -286,5 +307,35 @@ func (n *Node) configureWitness() error {
 		producerCfg.Signer = signer.Sign
 	}
 	n.producer = consensus.NewProducer(n.manager, producerCfg)
+	return nil
+}
+
+// recoverJournal replays blocks that were durably journaled before a process crash but
+// whose state/head checkpoint did not complete. Blocks at or below the clean head are
+// stale journal entries from an interrupted compaction and are skipped safely.
+func (n *Node) recoverJournal() error {
+	blocks, err := loadJournalBlocks(n.committed)
+	if err != nil {
+		return err
+	}
+	head := n.manager.Head()
+	if head == nil {
+		if len(blocks) > 0 {
+			return errors.New("node: block journal exists before chain bootstrap")
+		}
+		return nil
+	}
+	baseNumber := head.Num
+	for _, candidate := range blocks {
+		if block.Number(candidate) <= baseNumber {
+			continue
+		}
+		if err := n.manager.PushBlock(candidate); err != nil {
+			return fmt.Errorf("node: recover journal block %d: %w", block.Number(candidate), err)
+		}
+	}
+	if recovered := n.manager.Head(); recovered != nil && recovered.Num > baseNumber {
+		n.log.Warn("node: recovered journal blocks after unclean stop", "from", baseNumber, "to", recovered.Num)
+	}
 	return nil
 }
