@@ -230,10 +230,26 @@ func (m *Manager) ChainFrom(id []byte, limit int) ([]*core.Block, error) {
 // clean Node shutdown calls this after services stop, making the current head's state durable
 // before its block header is persisted. It is deliberately not called by PushBlock.
 func (m *Manager) CommitApplied() error {
-	for m.db.Depth() > 0 {
-		if _, err := m.db.Commit(); err != nil {
-			return fmt.Errorf("manager: commit applied state: %w", err)
-		}
+	if err := m.db.CommitAllAtomic(nil); err != nil {
+		return fmt.Errorf("manager: commit applied state: %w", err)
+	}
+	m.applied = nil
+	return nil
+}
+
+// CommitAppliedWithHead atomically flushes the canonical branch and records its head
+// marker. It is the clean-shutdown durability boundary: a restart observes either the
+// prior committed state/head or this complete pair, never a partially written marker.
+func (m *Manager) CommitAppliedWithHead(head *core.Block) error {
+	if head == nil {
+		return m.CommitApplied()
+	}
+	encoded, err := deterministicProto.Marshal(head)
+	if err != nil {
+		return fmt.Errorf("manager: marshal chain head: %w", err)
+	}
+	if err := m.db.CommitAllAtomic([]db.Mutation{{Key: chainHeadKey, Value: encoded}}); err != nil {
+		return fmt.Errorf("manager: commit state and chain head: %w", err)
 	}
 	m.applied = nil
 	return nil

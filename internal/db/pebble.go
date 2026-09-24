@@ -83,6 +83,30 @@ func (d *PebbleKV) Put(key, value []byte) error {
 	return d.store.Set(key, value, pebble.Sync)
 }
 
+// Apply commits a mutation group with one Pebble sync. State writes and a canonical-head
+// marker supplied by the node therefore share the same durable batch boundary.
+func (d *PebbleKV) Apply(mutations []Mutation) error {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed {
+		return ErrClosed
+	}
+	batch := d.store.NewBatch()
+	defer batch.Close()
+	for _, mutation := range mutations {
+		var err error
+		if mutation.Delete {
+			err = batch.Delete(mutation.Key, nil)
+		} else {
+			err = batch.Set(mutation.Key, mutation.Value, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return batch.Commit(pebble.Sync)
+}
+
 func (d *PebbleKV) Delete(key []byte) error {
 	d.mu.RLock()
 	defer d.mu.RUnlock()

@@ -179,6 +179,59 @@ func (d *Database) Commit() (bool, error) {
 	return true, nil
 }
 
+// CommitAllAtomic collapses every open session into one deterministic mutation list and
+// applies it to the committed engine together with optional marker mutations. Engines that
+// implement AtomicKV persist the complete group in one durable batch; other KV
+// implementations use a best-effort sequential fallback for test-only compatibility.
+// Sessions are removed only after the engine reports success.
+func (d *Database) CommitAllAtomic(extra []Mutation) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	merged := make(map[string]entry)
+	for _, session := range d.sessions {
+		for key, value := range session.writes {
+			merged[key] = value
+		}
+	}
+	for _, mutation := range extra {
+		key := string(mutation.Key)
+		if mutation.Delete {
+			merged[key] = entry{deleted: true}
+		} else {
+			merged[key] = entry{value: append([]byte(nil), mutation.Value...)}
+		}
+	}
+	keys := make([]string, 0, len(merged))
+	for key := range merged {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	mutations := make([]Mutation, 0, len(keys))
+	for _, key := range keys {
+		value := merged[key]
+		mutations = append(mutations, Mutation{Key: []byte(key), Value: append([]byte(nil), value.value...), Delete: value.deleted})
+	}
+	if atomic, ok := d.base.(AtomicKV); ok {
+		if err := atomic.Apply(mutations); err != nil {
+			return err
+		}
+	} else {
+		for _, mutation := range mutations {
+			var err error
+			if mutation.Delete {
+				err = d.base.Delete(mutation.Key)
+			} else {
+				err = d.base.Put(mutation.Key, mutation.Value)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	d.sessions = nil
+	return nil
+}
+
 // Revoke discards the top session (rollback). Returns false if none is open.
 func (d *Database) Revoke() bool {
 	d.mu.Lock()

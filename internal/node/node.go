@@ -185,17 +185,16 @@ func (n *Node) Stop() error {
 	}
 	if n.committed != nil {
 		if n.manager != nil {
-			if err := n.manager.CommitApplied(); err != nil {
+			var err error
+			if head := n.manager.Head(); head != nil {
+				err = n.manager.CommitAppliedWithHead(head.Block)
+			} else {
+				err = n.manager.CommitApplied()
+			}
+			if err != nil {
 				n.log.Error("persist applied state", "err", err)
 				if stopErr == nil {
 					stopErr = err
-				}
-			} else if head := n.manager.Head(); head != nil {
-				if err := persistChainHead(n.committed, head.Block); err != nil {
-					n.log.Error("persist chain head", "err", err)
-					if stopErr == nil {
-						stopErr = err
-					}
 				}
 			}
 		}

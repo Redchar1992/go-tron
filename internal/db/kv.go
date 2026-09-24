@@ -14,6 +14,21 @@ var ErrNotFound = errors.New("db: key not found")
 // ErrClosed means an operation was attempted after the committed engine shut down.
 var ErrClosed = errors.New("db: store closed")
 
+// Mutation is one committed key/value change. Delete marks a tombstone operation;
+// Value is ignored when Delete is true.
+type Mutation struct {
+	Key    []byte
+	Value  []byte
+	Delete bool
+}
+
+// AtomicKV is implemented by engines that can apply a group of mutations in one durable
+// commit. Database uses this boundary to commit state and the canonical-head marker
+// together, avoiding a clean-shutdown window where they disagree.
+type AtomicKV interface {
+	Apply([]Mutation) error
+}
+
 // KVPair is one key/value entry returned by a prefix scan.
 type KVPair struct {
 	Key   []byte
@@ -70,6 +85,20 @@ func (d *MemKV) Put(key, value []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.m[string(key)] = append([]byte(nil), value...)
+	return nil
+}
+
+// Apply atomically applies a mutation group under one memory lock.
+func (d *MemKV) Apply(mutations []Mutation) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, mutation := range mutations {
+		if mutation.Delete {
+			delete(d.m, string(mutation.Key))
+			continue
+		}
+		d.m[string(mutation.Key)] = append([]byte(nil), mutation.Value...)
+	}
 	return nil
 }
 

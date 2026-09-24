@@ -151,3 +151,24 @@ func TestCommitRevokeOnEmptyStackReportFalse(t *testing.T) {
 		t.Fatal("Revoke on empty stack returned true")
 	}
 }
+
+func TestCommitAllAtomicIncludesHeadMarker(t *testing.T) {
+	base := NewMemKV()
+	d := NewDatabase(base)
+	d.BuildSession()
+	if err := d.Put([]byte("state/account"), []byte("balance")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CommitAllAtomic([]Mutation{{Key: []byte("meta/chain/head"), Value: []byte("block-1")}}); err != nil {
+		t.Fatal(err)
+	}
+	if d.Depth() != 0 {
+		t.Fatalf("depth = %d, want 0", d.Depth())
+	}
+	for key, want := range map[string]string{"state/account": "balance", "meta/chain/head": "block-1"} {
+		got, err := base.Get([]byte(key))
+		if err != nil || string(got) != want {
+			t.Fatalf("base[%q] = %q/%v, want %q", key, got, err, want)
+		}
+	}
+}
