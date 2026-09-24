@@ -92,6 +92,11 @@ func TestNodePersistsAppliedHeadAndStateAcrossRestart(t *testing.T) {
 	if err := n.Manager().State().Accounts.Put(&core.Account{Address: addrA, Balance: 1000}); err != nil {
 		t.Fatal(err)
 	}
+	// Pre-create the receiver so this restart test isolates persistence rather than the
+	// native CREATE_ACCOUNT_FEE path.
+	if err := n.Manager().State().Accounts.Put(&core.Account{Address: addrB}); err != nil {
+		t.Fatal(err)
+	}
 	parent := append([]byte(nil), n.Manager().Head().ID...)
 	b := mkBlock(t, 1, parent, 2234, transfer(t, addrA, addrB, 100))
 	if err := n.Manager().PushBlock(b); err != nil {

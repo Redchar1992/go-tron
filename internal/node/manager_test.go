@@ -74,6 +74,10 @@ func newManagerWithA(t *testing.T) (*Manager, []byte) {
 	// Use a config that loads A directly via a raw-address asset. genesis.Config takes
 	// Base58 addresses, so load state through a small custom genesis instead.
 	m := NewManager(db.NewDatabase(db.NewMemKV()), 0)
+	// These state-transition tests intentionally isolate transfer/fork semantics. Fee
+	// accounting has dedicated coverage in manager_fee_test.go and is disabled here so the
+	// tiny synthetic 1,000-sun balance is not consumed by account-creation charges.
+	m.DisableFeeAccounting()
 	// Hand-seed genesis: load A, then seed khaos with an empty genesis block.
 	if err := m.State().Accounts.Put(&core.Account{Address: addrA, Balance: 1000}); err != nil {
 		t.Fatal(err)

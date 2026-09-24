@@ -99,8 +99,9 @@ func setFrozenV2Energy(a *core.Account, amount int64) {
 // end-to-end without networking. Returns the number of blocks replayed.
 //
 // Replay-provisioning is enabled so a fixture that starts mid-chain can still apply its
-// TransferContract transactions (balances are not the property under test here; roots
-// are). See Manager.EnableReplayProvisioning.
+// TransferContract/TransferAsset transactions (balances and historical resource windows are
+// not the property under test here; roots are). See Manager.EnableReplayProvisioning, which
+// explicitly disables live fee charging for this diagnostic path.
 func ReplayFile(path string, log *slog.Logger) (int, error) {
 	f, err := replay.Load(path)
 	if err != nil {

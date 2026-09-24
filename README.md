@@ -5,9 +5,11 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 > **Status:** milestone 1 is signed off: a complete real-mainnet contract block is reconstructed,
 > root/parent-linked, and one captured contract receipt/log/storage delta is differentially
 > signed off offline. The first persistence slice is now delivered too: a clean `Node.Stop`
-> flushes applied state and the canonical head, and a subsequent start restores both. This is
-> **not yet a usable full node**; crash-atomic solidification, complete fee and high-frequency
-> transaction coverage, P2P/API sync, and shadow/Witness production hardening remain.
+> flushes applied state and the canonical head, and a subsequent start restores both. Live
+> Manager processing now charges account bandwidth (free/staked/recovery/burn) and the native
+> TRX/TRC10 transfer paths, with receipt callbacks. This is **not yet a usable full node**;
+> crash-atomic solidification, the remaining fee/contract surface, P2P/API sync, and
+> shadow/Witness production hardening remain.
 
 ## What this is (and isn't)
 
@@ -68,6 +70,23 @@ recovery protocol. The restart acceptance test is:
 
 ```sh
 go test ./internal/node -run TestNodePersistsAppliedHeadAndStateAcrossRestart -count=1
+```
+
+## Incremental slice: live bandwidth and high-frequency transfers
+
+`Manager` defaults to fee accounting for live nodes. It reads `FREE_NET_LIMIT`, `TOTAL_NET_LIMIT`,
+`TOTAL_NET_WEIGHT`, and `TRANSACTION_FEE` from the property store, decays each account's 24-hour
+free/staked usage, charges serialized transaction bytes, burns uncovered bandwidth at the dynamic
+rate, and applies `CREATE_ACCOUNT_FEE` when a TRX/TRC10 transfer creates a receiver. The fee
+receipt callback exposes size, free/staked usage, net fee, and total native fee. Diagnostic replay
+explicitly disables this path because historical resource windows are not part of the fixture;
+the separate bandwidth oracle remains state-independent.
+
+Acceptance tests:
+
+```sh
+go test ./internal/node -run 'TestManager(Charges|UsesStaked|RejectsInsufficient)' -count=1
+go test ./internal/actuator -run TestTransferAsset -count=1
 ```
 
 To capture another block (network access required):

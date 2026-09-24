@@ -48,6 +48,22 @@ func TestPropertyEnergyDefaults(t *testing.T) {
 	}
 }
 
+func TestPropertyBandwidthDefaults(t *testing.T) {
+	p := newTestProperties(t)
+	if v, err := p.TotalNetLimit(); err != nil || v != DefaultTotalNetLimit {
+		t.Fatalf("default TotalNetLimit = (%d,%v), want %d", v, err, DefaultTotalNetLimit)
+	}
+	if v, err := p.FreeNetLimit(); err != nil || v != DefaultFreeNetLimit {
+		t.Fatalf("default FreeNetLimit = (%d,%v), want %d", v, err, DefaultFreeNetLimit)
+	}
+	if v, err := p.TransactionFee(); err != nil || v != DefaultTransactionFee {
+		t.Fatalf("default TransactionFee = (%d,%v), want %d", v, err, DefaultTransactionFee)
+	}
+	if v, err := p.CreateAccountFee(); err != nil || v != DefaultCreateAccountFee {
+		t.Fatalf("default CreateAccountFee = (%d,%v), want %d", v, err, DefaultCreateAccountFee)
+	}
+}
+
 func TestPropertySeedGenesisDefaults(t *testing.T) {
 	p := newTestProperties(t)
 	if err := p.SeedGenesisDefaults(); err != nil {
@@ -59,6 +75,19 @@ func TestPropertySeedGenesisDefaults(t *testing.T) {
 	}
 	if v, ok, err := p.GetInt64(propTotalEnergyCurrentLimit); err != nil || !ok || v != DefaultTotalEnergyLimit {
 		t.Fatalf("seeded TOTAL_ENERGY_CURRENT_LIMIT = (%d,%v,%v)", v, ok, err)
+	}
+	for _, tc := range []struct {
+		key  []byte
+		want int64
+	}{
+		{propTotalNetLimit, DefaultTotalNetLimit},
+		{propFreeNetLimit, DefaultFreeNetLimit},
+		{propTransactionFee, DefaultTransactionFee},
+		{propCreateAccountFee, DefaultCreateAccountFee},
+	} {
+		if v, ok, err := p.GetInt64(tc.key); err != nil || !ok || v != tc.want {
+			t.Fatalf("seeded %s = (%d,%v,%v), want %d", tc.key, v, ok, err, tc.want)
+		}
 	}
 	// Stake2.0 activation is off at genesis: V1 formula selected, new-reward guard off.
 	if v, err := p.SupportUnfreezeDelay(); err != nil || v {

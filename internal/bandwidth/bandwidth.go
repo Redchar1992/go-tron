@@ -16,9 +16,9 @@
 // Hence the state-independent invariant the replay harness checks against the chain:
 // Size == net_usage  (covered)  OR  Size*Rate == net_fee  (burned).
 //
-// NOT modeled here (deferred): account-creation fee, multi-sig fee, frozen-bandwidth
-// limits, the 24h free-limit window, energy. Those need per-account resource state and
-// DynamicProperties, which arrive with the broader fee milestone.
+// Account-level limits, the 24h recovery window, and native account-creation charging are
+// implemented in account.go. Still deferred are multi-signature/account-type-specific
+// surcharges, asset-public-bandwidth pools, and VM energy (the latter lives in resource).
 package bandwidth
 
 import (

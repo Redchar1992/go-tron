@@ -14,9 +14,10 @@
 // M2 scope: live solidification/flush-to-base (driven by the DPoS solid block) is deferred,
 // so applied blocks stay in revoking sessions during normal operation rather than flushing to
 // the base KV. A clean Node shutdown can explicitly commit that branch for restart persistence.
-// Fee / energy accounting is deferred (see internal/actuator). The consensus property M2
-// verifies is ROOT equivalence: our recomputed txTrieRoot and block id equal the real
-// mainnet block's, for every replayed block.
+// Manager now charges transaction-wide bandwidth/account-creation fees for live processing;
+// VM energy remains in the VM actuator receipt path. The consensus property M2 verifies is
+// ROOT equivalence: our recomputed txTrieRoot and block id equal the real mainnet block's,
+// for every replayed block.
 //
 // CONSENSUS-CRITICAL: ordering mirrors java-tron.
 package node
@@ -27,6 +28,7 @@ import (
 	"fmt"
 
 	"github.com/Redchar1992/go-tron/internal/actuator"
+	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/genesis"
@@ -53,20 +55,23 @@ type Manager struct {
 	applied       []appliedRef // head branch above the committed base; aligned with db sessions
 	lenient       bool         // replay-provisioning: auto-fund missing TransferContract owners
 	receiptSink   func(blockNum int64, receipts []*actuator.Receipt)
+	feeSink       func(blockNum int64, receipts []bandwidth.Receipt)
 	stateProvider actuator.StateProvider
 	// replayFilter narrows execution for a mid-chain differential fixture to the transactions
 	// whose historical pre-state was captured. Block roots are still checked over the complete
 	// transaction list; skipped transactions are an explicit scope choice, not a silent no-op.
-	replayFilter func(*core.Transaction) bool
+	replayFilter  func(*core.Transaction) bool
+	feeAccounting bool
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
 // far below the head KhaosDB retains blocks (0 = unbounded, for tests / short replays).
 func NewManager(d *db.Database, maxFork int64) *Manager {
 	return &Manager{
-		db:    d,
-		state: state.New(d),
-		khaos: khaos.New(maxFork),
+		db:            d,
+		state:         state.New(d),
+		khaos:         khaos.New(maxFork),
+		feeAccounting: true,
 	}
 }
 
@@ -82,6 +87,12 @@ func (m *Manager) SetReceiptSink(fn func(blockNum int64, receipts []*actuator.Re
 	m.receiptSink = fn
 }
 
+// SetFeeReceiptSink registers a callback for native bandwidth/account-creation receipts.
+// The callback runs only after the transaction's actuator and fee debit both succeed.
+func (m *Manager) SetFeeReceiptSink(fn func(blockNum int64, receipts []bandwidth.Receipt)) {
+	m.feeSink = fn
+}
+
 // SetStateProvider registers the historical-state oracle the VM falls through to for
 // accounts/contracts absent from the node stores — the M3.5c dependency for replaying
 // mid-chain contract transactions whose callee state predates the replay window. nil
@@ -93,13 +104,27 @@ func (m *Manager) SetStateProvider(p actuator.StateProvider) { m.stateProvider =
 // transactions but not for every unrelated transaction in the same mainnet block.
 func (m *Manager) SetReplayExecutionFilter(fn func(*core.Transaction) bool) { m.replayFilter = fn }
 
-// EnableReplayProvisioning makes processBlock auto-fund TransferContract owners that are
+// DisableFeeAccounting turns off live bandwidth/account-creation charging for a diagnostic
+// Manager. It is useful for tests that isolate state mutation and for replay fixtures whose
+// historical resource windows are intentionally not committed. Node instances leave this
+// enabled by default.
+func (m *Manager) DisableFeeAccounting() { m.feeAccounting = false }
+
+// EnableFeeAccounting re-enables the transaction fee processor after a diagnostic override.
+func (m *Manager) EnableFeeAccounting() { m.feeAccounting = true }
+
+// EnableReplayProvisioning makes processBlock auto-fund Transfer/Freeze/Vote prerequisites
 // missing or underfunded. It is for differential replay starting from a non-genesis
 // block, where full prior state is unavailable: it lets the pipeline exercise real dense
 // blocks at the cost of balance-equivalence (which is not offline-verifiable anyway —
 // fee/bandwidth correctness is checked separately via the receipt oracle). Root
-// verification (block id + txTrieRoot) is unaffected.
-func (m *Manager) EnableReplayProvisioning() { m.lenient = true }
+// verification (block id + txTrieRoot) is unaffected. Replay provisioning also disables
+// live fee charging because a fixture without historical resource windows cannot prove a
+// balance/fee result; the dedicated bandwidth oracle remains independent and state-free.
+func (m *Manager) EnableReplayProvisioning() {
+	m.lenient = true
+	m.DisableFeeAccounting()
+}
 
 // Head returns the current chain tip node, or nil before InitGenesis.
 func (m *Manager) Head() *khaos.KBlock { return m.khaos.Head() }
@@ -346,6 +371,7 @@ func (m *Manager) processBlock(b *core.Block) error {
 		Provider:  m.stateProvider,
 	}
 	var receipts []*actuator.Receipt
+	var feeReceipts []bandwidth.Receipt
 	for i, tx := range b.GetTransactions() {
 		if m.replayFilter != nil && !m.replayFilter(tx) {
 			continue
@@ -353,6 +379,14 @@ func (m *Manager) processBlock(b *core.Block) error {
 		if m.lenient {
 			if err := m.provisionReplay(tx); err != nil {
 				return fmt.Errorf("manager: block %d tx %d provision: %w", block.Number(b), i, err)
+			}
+		}
+		var feePlan *transactionFeePlan
+		if m.feeAccounting {
+			var err error
+			feePlan, err = m.planTransactionFee(tx)
+			if err != nil {
+				return fmt.Errorf("manager: block %d tx %d fee plan: %w", block.Number(b), i, err)
 			}
 		}
 		res, err := actuator.Apply(m.state, tx, blk)
@@ -364,6 +398,13 @@ func (m *Manager) processBlock(b *core.Block) error {
 				block.Number(b), i, res.Unhandled)
 		}
 		receipts = append(receipts, res.Receipts...)
+		if feePlan != nil {
+			receipt, err := m.chargeTransactionFee(feePlan)
+			if err != nil {
+				return fmt.Errorf("manager: block %d tx %d fee charge: %w", block.Number(b), i, err)
+			}
+			feeReceipts = append(feeReceipts, receipt)
+		}
 	}
 	// Block reward: credit the producing witness's per-block pay into the current cycle's reward
 	// pool (java-tron Manager.payReward(block), run after the block's txs and before maintenance).
@@ -404,6 +445,146 @@ func (m *Manager) processBlock(b *core.Block) error {
 	if m.receiptSink != nil && len(receipts) > 0 {
 		m.receiptSink(blk.Number, receipts)
 	}
+	if m.feeSink != nil && len(feeReceipts) > 0 {
+		m.feeSink(blk.Number, feeReceipts)
+	}
+	return nil
+}
+
+type transactionFeePlan struct {
+	txID       []byte
+	owner      []byte
+	charge     bandwidth.Charge
+	accountFee int64
+	now        int64
+	params     bandwidth.Params
+}
+
+func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan, error) {
+	owner, err := actuator.TransactionOwner(tx)
+	if err != nil {
+		return nil, err
+	}
+	if len(owner) == 0 {
+		// Unregistered contracts are intentionally fee-invisible in lenient replay mode;
+		// strict Apply will reject them before a block can become canonical.
+		return nil, nil
+	}
+	acct, err := m.state.Accounts.Get(owner)
+	if err != nil {
+		// A historical VM provider may supply the caller's balance to the TVM while
+		// deliberately omitting resource-window/account metadata. Do not invent a fee
+		// debit in that diagnostic mode; the provider-backed replay only signs VM output.
+		if m.stateProvider != nil {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("fee payer %x: %w", owner, err)
+	}
+	size, err := bandwidth.Size(tx)
+	if err != nil {
+		return nil, fmt.Errorf("serialize transaction: %w", err)
+	}
+	freeLimit, err := m.state.Properties.FreeNetLimit()
+	if err != nil {
+		return nil, err
+	}
+	totalLimit, err := m.state.Properties.TotalNetLimit()
+	if err != nil {
+		return nil, err
+	}
+	totalWeight, err := m.state.Properties.TotalNetWeight()
+	if err != nil {
+		return nil, err
+	}
+	transactionFee, err := m.state.Properties.TransactionFee()
+	if err != nil {
+		return nil, err
+	}
+	now, err := m.state.Properties.LatestBlockHeaderTimestamp()
+	if err != nil {
+		return nil, err
+	}
+	params := bandwidth.Params{
+		FreeNetLimit:   freeLimit,
+		TotalNetLimit:  totalLimit,
+		TotalNetWeight: totalWeight,
+		WindowSize:     bandwidth.DefaultWindowSize,
+		TransactionFee: transactionFee,
+	}
+	plan := &transactionFeePlan{
+		txID:   actuator.TxID(tx),
+		owner:  owner,
+		charge: bandwidth.Plan(size, acct, now, params),
+		now:    now,
+		params: params,
+	}
+	if target := transferTarget(tx); len(target) > 0 {
+		has, err := m.state.Accounts.Has(target)
+		if err != nil {
+			return nil, err
+		}
+		if !has {
+			var covered bool
+			plan.charge, covered = bandwidth.PlanCreateAccount(size, acct, now, params)
+			if !covered {
+				plan.accountFee, err = m.state.Properties.CreateAccountFee()
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return plan, nil
+}
+
+func (m *Manager) chargeTransactionFee(plan *transactionFeePlan) (bandwidth.Receipt, error) {
+	acct, err := m.state.Accounts.Get(plan.owner)
+	if err != nil {
+		return bandwidth.Receipt{}, fmt.Errorf("fee payer %x: %w", plan.owner, err)
+	}
+	fee := plan.charge.NetFee + plan.accountFee
+	if acct.GetBalance() < fee {
+		return bandwidth.Receipt{}, fmt.Errorf("fee payer %x balance %d < fee %d", plan.owner, acct.GetBalance(), fee)
+	}
+	acct.Balance -= fee
+	bandwidth.ApplyWithParams(acct, plan.charge, plan.now, plan.params)
+	if err := m.state.Accounts.Put(acct); err != nil {
+		return bandwidth.Receipt{}, err
+	}
+	return bandwidth.Receipt{
+		TxID:               append([]byte(nil), plan.txID...),
+		Owner:              append([]byte(nil), plan.owner...),
+		Size:               plan.charge.Size,
+		FreeNetUsage:       plan.charge.FreeNetUsed,
+		NetUsage:           plan.charge.NetUsed,
+		NetFee:             plan.charge.NetFee,
+		AccountCreationFee: plan.accountFee,
+		Fee:                fee,
+	}, nil
+}
+
+// transferTarget returns the recipient for native TRX/TRC10 transfers. Account creation
+// fees apply only when these high-frequency transfer paths materialize a new account.
+func transferTarget(tx *core.Transaction) []byte {
+	if tx == nil || tx.GetRawData() == nil || len(tx.GetRawData().GetContract()) == 0 {
+		return nil
+	}
+	c := tx.GetRawData().GetContract()[0]
+	if c == nil || c.GetParameter() == nil {
+		return nil
+	}
+	switch c.GetType() {
+	case core.Transaction_Contract_TransferContract:
+		v := new(core.TransferContract)
+		if c.GetParameter().UnmarshalTo(v) == nil {
+			return v.GetToAddress()
+		}
+	case core.Transaction_Contract_TransferAssetContract:
+		v := new(core.TransferAssetContract)
+		if c.GetParameter().UnmarshalTo(v) == nil {
+			return v.GetToAddress()
+		}
+	}
 	return nil
 }
 
@@ -423,6 +604,27 @@ func (m *Manager) provisionReplay(tx *core.Transaction) error {
 				return err
 			}
 			owner, amount = tc.GetOwnerAddress(), tc.GetAmount()
+		case core.Transaction_Contract_TransferAssetContract:
+			tc := new(core.TransferAssetContract)
+			if err := c.GetParameter().UnmarshalTo(tc); err != nil {
+				return err
+			}
+			owner, amount = tc.GetOwnerAddress(), 0
+			acc, err := m.state.Accounts.Get(owner)
+			if err != nil {
+				acc = &core.Account{Address: owner}
+			}
+			key := string(tc.GetAssetName())
+			if acc.AssetV2 == nil {
+				acc.AssetV2 = make(map[string]int64)
+			}
+			if acc.AssetV2[key] < tc.GetAmount() {
+				acc.AssetV2[key] = tc.GetAmount()
+				if err := m.state.Accounts.Put(acc); err != nil {
+					return err
+				}
+			}
+			continue
 		case core.Transaction_Contract_FreezeBalanceContract:
 			fc := new(core.FreezeBalanceContract)
 			if err := c.GetParameter().UnmarshalTo(fc); err != nil {

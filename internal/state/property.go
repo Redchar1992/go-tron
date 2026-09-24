@@ -28,7 +28,11 @@ var (
 	propTotalEnergyWeight           = []byte("TOTAL_ENERGY_WEIGHT")
 	propTotalEnergyLimit            = []byte("TOTAL_ENERGY_LIMIT")
 	propTotalEnergyCurrentLimit     = []byte("TOTAL_ENERGY_CURRENT_LIMIT")
+	propTotalNetLimit               = []byte("TOTAL_NET_LIMIT")
 	propTotalNetWeight              = []byte("TOTAL_NET_WEIGHT")
+	propFreeNetLimit                = []byte("FREE_NET_LIMIT")
+	propTransactionFee              = []byte("TRANSACTION_FEE")
+	propCreateAccountFee            = []byte("CREATE_ACCOUNT_FEE")
 	propUnfreezeDelayDays           = []byte("UNFREEZE_DELAY_DAYS")
 	propAllowNewReward              = []byte("ALLOW_NEW_REWARD")
 	propAllowDelegateResource       = []byte("ALLOW_DELEGATE_RESOURCE")
@@ -67,6 +71,18 @@ const DefaultMaintenanceInterval int64 = 21_600_000
 // raises it (mainnet later moved it to 90e9 via proposal, which go-tron does not process
 // yet). TOTAL_ENERGY_CURRENT_LIMIT seeds to the same value.
 const DefaultTotalEnergyLimit int64 = 50_000_000_000
+
+// DefaultTotalNetLimit is java-tron's genesis TOTAL_NET_LIMIT in bandwidth points.
+const DefaultTotalNetLimit int64 = 43_200_000_000
+
+// DefaultFreeNetLimit is the per-account free bandwidth allowance at genesis.
+const DefaultFreeNetLimit int64 = 5_000
+
+// DefaultTransactionFee is the bandwidth burn rate in sun per uncovered byte.
+const DefaultTransactionFee int64 = 10
+
+// DefaultCreateAccountFee is charged when a native transfer creates a new account.
+const DefaultCreateAccountFee int64 = 1_000_000
 
 // PutInt64 stores v under key as an 8-byte big-endian value (java-tron ByteArray.fromLong).
 func (s *PropertyStore) PutInt64(key []byte, v int64) error {
@@ -147,6 +163,26 @@ func (s *PropertyStore) AllowNewReward() (bool, error) {
 // the network (getTotalNetWeight). Genesis default 0.
 func (s *PropertyStore) TotalNetWeight() (int64, error) {
 	return s.getOr(propTotalNetWeight, 0)
+}
+
+// TotalNetLimit returns TOTAL_NET_LIMIT, the network-wide bandwidth allowance.
+func (s *PropertyStore) TotalNetLimit() (int64, error) {
+	return s.getOr(propTotalNetLimit, DefaultTotalNetLimit)
+}
+
+// FreeNetLimit returns FREE_NET_LIMIT, the per-account free bandwidth allowance.
+func (s *PropertyStore) FreeNetLimit() (int64, error) {
+	return s.getOr(propFreeNetLimit, DefaultFreeNetLimit)
+}
+
+// TransactionFee returns TRANSACTION_FEE, the sun burned per uncovered bandwidth byte.
+func (s *PropertyStore) TransactionFee() (int64, error) {
+	return s.getOr(propTransactionFee, DefaultTransactionFee)
+}
+
+// CreateAccountFee returns CREATE_ACCOUNT_FEE, the native account-creation charge.
+func (s *PropertyStore) CreateAccountFee() (int64, error) {
+	return s.getOr(propCreateAccountFee, DefaultCreateAccountFee)
 }
 
 // SupportDR reports getAllowDelegateResource() == 1 — V1 resource delegation (proposal #15)
@@ -333,6 +369,8 @@ func (s *PropertyStore) AddTotalEnergyWeight(amount int64) error {
 // SeedGenesisDefaults persists the fresh-chain resource-property defaults java-tron's
 // DynamicPropertiesStore constructor writes at DB init (pre-proposal mainnet config):
 // TOTAL_ENERGY_WEIGHT=0, TOTAL_ENERGY_LIMIT=TOTAL_ENERGY_CURRENT_LIMIT=DefaultTotalEnergyLimit,
+// TOTAL_NET_WEIGHT=0, TOTAL_NET_LIMIT=DefaultTotalNetLimit, FREE_NET_LIMIT=DefaultFreeNetLimit,
+// TRANSACTION_FEE=DefaultTransactionFee, CREATE_ACCOUNT_FEE=DefaultCreateAccountFee,
 // UNFREEZE_DELAY_DAYS=0, ALLOW_NEW_REWARD=0. Genesis loading calls this so the properties are
 // materialized in state (revocable with the rest of the stores) rather than only implied by
 // the getOr fallbacks.
@@ -344,7 +382,11 @@ func (s *PropertyStore) SeedGenesisDefaults() error {
 		{propTotalEnergyWeight, 0},
 		{propTotalEnergyLimit, DefaultTotalEnergyLimit},
 		{propTotalEnergyCurrentLimit, DefaultTotalEnergyLimit},
+		{propTotalNetLimit, DefaultTotalNetLimit},
 		{propTotalNetWeight, 0},
+		{propFreeNetLimit, DefaultFreeNetLimit},
+		{propTransactionFee, DefaultTransactionFee},
+		{propCreateAccountFee, DefaultCreateAccountFee},
 		{propUnfreezeDelayDays, 0},
 		{propAllowNewReward, 0},
 		{propAllowDelegateResource, 0},

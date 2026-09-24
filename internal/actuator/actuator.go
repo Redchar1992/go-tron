@@ -1,14 +1,12 @@
 // Package actuator implements native (non-VM) transaction executors, dispatched by
 // Transaction.Contract.ContractType, mirroring java-tron's TransactionFactory registry.
 //
-// M2 scope: the block-pipeline + replay milestone targets *root* equivalence (block id
-// + txTrieRoot), which does not depend on state mutation. To make the pipeline real and
-// to exercise the revoking-session rollback that switchFork relies on, this package
-// implements TransferContract apply (debit owner / credit recipient / create recipient
-// account) WITHOUT fee, bandwidth, or energy accounting — those, plus the remaining
-// contract types, are byte-exact concerns deferred to later milestones. Unregistered
-// contract types are accepted as no-ops so contract-bearing blocks still replay for the
-// purpose of root verification.
+// The block pipeline targets *root* equivalence (block id + txTrieRoot), while this package
+// implements the high-frequency native transfer paths (TRX and TRC10) plus Stake/Vote and
+// VM actuators. Manager applies the transaction-wide bandwidth/account-creation fee after
+// the actuator succeeds, inside the same revoking session. Unregistered contract types are
+// accepted as no-ops only by explicitly lenient diagnostic replay; strict node processing
+// rejects them rather than silently claiming consensus coverage.
 //
 // CONSENSUS-CRITICAL (eventually): validate/execute/calcFee must become byte-identical
 // to java-tron. Today it is deliberately partial; see per-actuator notes.
@@ -65,6 +63,7 @@ type Actuator interface {
 // treated as no-ops (see package doc).
 var registry = map[core.Transaction_Contract_ContractType]Actuator{
 	core.Transaction_Contract_TransferContract:               transferActuator{},
+	core.Transaction_Contract_TransferAssetContract:          transferAssetActuator{},
 	core.Transaction_Contract_CreateSmartContract:            vmActuator{create: true},
 	core.Transaction_Contract_TriggerSmartContract:           vmActuator{create: false},
 	core.Transaction_Contract_FreezeBalanceContract:          freezeBalanceActuator{},
@@ -92,6 +91,108 @@ func TxID(tx *core.Transaction) []byte {
 	return crypto.Sha256(b)
 }
 
+// TransactionOwner returns the fee-payer address encoded by the first contract in a
+// transaction. Native and VM transactions all use an owner_address field; keeping the
+// decoding here lets the node charge bandwidth once per transaction instead of once per
+// contract. A nil address means the contract type is not yet fee-aware (replay mode may
+// intentionally skip it).
+func TransactionOwner(tx *core.Transaction) ([]byte, error) {
+	if tx == nil || tx.GetRawData() == nil || len(tx.GetRawData().GetContract()) == 0 {
+		return nil, nil
+	}
+	c := tx.GetRawData().GetContract()[0]
+	if c == nil || c.GetParameter() == nil {
+		return nil, fmt.Errorf("transaction owner: contract has no parameter")
+	}
+	var owner []byte
+	switch c.GetType() {
+	case core.Transaction_Contract_TransferContract:
+		v := new(core.TransferContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_TransferAssetContract:
+		v := new(core.TransferAssetContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_CreateSmartContract:
+		v := new(core.CreateSmartContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_TriggerSmartContract:
+		v := new(core.TriggerSmartContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_FreezeBalanceContract:
+		v := new(core.FreezeBalanceContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_UnfreezeBalanceContract:
+		v := new(core.UnfreezeBalanceContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_FreezeBalanceV2Contract:
+		v := new(core.FreezeBalanceV2Contract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_UnfreezeBalanceV2Contract:
+		v := new(core.UnfreezeBalanceV2Contract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_WithdrawExpireUnfreezeContract:
+		v := new(core.WithdrawExpireUnfreezeContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_DelegateResourceContract:
+		v := new(core.DelegateResourceContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_UnDelegateResourceContract:
+		v := new(core.UnDelegateResourceContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_VoteWitnessContract:
+		v := new(core.VoteWitnessContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_WithdrawBalanceContract:
+		v := new(core.WithdrawBalanceContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	default:
+		return nil, nil
+	}
+	if len(owner) == 0 {
+		return nil, fmt.Errorf("transaction owner: %v has empty owner address", c.GetType())
+	}
+	return append([]byte(nil), owner...), nil
+}
+
 // Apply runs every contract in a transaction against state: validate then execute, in
 // order. Unregistered contract types are skipped (no-op) and reported via ApplyResult.
 func Apply(st *state.State, tx *core.Transaction, blk BlockContext) (ApplyResult, error) {
@@ -117,8 +218,9 @@ func Apply(st *state.State, tx *core.Transaction, blk BlockContext) (ApplyResult
 	return out, nil
 }
 
-// transferActuator handles TransferContract (TRX transfer). Fee/bandwidth accounting is
-// intentionally omitted in M2 (see package doc).
+// transferActuator handles TransferContract (TRX transfer). Transaction-wide fee and
+// bandwidth accounting is owned by node.Manager so multi-contract transactions are charged
+// once.
 type transferActuator struct{}
 
 func (transferActuator) unpack(ctx *Context) (*core.TransferContract, error) {
