@@ -46,6 +46,13 @@ type StateProvider interface {
 	Storage(addr []byte, slot [32]byte) ([32]byte, bool)
 }
 
+// ContractMetadataProvider is an optional extension for archive-backed replay providers.
+// Older providers can continue supplying only balance/code/storage; in that case a trigger
+// falls back to caller-only energy billing when the local metadata store is also absent.
+type ContractMetadataProvider interface {
+	ContractMetadata(addr []byte) (*core.SmartContract, bool)
+}
+
 // vmAccount is one working-copy account in the dirty layer. Loaded fields (balance, code,
 // storage slots) are pulled lazily from the node stores; the *Dirty flags mark what Flush
 // must write back.

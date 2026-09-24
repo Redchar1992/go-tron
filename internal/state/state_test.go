@@ -65,6 +65,27 @@ func TestAccountAndWitnessNamespacesDoNotCollide(t *testing.T) {
 	}
 }
 
+func TestContractMetadataRoundTrip(t *testing.T) {
+	s := newState()
+	meta := &core.SmartContract{
+		OriginAddress:              addr(1),
+		ContractAddress:            addr(2),
+		ConsumeUserResourcePercent: 35,
+		OriginEnergyLimit:          12345,
+	}
+	if err := s.Contracts.PutMetadata(meta); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Contracts.GetMetadata(addr(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GetConsumeUserResourcePercent() != 35 || got.GetOriginEnergyLimit() != 12345 ||
+		!bytes.Equal(got.GetOriginAddress(), addr(1)) {
+		t.Fatalf("metadata = %+v", got)
+	}
+}
+
 func TestRevokeRollsBackStateWrites(t *testing.T) {
 	s := newState()
 	_ = s.Accounts.Put(&core.Account{Address: addr(2), Balance: 1})

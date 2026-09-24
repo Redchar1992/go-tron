@@ -208,3 +208,82 @@ func TestVMReceiptMatchesBill(t *testing.T) {
 		t.Fatalf("energy_fee = %d, want total(%d) * 100", e.EnergyFee, e.EnergyUsageTotal)
 	}
 }
+
+func TestVMTriggerSplitsEnergyUsingContractOriginMetadata(t *testing.T) {
+	origin := addr21(0x44)
+	caller := addr21(0x55)
+	contract := addr21(0x66)
+	st, d := newState(t, origin, 1_000_000_000_000)
+	originAccount, err := st.Accounts.Get(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originAccount.AccountResource = &core.Account_AccountResource{
+		FrozenBalanceForEnergy: &core.Account_Frozen{FrozenBalance: 1_000_000_000},
+	}
+	if err := st.Accounts.Put(originAccount); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Accounts.Put(&core.Account{Address: caller, Balance: 1_000_000_000_000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Accounts.Put(&core.Account{
+		Address: contract,
+		Type:    core.AccountType_Contract,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Contracts.PutCode(contract, []byte{0x60, 0x01, 0x60, 0x00, 0x55, 0x00}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Contracts.PutMetadata(&core.SmartContract{
+		OriginAddress:              origin,
+		ContractAddress:            contract,
+		ConsumeUserResourcePercent: 50,
+		OriginEnergyLimit:          1_000_000_000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Properties.SeedGenesisDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Properties.PutInt64([]byte("TOTAL_ENERGY_WEIGHT"), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Properties.PutInt64([]byte("TOTAL_ENERGY_CURRENT_LIMIT"), 1_000_000_000); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeOrigin, err := st.Accounts.Get(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeCaller, err := st.Accounts.Get(caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeOriginBalance := beforeOrigin.GetBalance()
+	beforeCallerBalance := beforeCaller.GetBalance()
+	trig := applyInSession(t, st, d, triggerTx(t, caller, contract, nil), 2)
+	if len(trig.Receipts) != 1 {
+		t.Fatalf("receipts = %d, want one", len(trig.Receipts))
+	}
+	bill := trig.Receipts[0].Energy
+	if bill.OriginEnergyUsage <= 0 || bill.EnergyFee <= 0 {
+		t.Fatalf("split bill = %+v, want origin usage and caller burn", bill)
+	}
+	afterOrigin, err := st.Accounts.Get(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterCaller, err := st.Accounts.Get(caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterOrigin.GetBalance() != beforeOriginBalance {
+		t.Fatalf("origin balance changed from %d to %d", beforeOriginBalance, afterOrigin.GetBalance())
+	}
+	if got := beforeCallerBalance - afterCaller.GetBalance(); got != bill.EnergyFee {
+		t.Fatalf("caller debit = %d, want energy fee %d", got, bill.EnergyFee)
+	}
+}

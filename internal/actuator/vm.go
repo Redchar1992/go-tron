@@ -1,11 +1,15 @@
 package actuator
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
 	"github.com/holiman/uint256"
+	"google.golang.org/protobuf/proto"
 
+	gotroncrypto "github.com/Redchar1992/go-tron/internal/crypto"
+	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/resource"
 	"github.com/Redchar1992/go-tron/internal/tvm"
@@ -48,8 +52,9 @@ type Receipt struct {
 //     later milestone), so the derivation evaluates to 0 and the caller burns ALL consumed
 //     energy as TRX at the floor price — origin-pays / free-energy splitting activates
 //     automatically once the weight becomes positive;
-//   - consume_user_resource_percent for a Trigger is not read back from stored contract
-//     metadata (only runtime code is persisted in M3.5a);
+//   - deployment metadata is persisted alongside runtime code, so trigger calls can split
+//     energy between caller and contract origin; older code-only stores explicitly fall back
+//     to caller-only billing;
 //   - validation is minimal (unpack only).
 type vmActuator struct{ create bool }
 
@@ -82,6 +87,8 @@ func (a vmActuator) Execute(ctx *Context) error {
 
 	var owner, contractAddr, code, input []byte
 	var callValue, consumeUserPercent, originEnergyLimit int64
+	var origin []byte
+	var deployedMetadata *core.SmartContract
 
 	if a.create {
 		csc := new(core.CreateSmartContract)
@@ -95,6 +102,8 @@ func (a vmActuator) Execute(ctx *Context) error {
 		callValue = sc.GetCallValue()
 		consumeUserPercent = sc.GetConsumeUserResourcePercent()
 		originEnergyLimit = sc.GetOriginEnergyLimit()
+		origin = append([]byte(nil), owner...)
+		deployedMetadata = proto.Clone(sc).(*core.SmartContract)
 	} else {
 		tsc := new(core.TriggerSmartContract)
 		if err := ctx.Contract.GetParameter().UnmarshalTo(tsc); err != nil {
@@ -105,7 +114,18 @@ func (a vmActuator) Execute(ctx *Context) error {
 		code = sdb.GetCode(contractAddr)
 		input = tsc.GetData()
 		callValue = tsc.GetCallValue()
-		consumeUserPercent = 100 // deferred (M3.5d): read the stored contract's setting
+		metadata, err := contractMetadata(ctx, contractAddr)
+		if err != nil {
+			return err
+		}
+		if metadata != nil {
+			consumeUserPercent = metadata.GetConsumeUserResourcePercent()
+			originEnergyLimit = metadata.GetOriginEnergyLimit()
+			origin = append([]byte(nil), metadata.GetOriginAddress()...)
+		}
+		if consumeUserPercent < 0 || consumeUserPercent > 100 {
+			return fmt.Errorf("actuator: contract %x has invalid consume_user_resource_percent %d", contractAddr, consumeUserPercent)
+		}
 	}
 
 	// Derive the caller's currently-available staked energy from stored account state
@@ -132,6 +152,10 @@ func (a vmActuator) Execute(ctx *Context) error {
 	}
 	callerAcct := lookupAccount(ctx, owner)
 	callerEnergy := availableStakedEnergy(callerAcct, nowMs, props)
+	var originEnergy int64
+	if !a.create && len(origin) > 0 && !bytes.Equal(origin, owner) {
+		originEnergy = availableStakedEnergy(lookupAccount(ctx, origin), nowMs, props)
+	}
 
 	ownerBalance := int64(sdb.GetBalance(owner).Uint64())
 	energyLimit := resource.AccountEnergyLimit(callerEnergy, ownerBalance, callValue,
@@ -188,13 +212,11 @@ func (a vmActuator) Execute(ctx *Context) error {
 	bill := resource.Bill{
 		EnergyUsed:         int64(res.EnergyUsed),
 		CallerEnergy:       callerEnergy,
+		OriginEnergy:       originEnergy,
 		CallerIsOrigin:     a.create, // a CreateSmartContract's caller IS the contract origin
 		ConsumeUserPercent: consumeUserPercent,
 		OriginEnergyLimit:  originEnergyLimit,
 		EnergyPrice:        energyFee,
-		// OriginEnergy for a Trigger (the contract deployer's stake) is deferred together
-		// with the stored-contract metadata — consume_user_resource_percent is likewise
-		// hardcoded 100 above — so the caller currently bears 100%: no origin split to fund.
 	}.Compute()
 	if bill.EnergyFee > 0 {
 		sdb.SubBalance(owner, uint256.NewInt(uint64(bill.EnergyFee)))
@@ -202,6 +224,16 @@ func (a vmActuator) Execute(ctx *Context) error {
 
 	if err := sdb.Flush(); err != nil {
 		return fmt.Errorf("actuator: vm state flush: %w", err)
+	}
+	if !reverted && deployedMetadata != nil {
+		deployedMetadata.OriginAddress = append([]byte(nil), owner...)
+		deployedMetadata.ContractAddress = append([]byte(nil), contractAddr...)
+		deployedMetadata.Bytecode = append([]byte(nil), code...)
+		deployedMetadata.CodeHash = gotroncrypto.Keccak256(res.Return)
+		deployedMetadata.TrxHash = append([]byte(nil), ctx.TxID...)
+		if err := ctx.State.Contracts.PutMetadata(deployedMetadata); err != nil {
+			return fmt.Errorf("actuator: contract metadata flush: %w", err)
+		}
 	}
 
 	// Record the caller's staked-energy consumption (EnergyProcessor.useEnergy): decay-and-
@@ -212,6 +244,11 @@ func (a vmActuator) Execute(ctx *Context) error {
 	// deferred with the origin-stake metadata (OriginEnergy is always 0 above).
 	if err := chargeCallerEnergy(ctx, owner, bill.EnergyUsage, nowMs); err != nil {
 		return fmt.Errorf("actuator: energy usage write-back: %w", err)
+	}
+	if bill.OriginEnergyUsage > 0 && len(origin) > 0 && !bytes.Equal(origin, owner) {
+		if err := chargeCallerEnergy(ctx, origin, bill.OriginEnergyUsage, nowMs); err != nil {
+			return fmt.Errorf("actuator: origin energy usage write-back: %w", err)
+		}
 	}
 
 	// Harvest event logs only on a non-reverted top-level frame; a reverted tx emits none
@@ -234,6 +271,24 @@ func (a vmActuator) Execute(ctx *Context) error {
 		StorageWrites:   sdb.StorageWrites(),
 	}
 	return nil
+}
+
+func contractMetadata(ctx *Context, addr []byte) (*core.SmartContract, error) {
+	metadata, err := ctx.State.Contracts.GetMetadata(addr)
+	if err == nil {
+		return metadata, nil
+	}
+	if !errors.Is(err, db.ErrNotFound) {
+		return nil, fmt.Errorf("actuator: read contract metadata: %w", err)
+	}
+	if provider, ok := ctx.Block.Provider.(ContractMetadataProvider); ok {
+		if metadata, ok := provider.ContractMetadata(addr); ok {
+			return metadata, nil
+		}
+	}
+	// Older chain databases and pre-state fixtures may carry code/storage without the
+	// deployment record. Preserve the explicit caller-only billing fallback in that case.
+	return nil, nil
 }
 
 // vmResultKind is the receipt-side normalization shared by the differential sign-off. Keep

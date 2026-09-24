@@ -1,18 +1,24 @@
 package state
 
 import (
+	"errors"
+
+	"google.golang.org/protobuf/proto"
+
 	"github.com/Redchar1992/go-tron/internal/db"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
 var (
 	codePrefix    = []byte("c/")
 	storagePrefix = []byte("s/")
+	metaPrefix    = []byte("m/")
 )
 
-// ContractStore persists deployed contract runtime code, keyed by 21-byte 0x41 address.
-// This is the go-tron analog of java-tron's CodeStore. The SmartContract metadata (ABI,
-// origin, consume_user_resource_percent, ...) is a separate concern deferred to a later
-// M3.5 slice; M3.5a stores only the runtime code the TVM needs to execute.
+// ContractStore persists deployed contract runtime code and SmartContract metadata, keyed
+// by 21-byte 0x41 address. Metadata is needed by the live energy bill: trigger calls inherit
+// the origin address, consume_user_resource_percent, and origin_energy_limit from the
+// deployment record rather than silently charging every call to its caller.
 type ContractStore struct{ db *db.Database }
 
 // PutCode stores runtime code at addr.
@@ -28,6 +34,32 @@ func (s *ContractStore) GetCode(addr []byte) ([]byte, error) {
 // Has reports whether addr has code.
 func (s *ContractStore) Has(addr []byte) (bool, error) {
 	return s.db.Has(nsKey(codePrefix, addr))
+}
+
+// PutMetadata stores the deployment metadata used by TriggerSmartContract energy splitting.
+func (s *ContractStore) PutMetadata(meta *core.SmartContract) error {
+	if meta == nil || len(meta.GetContractAddress()) == 0 {
+		return errors.New("state: contract metadata has no address")
+	}
+	b, err := marshal.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	return s.db.Put(nsKey(metaPrefix, meta.GetContractAddress()), b)
+}
+
+// GetMetadata returns the deployment metadata for addr, or db.ErrNotFound when the contract
+// predates metadata persistence (older databases remain executable with caller-only billing).
+func (s *ContractStore) GetMetadata(addr []byte) (*core.SmartContract, error) {
+	b, err := s.db.Get(nsKey(metaPrefix, addr))
+	if err != nil {
+		return nil, err
+	}
+	meta := new(core.SmartContract)
+	if err := proto.Unmarshal(b, meta); err != nil {
+		return nil, err
+	}
+	return meta, nil
 }
 
 // StorageStore persists contract storage slots, keyed by 21-byte 0x41 address ++ 32-byte

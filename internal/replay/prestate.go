@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+
+	"google.golang.org/protobuf/proto"
+
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
 // PreState is a captured snapshot of the account/contract state a mid-chain contract replay
@@ -26,9 +30,18 @@ type PreState struct {
 // PreAccount is one account's pre-state. Code is "" for a plain account; Storage maps a hex
 // 32-byte slot to its hex 32-byte value (shorter hex is right-aligned into the word).
 type PreAccount struct {
-	Balance int64             `json:"balance"`
-	Code    string            `json:"code"`
-	Storage map[string]string `json:"storage"`
+	Balance  int64             `json:"balance"`
+	Code     string            `json:"code"`
+	Storage  map[string]string `json:"storage"`
+	Contract *PreContract      `json:"contract,omitempty"`
+}
+
+// PreContract carries the deployment fields that affect TriggerSmartContract energy
+// splitting. It is optional so existing code/storage-only archive captures remain valid.
+type PreContract struct {
+	OriginAddress              string `json:"originAddress"`
+	ConsumeUserResourcePercent int64  `json:"consumeUserResourcePercent"`
+	OriginEnergyLimit          int64  `json:"originEnergyLimit"`
 }
 
 // LoadPreState reads a pre-state fixture (prestate.json).
@@ -46,9 +59,10 @@ func LoadPreState(path string) (*PreState, error) {
 
 // MapProvider serves a decoded PreState as the VM's historical-state fall-through.
 type MapProvider struct {
-	balance map[string]int64
-	code    map[string][]byte
-	storage map[string]map[[32]byte][32]byte
+	balance  map[string]int64
+	code     map[string][]byte
+	storage  map[string]map[[32]byte][32]byte
+	metadata map[string]*core.SmartContract
 }
 
 // word32 right-aligns hex bytes into a 32-byte word (keeping the low 32 bytes if longer).
@@ -68,9 +82,10 @@ func word32(h string) ([32]byte, error) {
 // NewMapProvider decodes a PreState into a provider, validating its hex once up front.
 func NewMapProvider(ps *PreState) (*MapProvider, error) {
 	p := &MapProvider{
-		balance: map[string]int64{},
-		code:    map[string][]byte{},
-		storage: map[string]map[[32]byte][32]byte{},
+		balance:  map[string]int64{},
+		code:     map[string][]byte{},
+		storage:  map[string]map[[32]byte][32]byte{},
+		metadata: map[string]*core.SmartContract{},
 	}
 	for addrHex, acc := range ps.Accounts {
 		addr, err := hex.DecodeString(addrHex)
@@ -85,6 +100,18 @@ func NewMapProvider(ps *PreState) (*MapProvider, error) {
 				return nil, fmt.Errorf("replay: prestate %s code: %w", addrHex, err)
 			}
 			p.code[k] = c
+		}
+		if acc.Contract != nil {
+			origin, err := hex.DecodeString(acc.Contract.OriginAddress)
+			if err != nil {
+				return nil, fmt.Errorf("replay: prestate %s contract origin: %w", addrHex, err)
+			}
+			p.metadata[k] = &core.SmartContract{
+				OriginAddress:              origin,
+				ContractAddress:            append([]byte(nil), addr...),
+				ConsumeUserResourcePercent: acc.Contract.ConsumeUserResourcePercent,
+				OriginEnergyLimit:          acc.Contract.OriginEnergyLimit,
+			}
 		}
 		if len(acc.Storage) > 0 {
 			slots := make(map[[32]byte][32]byte, len(acc.Storage))
@@ -125,4 +152,15 @@ func (p *MapProvider) Storage(addr []byte, slot [32]byte) ([32]byte, bool) {
 	}
 	v, ok := slots[slot]
 	return v, ok
+}
+
+// ContractMetadata returns optional deployment metadata captured with the historical
+// account. It implements actuator.ContractMetadataProvider without coupling the replay
+// package to the actuator package.
+func (p *MapProvider) ContractMetadata(addr []byte) (*core.SmartContract, bool) {
+	metadata, ok := p.metadata[string(addr)]
+	if !ok {
+		return nil, false
+	}
+	return proto.Clone(metadata).(*core.SmartContract), true
 }
