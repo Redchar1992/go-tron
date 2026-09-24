@@ -78,6 +78,7 @@ type Manager struct {
 	pending         map[string]*core.Transaction
 	transactionSink func(*core.Transaction)
 	journalSink     func(*core.Block) error
+	historicalBlock func([]byte) (*core.Block, error)
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
@@ -156,6 +157,13 @@ func (m *Manager) SetShadowMonitor(s *consensus.Shadow) { m.shadow = s }
 // The sink is called after root validation but before a block enters KhaosDB; returning an
 // error rejects the block without mutating chain state.
 func (m *Manager) SetBlockJournalSink(fn func(*core.Block) error) { m.journalSink = fn }
+
+// SetHistoricalBlockReader attaches the durable canonical block lookup used after Khaos
+// prunes older ancestry. The reader must return db.ErrNotFound for an unknown id; it is kept
+// behind a callback so Manager remains usable with in-memory databases and deterministic tests.
+func (m *Manager) SetHistoricalBlockReader(fn func([]byte) (*core.Block, error)) {
+	m.historicalBlock = fn
+}
 
 // SetTransactionSink registers the best-effort network relay hook. It is called after a
 // signed transaction passes local admission and is intentionally asynchronous so a slow peer
@@ -290,15 +298,50 @@ func (m *Manager) HeadBlock() *core.Block {
 func (m *Manager) BlockByNumber(number int64) (*core.Block, error) {
 	m.chainMu.RLock()
 	defer m.chainMu.RUnlock()
-	for current := m.headUnsafe(); current != nil; current = current.Parent {
+	current := m.headUnsafe()
+	for current != nil {
+		if current.Block == nil {
+			return nil, errors.New("manager: retained block is nil")
+		}
 		if current.Num == number {
-			if current.Block == nil {
-				return nil, errors.New("manager: retained block is nil")
-			}
 			return proto.Clone(current.Block).(*core.Block), nil
 		}
+		if current.Num < number {
+			break
+		}
+		if current.Parent != nil {
+			current = current.Parent
+			continue
+		}
+		currentBlock, err := m.historicalParentUnsafe(current.Block)
+		if err != nil {
+			break
+		}
+		if currentBlock == nil {
+			break
+		}
+		if block.Number(currentBlock) >= current.Num {
+			break
+		}
+		if block.Number(currentBlock) == number {
+			return proto.Clone(currentBlock).(*core.Block), nil
+		}
+		// Continue from the durable parent using a synthetic Khaos node. This keeps the
+		// traversal detached from the in-memory fork tree while preserving the same checks.
+		current = &khaos.KBlock{Block: currentBlock, Num: block.Number(currentBlock)}
 	}
 	return nil, fmt.Errorf("manager: block number %d not retained", number)
+}
+
+func (m *Manager) historicalParentUnsafe(current *core.Block) (*core.Block, error) {
+	if m.historicalBlock == nil || current == nil {
+		return nil, errors.New("manager: durable block reader is not configured")
+	}
+	parentID := block.ParentHash(current)
+	if len(parentID) != block.HashLen {
+		return nil, errors.New("manager: historical block has invalid parent id")
+	}
+	return m.historicalBlock(parentID)
 }
 
 // BlockByID returns a detached retained block by canonical id.
@@ -306,10 +349,15 @@ func (m *Manager) BlockByID(id []byte) (*core.Block, error) {
 	m.chainMu.RLock()
 	defer m.chainMu.RUnlock()
 	n := m.khaos.Get(id)
-	if n == nil || n.Block == nil {
-		return nil, fmt.Errorf("manager: block %x not retained", id)
+	if n != nil && n.Block != nil {
+		return proto.Clone(n.Block).(*core.Block), nil
 	}
-	return proto.Clone(n.Block).(*core.Block), nil
+	if m.historicalBlock != nil {
+		if persisted, err := m.historicalBlock(id); err == nil && persisted != nil {
+			return proto.Clone(persisted).(*core.Block), nil
+		}
+	}
+	return nil, fmt.Errorf("manager: block %x not retained", id)
 }
 
 const maxPendingTransactions = 4096
@@ -444,16 +492,26 @@ func (m *Manager) TransactionByID(id []byte) (*core.Transaction, *core.Block, er
 	if len(id) != block.HashLen {
 		return nil, nil, fmt.Errorf("manager: transaction id must be %d bytes", block.HashLen)
 	}
-	for n := m.headUnsafe(); n != nil; n = n.Parent {
-		if n.Block == nil {
-			continue
+	current := m.headUnsafe()
+	for current != nil {
+		if current.Block == nil {
+			break
 		}
-		for _, tx := range n.Block.GetTransactions() {
+		for _, tx := range current.Block.GetTransactions() {
 			if tx == nil || !bytes.Equal(actuator.TxID(tx), id) {
 				continue
 			}
-			return proto.Clone(tx).(*core.Transaction), proto.Clone(n.Block).(*core.Block), nil
+			return proto.Clone(tx).(*core.Transaction), proto.Clone(current.Block).(*core.Block), nil
 		}
+		if current.Parent != nil {
+			current = current.Parent
+			continue
+		}
+		parent, err := m.historicalParentUnsafe(current.Block)
+		if err != nil || parent == nil {
+			break
+		}
+		current = &khaos.KBlock{Block: parent, Num: block.Number(parent)}
 	}
 	return nil, nil, fmt.Errorf("manager: transaction %x not retained", id)
 }
@@ -503,7 +561,15 @@ func (m *Manager) ChainFrom(id []byte, limit int) ([]*core.Block, error) {
 		return nil, errors.New("manager: chain batch limit must be positive")
 	}
 	n := m.khaos.Get(id)
-	if n == nil {
+	var durable *core.Block
+	if n == nil && m.historicalBlock != nil {
+		var err error
+		durable, err = m.historicalBlock(id)
+		if err != nil {
+			durable = nil
+		}
+	}
+	if n == nil && durable == nil {
 		return nil, fmt.Errorf("manager: block %x not retained", id)
 	}
 	var reverse []*core.Block
@@ -513,6 +579,17 @@ func (m *Manager) ChainFrom(id []byte, limit int) ([]*core.Block, error) {
 		}
 		reverse = append(reverse, proto.Clone(n.Block).(*core.Block))
 		n = n.Parent
+	}
+	if n == nil && durable == nil && len(reverse) > 0 && m.historicalBlock != nil && len(reverse) < limit {
+		durable, _ = m.historicalParentUnsafe(reverse[len(reverse)-1])
+	}
+	for durable != nil && len(reverse) < limit {
+		reverse = append(reverse, proto.Clone(durable).(*core.Block))
+		parent, err := m.historicalParentUnsafe(durable)
+		if err != nil {
+			break
+		}
+		durable = parent
 	}
 	batch := make([]*core.Block, len(reverse))
 	for i := range reverse {

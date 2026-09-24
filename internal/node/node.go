@@ -82,6 +82,9 @@ func (n *Node) Start(ctx context.Context) error {
 	n.committed = committed
 	n.database = db.NewDatabase(committed)
 	n.manager = NewManager(n.database, 0)
+	n.manager.SetHistoricalBlockReader(func(id []byte) (*core.Block, error) {
+		return loadStoredBlock(n.committed, id)
+	})
 	n.log.Info("node: storage and manager ready", "engine", n.cfg.Storage.Engine,
 		"dir", n.cfg.Storage.Dir)
 	if err := n.bootstrapChain(); err != nil {
