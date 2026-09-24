@@ -84,16 +84,18 @@ go test ./internal/node -run TestNodeRecoversJournaledBlockAfterUncleanClose -co
 `Manager` defaults to fee accounting for live nodes. It reads `FREE_NET_LIMIT`, `TOTAL_NET_LIMIT`,
 `TOTAL_NET_WEIGHT`, and `TRANSACTION_FEE` from the property store, decays each account's 24-hour
 free/staked usage, charges serialized transaction bytes, burns uncovered bandwidth at the dynamic
-rate, and applies `CREATE_ACCOUNT_FEE` when a TRX/TRC10 transfer creates a receiver. The fee
-receipt callback exposes size, free/staked usage, net fee, and total native fee. Diagnostic replay
-explicitly disables this path because historical resource windows are not part of the fixture;
-the separate bandwidth oracle remains state-independent.
+rate, and applies `CREATE_ACCOUNT_FEE` when a TRX/TRC10 transfer creates a receiver or an
+`AccountCreateContract` materializes an account. The fee-receipt callback exposes size,
+free/staked usage, net fee, and total native fee. Diagnostic replay explicitly disables this
+path because historical resource windows are not part of the fixture; the separate bandwidth
+oracle remains state-independent.
 
 Acceptance tests:
 
 ```sh
 go test ./internal/node -run 'TestManager(Charges|UsesStaked|RejectsInsufficient)' -count=1
-go test ./internal/actuator -run TestTransferAsset -count=1
+go test ./internal/node -run TestManagerChargesAccountCreateContractFee -count=1
+go test ./internal/actuator -run 'Test(TransferAsset|AccountCreate)' -count=1
 ```
 
 ## Incremental slice: bounded peer sync and read API
