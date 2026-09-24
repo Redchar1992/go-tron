@@ -1,37 +1,408 @@
-// Package api hosts the node's external interfaces: gRPC (Wallet/WalletSolidity/
-// Database/Monitor, generated from api.proto), HTTP REST, and ETH-compatible JSON-RPC.
-// Read paths and submit paths only; the api layer is a thin adapter over node/state.
-//
-// M0: lifecycle stub only — no servers bound yet (target milestone: M5).
+// Package api hosts the node's external read interfaces. The first live slice implements
+// the high-value HTTP wallet reads plus a small JSON-RPC compatibility surface; gRPC and
+// transaction submission remain explicit follow-up work rather than silent stubs.
 package api
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Redchar1992/go-tron/internal/address"
+	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/config"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
+
+// Backend is the read-only node surface consumed by HTTP/JSON-RPC. Keeping this interface
+// in api avoids an import cycle with node.Manager and makes handler tests deterministic.
+type Backend interface {
+	HeadBlock() *core.Block
+	Account([]byte) (*core.Account, error)
+}
 
 // Server aggregates the API endpoints.
 type Server struct {
 	cfg *config.Config
 	log *slog.Logger
+
+	mu       sync.Mutex
+	backend  Backend
+	httpSrv  *http.Server
+	jsonSrv  *http.Server
+	httpAddr string
+	jsonAddr string
 }
 
-// New constructs the API server.
+// New constructs the API server. SetBackend must be called before Start for state reads;
+// the health endpoint still starts without a backend so process supervision can observe a
+// node that is bootstrapping.
 func New(cfg *config.Config, log *slog.Logger) *Server {
 	return &Server{cfg: cfg, log: log}
 }
 
-// Start binds the enabled endpoints. No-op in M0.
+// SetBackend attaches the live Manager read surface. It is safe before Start only.
+func (s *Server) SetBackend(b Backend) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.backend = b
+}
+
+// Start binds enabled HTTP and JSON-RPC endpoints. The endpoint listeners are real TCP
+// servers (port 0 is accepted for tests); HTTP and JSON-RPC are independent so disabling
+// JSON-RPC does not change the wallet API. gRPC is logged as pending until generated service
+// descriptors and parity handlers are added.
 func (s *Server) Start(_ context.Context) error {
-	s.log.Info("api: stub start (M0 — servers not implemented)",
-		"http", s.cfg.HTTP.Enable, "grpc", s.cfg.GRPC.Enable, "jsonrpc", s.cfg.JSONRPC.Enable)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.httpSrv != nil || s.jsonSrv != nil {
+		return errors.New("api: already started")
+	}
+	var opened []*http.Server
+	closeOpened := func() {
+		for _, srv := range opened {
+			_ = srv.Close()
+		}
+	}
+	if s.cfg.HTTP.Enable {
+		srv, addr, err := s.listen(s.cfg.HTTP.Port, s.httpHandler())
+		if err != nil {
+			return fmt.Errorf("api: listen http: %w", err)
+		}
+		s.httpSrv, s.httpAddr = srv, addr
+		opened = append(opened, srv)
+	}
+	if s.cfg.JSONRPC.Enable {
+		srv, addr, err := s.listen(s.cfg.JSONRPC.Port, s.jsonRPCHandler())
+		if err != nil {
+			closeOpened()
+			s.httpSrv, s.httpAddr = nil, ""
+			return fmt.Errorf("api: listen jsonrpc: %w", err)
+		}
+		s.jsonSrv, s.jsonAddr = srv, addr
+		opened = append(opened, srv)
+	}
+	s.log.Info("api: started", "http", s.httpAddr, "jsonrpc", s.jsonAddr,
+		"grpc", s.cfg.GRPC.Enable, "grpcStatus", "pending")
 	return nil
 }
 
-// Stop shuts the endpoints down. No-op in M0.
+func (s *Server) listen(port int, handler http.Handler) (*http.Server, string, error) {
+	ln, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(port)))
+	if err != nil {
+		return nil, "", err
+	}
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.log.Error("api: serve", "addr", ln.Addr().String(), "err", err)
+		}
+	}()
+	return srv, ln.Addr().String(), nil
+}
+
+// Stop shuts the endpoints down. Close is intentionally used rather than waiting for
+// in-flight RPCs: Node.Stop first stops producers/peers, then makes reads fail fast before
+// committing and closing chain state.
 func (s *Server) Stop() error {
-	s.log.Info("api: stub stop")
+	s.mu.Lock()
+	httpSrv, jsonSrv := s.httpSrv, s.jsonSrv
+	s.httpSrv, s.jsonSrv = nil, nil
+	s.httpAddr, s.jsonAddr = "", ""
+	s.mu.Unlock()
+	var first error
+	for _, srv := range []*http.Server{httpSrv, jsonSrv} {
+		if srv == nil {
+			continue
+		}
+		if err := srv.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	s.log.Info("api: stopped")
+	return first
+}
+
+// HTTPAddr and JSONRPCAddr expose the bound address for health checks and integration tests.
+func (s *Server) HTTPAddr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.httpAddr
+}
+
+func (s *Server) JSONRPCAddr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.jsonAddr
+}
+
+func (s *Server) httpHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", s.handleHealth)
+	mux.HandleFunc("/wallet/getnowblock", s.handleNowBlock)
+	mux.HandleFunc("/wallet/getaccount", s.handleAccount)
+	mux.HandleFunc("/wallet/getnodeinfo", s.handleNodeInfo)
+	return limitBody(mux, 4<<20)
+}
+
+func (s *Server) jsonRPCHandler() http.Handler {
+	return limitBody(http.HandlerFunc(s.handleJSONRPC), 4<<20)
+}
+
+func limitBody(next http.Handler, max int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, max)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) backendSnapshot() Backend {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.backend
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleNowBlock(w http.ResponseWriter, _ *http.Request) {
+	b := s.backendSnapshot()
+	if b == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "node state is not ready")
+		return
+	}
+	head := b.HeadBlock()
+	if head == nil {
+		writeAPIError(w, http.StatusNotFound, "chain head is not initialized")
+		return
+	}
+	writeProtoJSON(w, head)
+}
+
+func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
+	b := s.backendSnapshot()
+	if b == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "node state is not ready")
+		return
+	}
+	addr, err := parseAddress(r.URL.Query().Get("address"))
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a, err := b.Account(addr)
+	if err != nil {
+		writeAPIError(w, http.StatusNotFound, "account not found")
+		return
+	}
+	writeProtoJSON(w, a)
+}
+
+func (s *Server) handleNodeInfo(w http.ResponseWriter, _ *http.Request) {
+	result := map[string]any{"p2pVersion": s.cfg.Net.P2PVersion, "p2pPort": s.cfg.Net.P2PPort}
+	if b := s.backendSnapshot(); b != nil {
+		if head := b.HeadBlock(); head != nil {
+			result["headBlockNum"] = head.GetBlockHeader().GetRawData().GetNumber()
+			result["headBlockId"] = hex.EncodeToString(mustBlockID(head))
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+type rpcRequest struct {
+	JSONRPC string            `json:"jsonrpc"`
+	ID      json.RawMessage   `json:"id"`
+	Method  string            `json:"method"`
+	Params  []json.RawMessage `json:"params"`
+}
+
+func (s *Server) handleJSONRPC(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeRPCError(w, nil, -32600, "JSON-RPC requires POST")
+		return
+	}
+	var req rpcRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	if err := dec.Decode(&req); err != nil || req.Method == "" {
+		writeRPCError(w, req.ID, -32600, "invalid JSON-RPC request")
+		return
+	}
+	result, err := s.rpcResult(req.Method, req.Params)
+	if err != nil {
+		code := -32601
+		if strings.HasPrefix(err.Error(), "invalid params:") {
+			code = -32602
+		}
+		writeRPCError(w, req.ID, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": rawID(req.ID), "result": result})
+}
+
+func (s *Server) rpcResult(method string, params []json.RawMessage) (any, error) {
+	b := s.backendSnapshot()
+	switch method {
+	case "web3_clientVersion":
+		return "go-tron/dev", nil
+	case "net_version":
+		return "728126428", nil
+	case "eth_chainId":
+		return "0x2b6653dc", nil // 728126428, TRON mainnet
+	case "eth_blockNumber":
+		if b == nil || b.HeadBlock() == nil {
+			return nil, errors.New("node state is not ready")
+		}
+		return quantity(b.HeadBlock().GetBlockHeader().GetRawData().GetNumber()), nil
+	case "eth_getBalance":
+		if len(params) == 0 {
+			return nil, errors.New("invalid params: missing address")
+		}
+		var raw string
+		if err := json.Unmarshal(params[0], &raw); err != nil {
+			return nil, errors.New("invalid params: address must be a string")
+		}
+		addr, err := parseAddress(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid params: %w", err)
+		}
+		if b == nil {
+			return nil, errors.New("node state is not ready")
+		}
+		a, err := b.Account(addr)
+		if err != nil {
+			return quantity(0), nil
+		}
+		return quantity(a.GetBalance()), nil
+	case "eth_getBlockByNumber":
+		if b == nil || b.HeadBlock() == nil {
+			return nil, errors.New("node state is not ready")
+		}
+		return rpcBlock(b.HeadBlock()), nil
+	default:
+		return nil, fmt.Errorf("method not found: %s", method)
+	}
+}
+
+func rpcBlock(b *core.Block) map[string]any {
+	head := b.GetBlockHeader().GetRawData()
+	id := mustBlockID(b)
+	return map[string]any{
+		"number":       quantity(head.GetNumber()),
+		"hash":         "0x" + hex.EncodeToString(id),
+		"parentHash":   "0x" + hex.EncodeToString(head.GetParentHash()),
+		"timestamp":    quantity(head.GetTimestamp()),
+		"transactions": []any{},
+	}
+}
+
+func parseAddress(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, errors.New("address is required")
+	}
+	if strings.HasPrefix(raw, "0x") || strings.HasPrefix(raw, "0X") {
+		raw = raw[2:]
+	}
+	if len(raw) == 40 {
+		h, err := hex.DecodeString(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid address hex: %w", err)
+		}
+		a, err := address.FromHash(h)
+		if err != nil {
+			return nil, err
+		}
+		return a.Bytes(), nil
+	}
+	if len(raw) == 42 {
+		b, err := hex.DecodeString(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid address hex: %w", err)
+		}
+		a, err := address.FromBytes(b)
+		if err != nil {
+			return nil, err
+		}
+		return a.Bytes(), nil
+	}
+	a, err := address.FromBase58(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid address: %w", err)
+	}
+	return a.Bytes(), nil
+}
+
+func quantity(v int64) string {
+	if v < 0 {
+		return "0x0"
+	}
+	return "0x" + strconv.FormatInt(v, 16)
+}
+
+func rawID(id json.RawMessage) any {
+	if len(id) == 0 || string(id) == "null" {
+		return nil
+	}
+	var v any
+	if json.Unmarshal(id, &v) == nil {
+		return v
+	}
 	return nil
+}
+
+func writeProtoJSON(w http.ResponseWriter, msg proto.Message) {
+	b, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(msg)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeAPIError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"Error": message})
+}
+
+func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jsonrpc": "2.0", "id": rawID(id), "error": map[string]any{"code": code, "message": message},
+	})
+}
+
+func mustBlockID(b *core.Block) []byte {
+	id, err := block.ID(b)
+	if err != nil {
+		return nil
+	}
+	return id
 }

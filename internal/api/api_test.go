@@ -1,0 +1,106 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Redchar1992/go-tron/internal/address"
+	"github.com/Redchar1992/go-tron/internal/config"
+	"github.com/Redchar1992/go-tron/internal/genesis"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
+)
+
+type mockBackend struct {
+	head *core.Block
+	acct map[string]*core.Account
+}
+
+func (m *mockBackend) HeadBlock() *core.Block { return m.head }
+func (m *mockBackend) Account(addr []byte) (*core.Account, error) {
+	a, ok := m.acct[string(addr)]
+	if !ok {
+		return nil, io.EOF
+	}
+	return a, nil
+}
+
+func testServer(t *testing.T) (*Server, *mockBackend, address.Address) {
+	t.Helper()
+	g := &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 7}
+	head, err := g.Block()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := address.FromBytes(append([]byte{0x41}, make([]byte, 20)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &mockBackend{head: head, acct: map[string]*core.Account{
+		string(addr.Bytes()): {Address: addr.Bytes(), Balance: 12345},
+	}}
+	cfg := config.Default()
+	cfg.HTTP.Enable = false
+	cfg.JSONRPC.Enable = false
+	s := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s.SetBackend(b)
+	return s, b, addr
+}
+
+func TestWalletReadHandlers(t *testing.T) {
+	s, _, addr := testServer(t)
+	r := httptest.NewRecorder()
+	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/getnowblock", nil))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"block_header"`)) {
+		t.Fatalf("getnowblock status/body = %d/%s", r.Code, r.Body.String())
+	}
+
+	r = httptest.NewRecorder()
+	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet,
+		"/wallet/getaccount?address="+addr.Base58(), nil))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"balance":"12345"`)) {
+		t.Fatalf("getaccount status/body = %d/%s", r.Code, r.Body.String())
+	}
+}
+
+func TestJSONRPCReadHandlers(t *testing.T) {
+	s, _, addr := testServer(t)
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": []string{"0x" + addr.Hex()[2:]},
+	})
+	r := httptest.NewRecorder()
+	s.jsonRPCHandler().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"result":"0x3039"`)) {
+		t.Fatalf("eth_getBalance status/body = %d/%s", r.Code, r.Body.String())
+	}
+
+	body, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "eth_blockNumber"})
+	r = httptest.NewRecorder()
+	s.jsonRPCHandler().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+	if !bytes.Contains(r.Body.Bytes(), []byte(`"result":"0x7"`)) {
+		t.Fatalf("eth_blockNumber body = %s", r.Body.String())
+	}
+}
+
+func TestServerBindsAndStopsEphemeralEndpoints(t *testing.T) {
+	cfg := config.Default()
+	cfg.HTTP.Enable, cfg.HTTP.Port = true, 0
+	cfg.JSONRPC.Enable, cfg.JSONRPC.Port = true, 0
+	s := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := s.Start(nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.HTTPAddr() == "" || s.JSONRPCAddr() == "" {
+		t.Fatalf("missing bound addresses: http=%q json=%q", s.HTTPAddr(), s.JSONRPCAddr())
+	}
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if s.HTTPAddr() != "" || s.JSONRPCAddr() != "" {
+		t.Fatal("Stop left an endpoint address")
+	}
+}

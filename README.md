@@ -8,8 +8,8 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 > flushes applied state and the canonical head, and a subsequent start restores both. Live
 > Manager processing now charges account bandwidth (free/staked/recovery/burn) and the native
 > TRX/TRC10 transfer paths, with receipt callbacks. This is **not yet a usable full node**;
-> crash-atomic solidification, the remaining fee/contract surface, P2P/API sync, and
-> shadow/Witness production hardening remain.
+> crash-atomic solidification, the remaining fee/contract surface, java-tron wire/API parity,
+> and shadow/Witness production hardening remain.
 
 ## What this is (and isn't)
 
@@ -87,6 +87,24 @@ Acceptance tests:
 ```sh
 go test ./internal/node -run 'TestManager(Charges|UsesStaked|RejectsInsufficient)' -count=1
 go test ./internal/actuator -run TestTransferAsset -count=1
+```
+
+## Incremental slice: bounded peer sync and read API
+
+Full-node mode now binds a real TCP listener and can exchange an ancestor-first block batch
+with configured `net.peers`. The length-framed `GTS1` protocol validates version, frame size,
+block protobufs, and routes received blocks through the normal Manager fork/fee path. This is
+an interoperability bootstrap—not a java-tron libp2p wire claim—and is bounded to the retained
+Khaos window until solidification provides an archive-backed sync source.
+
+The HTTP listener exposes `/healthz`, `/wallet/getnowblock`, `/wallet/getaccount`, and
+`/wallet/getnodeinfo`; optional JSON-RPC exposes `web3_clientVersion`, `net_version`,
+`eth_chainId`, `eth_blockNumber`, `eth_getBalance`, and a head-only `eth_getBlockByNumber`.
+gRPC and transaction submission remain pending. The acceptance tests are:
+
+```sh
+go test ./internal/p2p -run TestBlockSyncAcrossPeers -count=1
+go test ./internal/api -run 'Test(Wallet|JSONRPC|Server)' -count=1
 ```
 
 To capture another block (network access required):

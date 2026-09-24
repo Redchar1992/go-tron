@@ -79,8 +79,12 @@ func (n *Node) Start(ctx context.Context) error {
 		n.committed = nil
 		n.database = nil
 		n.manager = nil
+		n.api.SetBackend(nil)
+		n.p2p.SetBackend(nil)
 		return err
 	}
+	n.api.SetBackend(n.manager)
+	n.p2p.SetBackend(n.manager)
 
 	if !n.opts.P2PDisabled && n.opts.Mode != ModeSolidity {
 		if err := n.p2p.Start(ctx); err != nil {
@@ -88,17 +92,27 @@ func (n *Node) Start(ctx context.Context) error {
 			n.committed = nil
 			n.database = nil
 			n.manager = nil
+			n.api.SetBackend(nil)
+			n.p2p.SetBackend(nil)
 			return err
+		}
+		for _, peer := range n.cfg.Net.Peers {
+			if err := n.p2p.Connect(ctx, peer); err != nil {
+				n.log.Warn("p2p peer connect failed", "peer", peer, "err", err)
+			}
 		}
 	} else {
 		n.log.Info("node: p2p disabled for this mode")
 	}
 
 	if err := n.api.Start(ctx); err != nil {
+		_ = n.p2p.Stop()
 		_ = n.committed.Close()
 		n.committed = nil
 		n.database = nil
 		n.manager = nil
+		n.api.SetBackend(nil)
+		n.p2p.SetBackend(nil)
 		return err
 	}
 
@@ -145,6 +159,8 @@ func (n *Node) Stop() error {
 		n.committed = nil
 		n.database = nil
 		n.manager = nil
+		n.api.SetBackend(nil)
+		n.p2p.SetBackend(nil)
 	}
 	n.log.Info("node: stopped")
 	return stopErr

@@ -13,9 +13,10 @@ import (
 
 // Net is the P2P networking config.
 type Net struct {
-	P2PPort        int `json:"p2pPort"`
-	P2PVersion     int `json:"p2pVersion"`
-	MaxConnections int `json:"maxConnections"`
+	P2PPort        int      `json:"p2pPort"`
+	P2PVersion     int      `json:"p2pVersion"`
+	MaxConnections int      `json:"maxConnections"`
+	Peers          []string `json:"peers,omitempty"`
 }
 
 // Endpoint is a generic enable+port API endpoint.

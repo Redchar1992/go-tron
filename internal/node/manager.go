@@ -27,6 +27,8 @@ import (
 	"errors"
 	"fmt"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
@@ -128,6 +130,52 @@ func (m *Manager) EnableReplayProvisioning() {
 
 // Head returns the current chain tip node, or nil before InitGenesis.
 func (m *Manager) Head() *khaos.KBlock { return m.khaos.Head() }
+
+// HeadBlock returns a detached snapshot for read-only API consumers. Khaos retains the
+// canonical pointer and the manager may replace it during a fork switch, so returning a
+// protobuf clone keeps JSON encoding independent of the chain-processing goroutine.
+func (m *Manager) HeadBlock() *core.Block {
+	head := m.Head()
+	if head == nil || head.Block == nil {
+		return nil
+	}
+	return proto.Clone(head.Block).(*core.Block)
+}
+
+// Account returns a detached account snapshot for API consumers.
+func (m *Manager) Account(addr []byte) (*core.Account, error) {
+	a, err := m.state.Accounts.Get(addr)
+	if err != nil {
+		return nil, err
+	}
+	return proto.Clone(a).(*core.Account), nil
+}
+
+// ChainFrom returns a bounded ancestor-first batch ending at id for the block-sync
+// transport. Khaos retains the recent fork tree; a production solidification store will
+// eventually extend this lookup below the in-memory window.
+func (m *Manager) ChainFrom(id []byte, limit int) ([]*core.Block, error) {
+	if limit <= 0 {
+		return nil, errors.New("manager: chain batch limit must be positive")
+	}
+	n := m.khaos.Get(id)
+	if n == nil {
+		return nil, fmt.Errorf("manager: block %x not retained", id)
+	}
+	var reverse []*core.Block
+	for n != nil && len(reverse) < limit {
+		if n.Block == nil {
+			return nil, errors.New("manager: retained block is nil")
+		}
+		reverse = append(reverse, proto.Clone(n.Block).(*core.Block))
+		n = n.Parent
+	}
+	batch := make([]*core.Block, len(reverse))
+	for i := range reverse {
+		batch[len(reverse)-1-i] = reverse[i]
+	}
+	return batch, nil
+}
 
 // CommitApplied flushes the canonical branch's open revoking sessions into the committed
 // database. A live Manager keeps these sessions open so fork switching can revoke them; a
