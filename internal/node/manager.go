@@ -361,6 +361,7 @@ func (m *Manager) BlockByID(id []byte) (*core.Block, error) {
 }
 
 const maxPendingTransactions = 4096
+const maxTransactionLifetimeMs = int64(24 * time.Hour / time.Millisecond)
 
 // PushTransaction validates a signed transaction against the current state and queues it
 // for the next witness-produced block. Validation runs in a revoking session, including
@@ -382,6 +383,9 @@ func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
 	}
 	if len(owner) == 0 || len(tx.GetSignature()) == 0 {
 		return nil, errors.New("manager: transaction requires an owner and signature")
+	}
+	if err := validateTransactionWindow(tx.GetRawData(), head.Block.GetBlockHeader().GetRawData().GetTimestamp()); err != nil {
+		return nil, err
 	}
 	txID := actuator.TxID(tx)
 	if !gotroncrypto.VerifyBlockSignature(txID, tx.GetSignature()[0], owner) {
@@ -440,6 +444,10 @@ func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
 
 // PendingTransactions returns a deterministic tx-id-sorted snapshot for block production.
 func (m *Manager) PendingTransactions() []*core.Transaction {
+	var now int64
+	if head := m.HeadBlock(); head != nil {
+		now = head.GetBlockHeader().GetRawData().GetTimestamp()
+	}
 	m.txMu.Lock()
 	defer m.txMu.Unlock()
 	type item struct {
@@ -448,6 +456,10 @@ func (m *Manager) PendingTransactions() []*core.Transaction {
 	}
 	items := make([]item, 0, len(m.pending))
 	for id, tx := range m.pending {
+		if now > 0 && tx.GetRawData().GetExpiration() > 0 && tx.GetRawData().GetExpiration() <= now {
+			delete(m.pending, id)
+			continue
+		}
 		items = append(items, item{id: id, tx: tx})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].id < items[j].id })
@@ -456,6 +468,24 @@ func (m *Manager) PendingTransactions() []*core.Transaction {
 		out[i] = proto.Clone(item.tx).(*core.Transaction)
 	}
 	return out
+}
+
+func validateTransactionWindow(raw *core.TransactionRaw, headTimestamp int64) error {
+	if raw == nil {
+		return errors.New("manager: transaction has no raw data")
+	}
+	if raw.GetExpiration() > 0 {
+		if raw.GetExpiration() <= headTimestamp {
+			return errors.New("manager: transaction has expired")
+		}
+		if headTimestamp > 0 && raw.GetExpiration()-headTimestamp > maxTransactionLifetimeMs {
+			return errors.New("manager: transaction expiration exceeds 24-hour lifetime")
+		}
+	}
+	if raw.GetTimestamp() > 0 && headTimestamp > 0 && raw.GetTimestamp() > headTimestamp+maxTransactionLifetimeMs {
+		return errors.New("manager: transaction timestamp is too far in the future")
+	}
+	return nil
 }
 
 func (m *Manager) removePending(txs []*core.Transaction) {
