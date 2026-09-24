@@ -41,9 +41,9 @@ the journal, while startup rebuilds the durable canonical ancestry and replays j
 left by an unclean close after checking `meta/chain/root`. This is bounded crash recovery plus
 historical lookup retention, not long-term solidification or a claim that corrupted journal or
 block bytes can be repaired.
-The live fee slice now covers bandwidth recovery/burn, TRX/TRC10 transfer, and
-`AccountCreateContract`/account-creation paths; contract-specific surcharges and the complete
-fee matrix remain open. Bounded internal
+The live fee slice now covers bandwidth recovery/burn, TRX/TRC10 transfer,
+`AccountCreateContract`/account-creation, and account-name update paths; contract-specific
+surcharges and the complete fee matrix remain open. Bounded internal
 `GTS1` peer sync, HTTP/JSON-RPC reads, and the high-value protobuf gRPC Wallet/WalletSolidity
 read/submission surface, including retained transaction lookup and basic transaction info, are
 implemented, but java-tron libp2p/gRPC method parity is not claimed. Transaction/API history is

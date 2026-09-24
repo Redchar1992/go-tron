@@ -39,6 +39,19 @@ func accountCreateTx(t *testing.T, owner, account []byte) *core.Transaction {
 	}}
 }
 
+func accountUpdateTx(t *testing.T, owner, name []byte) *core.Transaction {
+	t.Helper()
+	param, err := anypb.New(&core.AccountUpdateContract{OwnerAddress: owner, AccountName: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &core.Transaction{RawData: &core.TransactionRaw{
+		Contract: []*core.Transaction_Contract{{
+			Type: core.Transaction_Contract_AccountUpdateContract, Parameter: param,
+		}},
+	}}
+}
+
 func TestTransferApplyAndRollback(t *testing.T) {
 	owner := []byte{0x41, 1, 2, 3}
 	to := []byte{0x41, 9, 9, 9}
@@ -114,6 +127,24 @@ func TestAccountCreateApplyAndValidation(t *testing.T) {
 	}
 	if _, err := Apply(st, accountCreateTx(t, owner, []byte{0x42, 1}), BlockContext{}); err == nil {
 		t.Fatal("non-TRON account address unexpectedly accepted")
+	}
+}
+
+func TestAccountUpdateApplyAndValidation(t *testing.T) {
+	owner := []byte{0x41, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+	st := state.New(db.NewDatabase(db.NewMemKV()))
+	if err := st.Accounts.Put(&core.Account{Address: owner}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(st, accountUpdateTx(t, owner, []byte("alice")), BlockContext{Timestamp: 1234}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.Accounts.Get(owner)
+	if err != nil || string(updated.GetAccountName()) != "alice" || updated.GetLatestOprationTime() != 1234 {
+		t.Fatalf("updated account = name=%q time=%d err=%v", updated.GetAccountName(), updated.GetLatestOprationTime(), err)
+	}
+	if _, err := Apply(st, accountUpdateTx(t, owner, nil), BlockContext{}); err == nil {
+		t.Fatal("empty account name unexpectedly accepted")
 	}
 }
 

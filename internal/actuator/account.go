@@ -68,3 +68,50 @@ func (a accountCreateActuator) Execute(ctx *Context) error {
 		LatestAssetOperationTimeV2: make(map[string]int64),
 	})
 }
+
+// accountUpdateActuator updates the owner's display name. Account-name uniqueness is not a
+// protocol invariant on TRON; the account store therefore only needs to validate ownership and
+// persist the new bytes in the same revoking session.
+type accountUpdateActuator struct{}
+
+func (accountUpdateActuator) unpack(ctx *Context) (*core.AccountUpdateContract, error) {
+	contract := new(core.AccountUpdateContract)
+	if ctx == nil || ctx.Contract == nil || ctx.Contract.GetParameter() == nil {
+		return nil, errors.New("actuator: AccountUpdateContract has no parameter")
+	}
+	if err := ctx.Contract.GetParameter().UnmarshalTo(contract); err != nil {
+		return nil, fmt.Errorf("unpack AccountUpdateContract: %w", err)
+	}
+	return contract, nil
+}
+
+func (a accountUpdateActuator) Validate(ctx *Context) error {
+	contract, err := a.unpack(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := address.FromBytes(contract.GetOwnerAddress()); err != nil {
+		return fmt.Errorf("actuator: invalid account-update owner address: %w", err)
+	}
+	if len(contract.GetAccountName()) == 0 || len(contract.GetAccountName()) > 32 {
+		return errors.New("actuator: account name must contain 1..32 bytes")
+	}
+	if _, err := ctx.State.Accounts.Get(contract.GetOwnerAddress()); err != nil {
+		return fmt.Errorf("actuator: account-update owner account missing: %w", err)
+	}
+	return nil
+}
+
+func (a accountUpdateActuator) Execute(ctx *Context) error {
+	contract, err := a.unpack(ctx)
+	if err != nil {
+		return err
+	}
+	account, err := ctx.State.Accounts.Get(contract.GetOwnerAddress())
+	if err != nil {
+		return err
+	}
+	account.AccountName = append([]byte(nil), contract.GetAccountName()...)
+	account.LatestOprationTime = ctx.Block.Timestamp
+	return ctx.State.Accounts.Put(account)
+}

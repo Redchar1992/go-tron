@@ -63,6 +63,7 @@ type Actuator interface {
 // treated as no-ops (see package doc).
 var registry = map[core.Transaction_Contract_ContractType]Actuator{
 	core.Transaction_Contract_AccountCreateContract:          accountCreateActuator{},
+	core.Transaction_Contract_AccountUpdateContract:          accountUpdateActuator{},
 	core.Transaction_Contract_TransferContract:               transferActuator{},
 	core.Transaction_Contract_TransferAssetContract:          transferAssetActuator{},
 	core.Transaction_Contract_CreateSmartContract:            vmActuator{create: true},
@@ -109,6 +110,12 @@ func TransactionOwner(tx *core.Transaction) ([]byte, error) {
 	switch c.GetType() {
 	case core.Transaction_Contract_AccountCreateContract:
 		v := new(core.AccountCreateContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_AccountUpdateContract:
+		v := new(core.AccountUpdateContract)
 		if err := c.GetParameter().UnmarshalTo(v); err != nil {
 			return nil, err
 		}
