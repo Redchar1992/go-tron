@@ -163,6 +163,7 @@ func (s *Server) httpHandler() http.Handler {
 	mux.HandleFunc("/wallet/getaccount", s.handleAccount)
 	mux.HandleFunc("/wallet/getnodeinfo", s.handleNodeInfo)
 	mux.HandleFunc("/wallet/getshadowstatus", s.handleShadowStatus)
+	mux.HandleFunc("/wallet/broadcasttransaction", s.handleBroadcastTransaction)
 	return limitBody(mux, 4<<20)
 }
 
@@ -274,6 +275,38 @@ func (s *Server) handleShadowStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"mismatches": mismatches, "reports": out})
 }
 
+type transactionBackend interface {
+	PushTransaction(*core.Transaction) ([]byte, error)
+}
+
+func (s *Server) handleBroadcastTransaction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAPIError(w, http.StatusMethodNotAllowed, "broadcasttransaction requires POST")
+		return
+	}
+	tb, ok := s.backendSnapshot().(transactionBackend)
+	if !ok {
+		writeAPIError(w, http.StatusServiceUnavailable, "transaction submission is not available")
+		return
+	}
+	var tx core.Transaction
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, fmt.Sprintf("read transaction: %v", err))
+		return
+	}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: false}).Unmarshal(body, &tx); err != nil {
+		writeAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid transaction: %v", err))
+		return
+	}
+	txID, err := tb.PushTransaction(&tx)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": true, "txid": hex.EncodeToString(txID)})
+}
+
 type rpcRequest struct {
 	JSONRPC string            `json:"jsonrpc"`
 	ID      json.RawMessage   `json:"id"`
@@ -343,6 +376,32 @@ func (s *Server) rpcResult(method string, params []json.RawMessage) (any, error)
 			return nil, errors.New("node state is not ready")
 		}
 		return rpcBlock(b.HeadBlock()), nil
+	case "eth_sendRawTransaction":
+		if len(params) == 0 {
+			return nil, errors.New("invalid params: missing raw transaction")
+		}
+		var encoded string
+		if err := json.Unmarshal(params[0], &encoded); err != nil {
+			return nil, errors.New("invalid params: raw transaction must be a hex string")
+		}
+		encoded = strings.TrimPrefix(strings.TrimPrefix(encoded, "0x"), "0X")
+		raw, err := hex.DecodeString(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("invalid params: raw transaction hex: %w", err)
+		}
+		tb, ok := b.(transactionBackend)
+		if !ok {
+			return nil, errors.New("transaction submission is not available")
+		}
+		tx := new(core.Transaction)
+		if err := proto.Unmarshal(raw, tx); err != nil {
+			return nil, fmt.Errorf("invalid params: decode transaction: %w", err)
+		}
+		txID, err := tb.PushTransaction(tx)
+		if err != nil {
+			return nil, err
+		}
+		return "0x" + hex.EncodeToString(txID), nil
 	default:
 		return nil, fmt.Errorf("method not found: %s", method)
 	}

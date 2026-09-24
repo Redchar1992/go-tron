@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/Redchar1992/go-tron/internal/block"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
@@ -24,6 +26,13 @@ var (
 type Chain interface {
 	HeadBlock() *core.Block
 	PushBlock(*core.Block) error
+}
+
+// PendingChain is optional. When implemented, the producer includes the deterministic
+// pending-transaction snapshot in the next block; a plain Chain still receives empty
+// private bring-up blocks.
+type PendingChain interface {
+	PendingTransactions() []*core.Transaction
 }
 
 // Signer signs a canonical block id. The returned bytes are copied into
@@ -82,6 +91,13 @@ func (p *Producer) validateConfig() error {
 // respects the configured minimum interval; callers still need ValidateChild before
 // accepting custom transaction selection.
 func BuildEmptyBlock(parent *core.Block, witness []byte, now time.Time, interval time.Duration) (*core.Block, error) {
+	return BuildBlock(parent, witness, now, interval, nil)
+}
+
+// BuildBlock builds a child carrying the supplied transaction snapshot. The caller is
+// responsible for validating transaction signatures/semantics before adding it to a
+// canonical chain; Manager performs that validation while applying the block.
+func BuildBlock(parent *core.Block, witness []byte, now time.Time, interval time.Duration, txs []*core.Transaction) (*core.Block, error) {
 	if parent == nil || parent.GetBlockHeader() == nil || parent.GetBlockHeader().GetRawData() == nil {
 		return nil, errors.New("consensus: parent block/header is nil")
 	}
@@ -90,7 +106,8 @@ func BuildEmptyBlock(parent *core.Block, witness []byte, now time.Time, interval
 	if err != nil {
 		return nil, fmt.Errorf("consensus: parent id: %w", err)
 	}
-	root, err := block.CalcTxTrieRoot(nil)
+	transactions := cloneTransactions(txs)
+	root, err := block.CalcTxTrieRoot(transactions)
 	if err != nil {
 		return nil, fmt.Errorf("consensus: empty transaction root: %w", err)
 	}
@@ -114,7 +131,21 @@ func BuildEmptyBlock(parent *core.Block, witness []byte, now time.Time, interval
 			WitnessAddress: append([]byte(nil), witness...),
 			Version:        parentRaw.GetVersion(),
 		}},
+		Transactions: transactions,
 	}, nil
+}
+
+func cloneTransactions(txs []*core.Transaction) []*core.Transaction {
+	if len(txs) == 0 {
+		return nil
+	}
+	out := make([]*core.Transaction, len(txs))
+	for i, tx := range txs {
+		if tx != nil {
+			out[i] = proto.Clone(tx).(*core.Transaction)
+		}
+	}
+	return out
 }
 
 // ProduceOnce creates and applies one child. It is safe to call from a manual slot
@@ -130,7 +161,11 @@ func (p *Producer) ProduceOnce(now time.Time) (*core.Block, error) {
 	if parent == nil {
 		return nil, errors.New("consensus: cannot produce without a canonical head")
 	}
-	candidate, err := BuildEmptyBlock(parent, p.cfg.Address, now, p.cfg.Interval)
+	var txs []*core.Transaction
+	if pending, ok := p.chain.(PendingChain); ok {
+		txs = pending.PendingTransactions()
+	}
+	candidate, err := BuildBlock(parent, p.cfg.Address, now, p.cfg.Interval, txs)
 	if err != nil {
 		return nil, err
 	}

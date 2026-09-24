@@ -2,12 +2,17 @@ package api
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/config"
@@ -24,6 +29,15 @@ type mockBackend struct {
 type mockShadowBackend struct {
 	mockBackend
 	enabled bool
+}
+
+type mockTxBackend struct {
+	mockBackend
+	id []byte
+}
+
+func (m *mockTxBackend) PushTransaction(*core.Transaction) ([]byte, error) {
+	return append([]byte(nil), m.id...), nil
 }
 
 func (m *mockShadowBackend) ShadowEnabled() bool { return m.enabled }
@@ -110,6 +124,40 @@ func TestShadowStatusHandlerIsOptInAndReadOnly(t *testing.T) {
 	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/getshadowstatus", nil))
 	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"blockNumber":7`)) {
 		t.Fatalf("enabled shadow status = %d/%s", r.Code, r.Body.String())
+	}
+}
+
+func TestBroadcastTransactionHandlers(t *testing.T) {
+	s, backend, _ := testServer(t)
+	tx, err := anypb.New(&core.TransferContract{OwnerAddress: []byte{0x41, 1}, ToAddress: []byte{0x41, 2}, Amount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transaction := &core.Transaction{RawData: &core.TransactionRaw{Contract: []*core.Transaction_Contract{{
+		Type: core.Transaction_Contract_TransferContract, Parameter: tx,
+	}}}}
+	mock := &mockTxBackend{mockBackend: *backend, id: bytes.Repeat([]byte{0xab}, 32)}
+	s.SetBackend(mock)
+	body, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(transaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRecorder()
+	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/wallet/broadcasttransaction", bytes.NewReader(body)))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"result":true`)) || !bytes.Contains(r.Body.Bytes(), []byte(`abab`)) {
+		t.Fatalf("broadcast status/body = %d/%s", r.Code, r.Body.String())
+	}
+	raw, err := proto.Marshal(transaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpcBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "eth_sendRawTransaction", "params": []string{"0x" + hex.EncodeToString(raw)},
+	})
+	r = httptest.NewRecorder()
+	s.jsonRPCHandler().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(rpcBody)))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"0xabab`)) {
+		t.Fatalf("JSON-RPC broadcast status/body = %d/%s", r.Code, r.Body.String())
 	}
 }
 

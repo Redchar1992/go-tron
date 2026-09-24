@@ -26,6 +26,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sort"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -34,6 +36,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/consensus"
+	gotroncrypto "github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/genesis"
 	"github.com/Redchar1992/go-tron/internal/khaos"
@@ -70,6 +73,8 @@ type Manager struct {
 	// install it before accepting network blocks to enforce parent/slot/witness invariants.
 	consensusRules *consensus.Rules
 	shadow         *consensus.Shadow
+	txMu           sync.Mutex
+	pending        map[string]*core.Transaction
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
@@ -80,6 +85,7 @@ func NewManager(d *db.Database, maxFork int64) *Manager {
 		state:         state.New(d),
 		khaos:         khaos.New(maxFork),
 		feeAccounting: true,
+		pending:       make(map[string]*core.Transaction),
 	}
 }
 
@@ -188,6 +194,111 @@ func (m *Manager) HeadBlock() *core.Block {
 		return nil
 	}
 	return proto.Clone(head.Block).(*core.Block)
+}
+
+const maxPendingTransactions = 4096
+
+// PushTransaction validates a signed transaction against the current state and queues it
+// for the next witness-produced block. Validation runs in a revoking session, including
+// native/VM execution and live fee charging, then rolls the session back; the canonical
+// state changes only when the transaction is included in a block.
+func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
+	if tx == nil || tx.GetRawData() == nil || len(tx.GetRawData().GetContract()) == 0 {
+		return nil, errors.New("manager: transaction has no raw data or contract")
+	}
+	head := m.Head()
+	if head == nil || head.Block == nil {
+		return nil, errors.New("manager: transaction submission before chain bootstrap")
+	}
+	owner, err := actuator.TransactionOwner(tx)
+	if err != nil {
+		return nil, err
+	}
+	if len(owner) == 0 || len(tx.GetSignature()) == 0 {
+		return nil, errors.New("manager: transaction requires an owner and signature")
+	}
+	txID := actuator.TxID(tx)
+	if !gotroncrypto.VerifyBlockSignature(txID, tx.GetSignature()[0], owner) {
+		return nil, errors.New("manager: invalid transaction signature")
+	}
+	m.txMu.Lock()
+	if _, exists := m.pending[string(txID)]; exists {
+		m.txMu.Unlock()
+		return append([]byte(nil), txID...), nil
+	}
+	if len(m.pending) >= maxPendingTransactions {
+		m.txMu.Unlock()
+		return nil, errors.New("manager: transaction pool is full")
+	}
+	m.txMu.Unlock()
+
+	m.db.BuildSession()
+	defer m.db.Revoke()
+	var plan *transactionFeePlan
+	if m.feeAccounting {
+		plan, err = m.planTransactionFee(tx)
+		if err != nil {
+			return nil, fmt.Errorf("manager: transaction fee plan: %w", err)
+		}
+	}
+	hdr := head.Block.GetBlockHeader().GetRawData()
+	res, err := actuator.Apply(m.state, tx, actuator.BlockContext{
+		Number:    head.Num + 1,
+		Timestamp: hdr.GetTimestamp(),
+		Witness:   hdr.GetWitnessAddress(),
+		Version:   hdr.GetVersion(),
+		Provider:  m.stateProvider,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("manager: transaction validation: %w", err)
+	}
+	if res.Unhandled > 0 && !m.lenient {
+		return nil, fmt.Errorf("manager: transaction contains %d unsupported contract(s)", res.Unhandled)
+	}
+	if plan != nil {
+		if _, err := m.chargeTransactionFee(plan); err != nil {
+			return nil, fmt.Errorf("manager: transaction fee charge: %w", err)
+		}
+	}
+	// The defer above revokes the dry-run state. Re-lock only after all expensive validation
+	// so duplicate submissions do not hold the pool mutex while executing TVM.
+	m.txMu.Lock()
+	m.pending[string(txID)] = proto.Clone(tx).(*core.Transaction)
+	m.txMu.Unlock()
+	return append([]byte(nil), txID...), nil
+}
+
+// PendingTransactions returns a deterministic tx-id-sorted snapshot for block production.
+func (m *Manager) PendingTransactions() []*core.Transaction {
+	m.txMu.Lock()
+	defer m.txMu.Unlock()
+	type item struct {
+		id string
+		tx *core.Transaction
+	}
+	items := make([]item, 0, len(m.pending))
+	for id, tx := range m.pending {
+		items = append(items, item{id: id, tx: tx})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].id < items[j].id })
+	out := make([]*core.Transaction, len(items))
+	for i, item := range items {
+		out[i] = proto.Clone(item.tx).(*core.Transaction)
+	}
+	return out
+}
+
+func (m *Manager) removePending(txs []*core.Transaction) {
+	if len(txs) == 0 {
+		return
+	}
+	m.txMu.Lock()
+	defer m.txMu.Unlock()
+	for _, tx := range txs {
+		if tx != nil {
+			delete(m.pending, string(actuator.TxID(tx)))
+		}
+	}
 }
 
 // Account returns a detached account snapshot for API consumers.
@@ -477,6 +588,7 @@ func (m *Manager) applyOnTop(node, oldHead *khaos.KBlock) error {
 		return err
 	}
 	m.applied = append(m.applied, appliedRef{id: node.ID, num: node.Num})
+	m.removePending(node.Block.GetTransactions())
 	return nil
 }
 
@@ -827,6 +939,9 @@ func (m *Manager) switchFork(newHead, oldHead *khaos.KBlock) error {
 			return fmt.Errorf("manager: switchFork apply %x: %w", node.ID, err)
 		}
 		m.applied = append(m.applied, appliedRef{id: node.ID, num: node.Num})
+	}
+	for i := len(newBr) - 1; i >= 0; i-- {
+		m.removePending(newBr[i].Block.GetTransactions())
 	}
 	return nil
 }

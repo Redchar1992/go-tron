@@ -94,18 +94,23 @@ go test ./internal/actuator -run TestTransferAsset -count=1
 
 Full-node mode now binds a real TCP listener and can exchange an ancestor-first block batch
 with configured `net.peers`. The length-framed `GTS1` protocol validates version, frame size,
-block protobufs, and routes received blocks through the normal Manager fork/fee path. This is
-an interoperability bootstrap—not a java-tron libp2p wire claim—and is bounded to the retained
-Khaos window until solidification provides an archive-backed sync source.
+block protobufs, and routes received blocks through the normal Manager fork/fee path. Signed
+transactions in the bounded local pool are relayed after the hello handshake and can be
+included by the guarded Witness producer. This is an interoperability bootstrap—not a
+java-tron libp2p wire claim—and is bounded to the retained Khaos window until solidification
+provides an archive-backed sync source.
 
-The HTTP listener exposes `/healthz`, `/wallet/getnowblock`, `/wallet/getaccount`, and
-`/wallet/getnodeinfo`; optional JSON-RPC exposes `web3_clientVersion`, `net_version`,
-`eth_chainId`, `eth_blockNumber`, `eth_getBalance`, and a head-only `eth_getBlockByNumber`.
-gRPC and transaction submission remain pending. The acceptance tests are:
+The HTTP listener exposes `/healthz`, `/wallet/getnowblock`, `/wallet/getaccount`,
+`/wallet/getnodeinfo`, `/wallet/getshadowstatus`, and signed
+`/wallet/broadcasttransaction`; optional JSON-RPC exposes `web3_clientVersion`, `net_version`,
+`eth_chainId`, `eth_blockNumber`, `eth_getBalance`, head-only `eth_getBlockByNumber`, and
+`eth_sendRawTransaction`. gRPC and broad Wallet/WalletSolidity parity remain pending. The
+acceptance tests are:
 
 ```sh
 go test ./internal/p2p -run TestBlockSyncAcrossPeers -count=1
 go test ./internal/api -run 'Test(Wallet|JSONRPC|Server)' -count=1
+go test ./internal/p2p -run 'TestSignedTransactionRelay' -count=1
 ```
 
 ## Incremental slice: guarded shadow and Witness bring-up

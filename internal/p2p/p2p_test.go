@@ -7,8 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/types/known/anypb"
+
+	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/config"
+	gotroncrypto "github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/genesis"
 	"github.com/Redchar1992/go-tron/internal/node"
@@ -75,4 +79,60 @@ func TestBlockSyncAcrossPeers(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("target did not sync head: got %+v", target.Head())
+}
+
+func TestSignedTransactionRelayAcrossPeers(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	source, target := newManager(t), newManager(t)
+	signer, err := gotroncrypto.NewBlockSignerHex("0000000000000000000000000000000000000000000000000000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []*node.Manager{source, target} {
+		if err := m.State().Accounts.Put(&core.Account{Address: signer.Address(), Balance: 1_000}); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.State().Accounts.Put(&core.Account{Address: []byte{0x41, 0x02}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	param, err := anypb.New(&core.TransferContract{OwnerAddress: signer.Address(), ToAddress: []byte{0x41, 0x02}, Amount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := &core.Transaction{RawData: &core.TransactionRaw{Contract: []*core.Transaction_Contract{{
+		Type: core.Transaction_Contract_TransferContract, Parameter: param,
+	}}}}
+	sig, err := signer.Sign(actuator.TxID(tx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Signature = [][]byte{sig}
+	if _, err := source.PushTransaction(tx); err != nil {
+		t.Fatalf("source PushTransaction: %v", err)
+	}
+	sourceCfg := &config.Net{P2PPort: 0, P2PVersion: 11111}
+	targetCfg := &config.Net{P2PPort: 0, P2PVersion: 11111}
+	sourceP2P, targetP2P := p2p.New(sourceCfg, logger), p2p.New(targetCfg, logger)
+	sourceP2P.SetBackend(source)
+	targetP2P.SetBackend(target)
+	if err := sourceP2P.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer sourceP2P.Stop()
+	if err := targetP2P.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer targetP2P.Stop()
+	if err := targetP2P.Connect(context.Background(), sourceP2P.Addr()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(target.PendingTransactions()) == 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("target did not receive pending transaction; pool=%d", len(target.PendingTransactions()))
 }

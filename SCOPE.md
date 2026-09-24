@@ -40,7 +40,8 @@ that head after checking `meta/chain/root`. It is intentionally not crash-atomic
 The live fee slice now covers bandwidth recovery/burn and TRX/TRC10 transfer/account-creation
 paths; contract-specific surcharges and the complete fee matrix remain open. Bounded internal
 `GTS1` peer sync and HTTP/JSON-RPC reads are implemented, but java-tron libp2p/gRPC/submission
-parity is not claimed. A guarded shadow monitor and Witness scheduler (including optional
+parity is not claimed. Signed transaction admission/relay and local block-pool inclusion now
+exist, but broad transaction-type/mempool policy and gRPC parity are not claimed. A guarded shadow monitor and Witness scheduler (including optional
 secp256k1 signing via an environment key) are implemented for private bring-up; full DPoS
 active-set election, HSM/KMS custody, transaction-pool policy, and public-network production
 parity remain open.

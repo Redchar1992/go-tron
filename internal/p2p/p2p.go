@@ -28,11 +28,12 @@ const (
 	frameGetChain
 	frameChain
 	frameError
+	frameTransaction
 
-	protocolMagic       = "GTS1"
-	maxFrameSize        = 64 << 20
-	maxChainBlocks      = 256
-	chainRequestTimeout = 10 * time.Second
+	protocolMagic      = "GTS1"
+	maxFrameSize       = 64 << 20
+	maxChainBlocks     = 256
+	maxTransactionSize = 4 << 20
 )
 
 // Backend is the chain surface needed by block sync. ChainFrom returns an ancestor-first
@@ -42,6 +43,14 @@ type Backend interface {
 	HeadBlock() *core.Block
 	PushBlock(*core.Block) error
 	ChainFrom([]byte, int) ([]*core.Block, error)
+}
+
+// TransactionBackend is optional. Nodes that expose a signed transaction pool can relay
+// bounded transaction protobufs after the hello handshake; block-only backends remain
+// compatible with the sync transport.
+type TransactionBackend interface {
+	PushTransaction(*core.Transaction) ([]byte, error)
+	PendingTransactions() []*core.Transaction
 }
 
 // Service is the P2P listener and outbound sync dialer.
@@ -186,6 +195,10 @@ func (s *Service) runPeer(p *peer) error {
 				_ = s.sendFrame(p, frameError, []byte(err.Error()))
 				return err
 			}
+		case frameTransaction:
+			if err := s.handleTransaction(payload); err != nil {
+				s.log.Debug("p2p: rejected transaction", "remote", p.conn.RemoteAddr().String(), "err", err)
+			}
 		case frameError:
 			return fmt.Errorf("remote: %s", string(payload))
 		default:
@@ -228,6 +241,30 @@ func (s *Service) handleHello(p *peer, payload []byte) error {
 		if head := b.HeadBlock(); head == nil || p.remote.number > head.GetBlockHeader().GetRawData().GetNumber() ||
 			(p.remote.number == head.GetBlockHeader().GetRawData().GetNumber() && !bytesEqual(p.remote.id, mustBlockID(head))) {
 			return s.sendGetChain(p, p.remote.id, maxChainBlocks)
+		}
+	}
+	if err := s.sendPendingTransactions(p); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) sendPendingTransactions(p *peer) error {
+	b := s.backendSnapshot()
+	tb, ok := b.(TransactionBackend)
+	if !ok {
+		return nil
+	}
+	for _, tx := range tb.PendingTransactions() {
+		encoded, err := proto.Marshal(tx)
+		if err != nil {
+			return err
+		}
+		if len(encoded) == 0 || len(encoded) > maxTransactionSize {
+			return errors.New("p2p: transaction exceeds frame limit")
+		}
+		if err := s.sendFrame(p, frameTransaction, encoded); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -318,6 +355,25 @@ func (s *Service) handleChain(p *peer, payload []byte) error {
 	}
 	if offset != len(payload) {
 		return errors.New("p2p: trailing chain payload")
+	}
+	return nil
+}
+
+func (s *Service) handleTransaction(payload []byte) error {
+	if len(payload) == 0 || len(payload) > maxTransactionSize {
+		return errors.New("p2p: invalid transaction size")
+	}
+	tx := new(core.Transaction)
+	if err := proto.Unmarshal(payload, tx); err != nil {
+		return fmt.Errorf("p2p: decode transaction: %w", err)
+	}
+	b := s.backendSnapshot()
+	tb, ok := b.(TransactionBackend)
+	if !ok {
+		return errors.New("p2p: transaction backend is not ready")
+	}
+	if _, err := tb.PushTransaction(tx); err != nil {
+		return fmt.Errorf("p2p: accept transaction: %w", err)
 	}
 	return nil
 }
