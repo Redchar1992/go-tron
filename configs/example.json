@@ -9,7 +9,8 @@
     "privateKeyEnv": "GOTRON_WITNESS_PRIVATE_KEY",
     "intervalMs": 3000,
     "maxFutureDriftMs": 30000,
-    "allowUnsigned": false
+    "allowUnsigned": false,
+    "enforceSchedule": false
   },
   "shadow": { "enable": false, "capacity": 1024 }
 }

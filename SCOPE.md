@@ -44,6 +44,6 @@ paths; contract-specific surcharges and the complete fee matrix remain open. Bou
 `GTS1` peer sync and HTTP/JSON-RPC reads are implemented, but java-tron libp2p/gRPC/submission
 parity is not claimed. Signed transaction admission/relay and local block-pool inclusion now
 exist, but broad transaction-type/mempool policy and gRPC parity are not claimed. A guarded shadow monitor and Witness scheduler (including optional
-secp256k1 signing via an environment key) are implemented for private bring-up; full DPoS
-active-set election, HSM/KMS custody, transaction-pool policy, and public-network production
-parity remain open.
+secp256k1 signing via an environment key) are implemented for private bring-up; top-27 ranking
+is available behind an explicit schedule gate, while maintenance-time rotation, HSM/KMS custody,
+transaction-pool policy, and public-network production parity remain open.

@@ -40,6 +40,7 @@ type Witness struct {
 	IntervalMs       int64  `json:"intervalMs,omitempty"`
 	MaxFutureDriftMs int64  `json:"maxFutureDriftMs,omitempty"`
 	AllowUnsigned    bool   `json:"allowUnsigned,omitempty"`
+	EnforceSchedule  bool   `json:"enforceSchedule,omitempty"`
 }
 
 // Shadow configures the bounded oracle/local comparison monitor. It records diagnostics

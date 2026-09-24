@@ -103,8 +103,8 @@ included by the guarded Witness producer. This is an interoperability bootstrapâ
 java-tron libp2p wire claimâ€”and is bounded to the retained Khaos window until solidification
 provides an archive-backed sync source.
 
-The HTTP listener exposes `/healthz`, `/wallet/getnowblock`, `/wallet/getaccount`,
-`/wallet/getnodeinfo`, `/wallet/getshadowstatus`, and signed
+The HTTP listener exposes `/healthz`, `/wallet/getnowblock`, `/wallet/getblockbynum`,
+`/wallet/getblockbyid`, `/wallet/getaccount`, `/wallet/getnodeinfo`, `/wallet/getshadowstatus`, and signed
 `/wallet/broadcasttransaction`; optional JSON-RPC exposes `web3_clientVersion`, `net_version`,
 `eth_chainId`, `eth_blockNumber`, `eth_getBalance`, head-only `eth_getBlockByNumber`, and
 `eth_sendRawTransaction`. gRPC and broad Wallet/WalletSolidity parity remain pending. The
@@ -123,8 +123,9 @@ Witness mode now has an explicit safety boundary. Set `witness.address` and eith
 `[r||s||recovery-id]` block signatures) or set `witness.allowUnsigned=true` for an isolated
 private-network bring-up. Unsigned production is rejected by default; never enable it on a
 public network. The scheduler currently produces empty blocks, enforces parent/number/time/
-witness rules, and does not yet implement the full 27-SR election, transaction-pool selection,
-HSM/KMS custody, or java-tron wire signing policy.
+witness rules, and can rank a top-27 genesis witness snapshot with
+`witness.enforceSchedule=true`. Maintenance-time schedule rotation, transaction-pool policy,
+HSM/KMS custody, and java-tron wire signing policy remain open.
 
 Set `shadow.enable=true` to retain bounded oracle/local comparisons. Feed an archive or
 java-tron block with `Node.ObserveShadow`; `/wallet/getshadowstatus` exposes detached recent

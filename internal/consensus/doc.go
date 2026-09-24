@@ -3,8 +3,8 @@
 // shadow comparisons, and produces empty blocks through a guarded scheduler. Local
 // secp256k1 signing/recovery is available behind an environment-key boundary; explicitly
 // unsigned blocks are restricted to private bring-up. Active-set election, maintenance
-// scheduling, transaction-pool selection, and java-tron wire conformance remain production
-// gates.
+// scheduling rotation, transaction-pool policy, and java-tron wire conformance remain
+// production gates.
 //
 // CONSENSUS-CRITICAL. Never enable unsigned production on a public network.
 package consensus

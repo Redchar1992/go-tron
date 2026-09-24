@@ -175,6 +175,20 @@ func (m *Manager) ShadowReports() ([]consensus.Difference, uint64) {
 // ShadowEnabled reports whether an oracle monitor is attached.
 func (m *Manager) ShadowEnabled() bool { return m.shadow != nil }
 
+// ActiveWitnesses returns the deterministic top-27 schedule from the current witness
+// store. It is an explicit snapshot for guarded private production; full mainnet
+// maintenance still needs to persist and rotate the java-tron shuffled schedule.
+func (m *Manager) ActiveWitnesses() ([][]byte, error) {
+	var all []*core.Witness
+	if err := m.state.Witnesses.Each(func(w *core.Witness) error {
+		all = append(all, w)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return consensus.ElectActiveWitnesses(all), nil
+}
+
 // EnableReplayProvisioning makes processBlock auto-fund Transfer/Freeze/Vote prerequisites
 // missing or underfunded. It is for differential replay starting from a non-genesis
 // block, where full prior state is unavailable: it lets the pipeline exercise real dense
@@ -200,6 +214,30 @@ func (m *Manager) HeadBlock() *core.Block {
 		return nil
 	}
 	return proto.Clone(head.Block).(*core.Block)
+}
+
+// BlockByNumber returns a detached retained block from the canonical head's ancestor
+// chain. The lookup is intentionally bounded by Khaos retention until the durable block
+// index/solidification store is added.
+func (m *Manager) BlockByNumber(number int64) (*core.Block, error) {
+	for current := m.Head(); current != nil; current = current.Parent {
+		if current.Num == number {
+			if current.Block == nil {
+				return nil, errors.New("manager: retained block is nil")
+			}
+			return proto.Clone(current.Block).(*core.Block), nil
+		}
+	}
+	return nil, fmt.Errorf("manager: block number %d not retained", number)
+}
+
+// BlockByID returns a detached retained block by canonical id.
+func (m *Manager) BlockByID(id []byte) (*core.Block, error) {
+	n := m.khaos.Get(id)
+	if n == nil || n.Block == nil {
+		return nil, fmt.Errorf("manager: block %x not retained", id)
+	}
+	return proto.Clone(n.Block).(*core.Block), nil
 }
 
 const maxPendingTransactions = 4096

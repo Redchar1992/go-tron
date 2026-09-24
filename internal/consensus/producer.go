@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ var (
 	// without a witness signature. Private bring-up may opt into this explicitly.
 	ErrUnsignedProduction = errors.New("consensus: unsigned witness production is disabled")
 	ErrProducerRunning    = errors.New("consensus: witness producer is already running")
+	ErrNotScheduled       = errors.New("consensus: witness is not scheduled for this slot")
 )
 
 // Chain is the minimal canonical-chain surface required by Producer. Keeping this
@@ -189,6 +191,10 @@ func (p *Producer) ProduceOnce(now time.Time) (*core.Block, error) {
 	}
 	if rules.BlockInterval <= 0 {
 		rules.BlockInterval = p.cfg.Interval
+	}
+	if expected := rules.ExpectedWitness(candidate.GetBlockHeader().GetRawData().GetNumber()); len(expected) > 0 && !bytes.Equal(expected, p.cfg.Address) {
+		return nil, fmt.Errorf("%w: block %d got %x want %x", ErrNotScheduled,
+			block.Number(candidate), p.cfg.Address, expected)
 	}
 	if rules.RequireSignature && p.cfg.Signer == nil {
 		return nil, ErrUnsignedProduction

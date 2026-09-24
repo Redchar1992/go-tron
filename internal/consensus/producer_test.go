@@ -104,6 +104,23 @@ func TestProducerStartStopsWithContext(t *testing.T) {
 	}
 }
 
+func TestProducerSkipsSlotsAssignedToAnotherWitness(t *testing.T) {
+	chain := &fakeChain{head: emptyParent(t)}
+	p := NewProducer(chain, ProducerConfig{
+		Address:       []byte{0x41, 1},
+		AllowUnsigned: true,
+		Rules: Rules{Witnesses: [][]byte{
+			{0x41, 1}, {0x41, 2},
+		}},
+	})
+	if _, err := p.ProduceOnce(time.UnixMilli(2000)); !errors.Is(err, ErrNotScheduled) {
+		t.Fatalf("ProduceOnce error = %v, want ErrNotScheduled", err)
+	}
+	if chain.push != 0 {
+		t.Fatal("unscheduled producer pushed a block")
+	}
+}
+
 func TestShadowRetainsBoundedReportsAndCountsMismatches(t *testing.T) {
 	shadow := NewShadow(1)
 	block1 := emptyParent(t)

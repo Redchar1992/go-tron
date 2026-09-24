@@ -160,6 +160,8 @@ func (s *Server) httpHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/wallet/getnowblock", s.handleNowBlock)
+	mux.HandleFunc("/wallet/getblockbynum", s.handleBlockByNumber)
+	mux.HandleFunc("/wallet/getblockbyid", s.handleBlockByID)
 	mux.HandleFunc("/wallet/getaccount", s.handleAccount)
 	mux.HandleFunc("/wallet/getnodeinfo", s.handleNodeInfo)
 	mux.HandleFunc("/wallet/getshadowstatus", s.handleShadowStatus)
@@ -202,6 +204,55 @@ func (s *Server) handleNowBlock(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	writeProtoJSON(w, head)
+}
+
+type blockBackend interface {
+	BlockByNumber(int64) (*core.Block, error)
+	BlockByID([]byte) (*core.Block, error)
+}
+
+func (s *Server) handleBlockByNumber(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.backendSnapshot().(blockBackend)
+	if !ok {
+		writeAPIError(w, http.StatusServiceUnavailable, "block lookup is not available")
+		return
+	}
+	value := strings.TrimSpace(r.URL.Query().Get("num"))
+	if value == "" {
+		writeAPIError(w, http.StatusBadRequest, "num is required")
+		return
+	}
+	number, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || number < 0 {
+		writeAPIError(w, http.StatusBadRequest, "num must be a non-negative decimal height")
+		return
+	}
+	block, err := b.BlockByNumber(number)
+	if err != nil {
+		writeAPIError(w, http.StatusNotFound, "block not found")
+		return
+	}
+	writeProtoJSON(w, block)
+}
+
+func (s *Server) handleBlockByID(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.backendSnapshot().(blockBackend)
+	if !ok {
+		writeAPIError(w, http.StatusServiceUnavailable, "block lookup is not available")
+		return
+	}
+	value := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("value")), "0x"), "0X")
+	id, err := hex.DecodeString(value)
+	if err != nil || len(id) != block.HashLen {
+		writeAPIError(w, http.StatusBadRequest, "value must be a 32-byte block id hex")
+		return
+	}
+	result, err := b.BlockByID(id)
+	if err != nil {
+		writeAPIError(w, http.StatusNotFound, "block not found")
+		return
+	}
+	writeProtoJSON(w, result)
 }
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
@@ -375,7 +426,50 @@ func (s *Server) rpcResult(method string, params []json.RawMessage) (any, error)
 		if b == nil || b.HeadBlock() == nil {
 			return nil, errors.New("node state is not ready")
 		}
-		return rpcBlock(b.HeadBlock()), nil
+		if len(params) == 0 {
+			return rpcBlock(b.HeadBlock()), nil
+		}
+		var value string
+		if err := json.Unmarshal(params[0], &value); err != nil {
+			return nil, errors.New("invalid params: block number must be a string")
+		}
+		if value == "latest" || value == "pending" {
+			return rpcBlock(b.HeadBlock()), nil
+		}
+		value = strings.TrimPrefix(strings.TrimPrefix(value, "0x"), "0X")
+		number, err := strconv.ParseInt(value, 16, 64)
+		if err != nil || number < 0 {
+			return nil, errors.New("invalid params: block number is not a quantity")
+		}
+		if reader, ok := b.(blockBackend); ok {
+			block, err := reader.BlockByNumber(number)
+			if err != nil {
+				return nil, nil
+			}
+			return rpcBlock(block), nil
+		}
+		return nil, nil
+	case "eth_getBlockByHash":
+		if len(params) == 0 {
+			return nil, errors.New("invalid params: missing block hash")
+		}
+		var value string
+		if err := json.Unmarshal(params[0], &value); err != nil {
+			return nil, errors.New("invalid params: block hash must be a string")
+		}
+		value = strings.TrimPrefix(strings.TrimPrefix(value, "0x"), "0X")
+		id, err := hex.DecodeString(value)
+		if err != nil || len(id) != block.HashLen {
+			return nil, errors.New("invalid params: block hash must be 32-byte hex")
+		}
+		if reader, ok := b.(blockBackend); ok {
+			candidate, err := reader.BlockByID(id)
+			if err != nil {
+				return nil, nil
+			}
+			return rpcBlock(candidate), nil
+		}
+		return nil, nil
 	case "eth_sendRawTransaction":
 		if len(params) == 0 {
 			return nil, errors.New("invalid params: missing raw transaction")

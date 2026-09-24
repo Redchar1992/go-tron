@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/Redchar1992/go-tron/internal/address"
+	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/genesis"
@@ -53,6 +54,19 @@ func (m *mockBackend) Account(addr []byte) (*core.Account, error) {
 	}
 	return a, nil
 }
+func (m *mockBackend) BlockByNumber(number int64) (*core.Block, error) {
+	if m.head.GetBlockHeader().GetRawData().GetNumber() != number {
+		return nil, io.EOF
+	}
+	return m.head, nil
+}
+func (m *mockBackend) BlockByID(id []byte) (*core.Block, error) {
+	want, err := block.ID(m.head)
+	if err != nil || !bytes.Equal(want, id) {
+		return nil, io.EOF
+	}
+	return m.head, nil
+}
 
 func testServer(t *testing.T) (*Server, *mockBackend, address.Address) {
 	t.Helper()
@@ -77,7 +91,7 @@ func testServer(t *testing.T) (*Server, *mockBackend, address.Address) {
 }
 
 func TestWalletReadHandlers(t *testing.T) {
-	s, _, addr := testServer(t)
+	s, backend, addr := testServer(t)
 	r := httptest.NewRecorder()
 	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/getnowblock", nil))
 	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"block_header"`)) {
@@ -89,6 +103,20 @@ func TestWalletReadHandlers(t *testing.T) {
 		"/wallet/getaccount?address="+addr.Base58(), nil))
 	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"balance":"12345"`)) {
 		t.Fatalf("getaccount status/body = %d/%s", r.Code, r.Body.String())
+	}
+	r = httptest.NewRecorder()
+	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/getblockbynum?num=7", nil))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"number":"7"`)) {
+		t.Fatalf("getblockbynum status/body = %d/%s", r.Code, r.Body.String())
+	}
+	id, err := block.ID(backend.HeadBlock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = httptest.NewRecorder()
+	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/getblockbyid?value=0x"+hex.EncodeToString(id), nil))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"number":"7"`)) {
+		t.Fatalf("getblockbyid status/body = %d/%s", r.Code, r.Body.String())
 	}
 }
 

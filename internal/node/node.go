@@ -290,6 +290,15 @@ func (n *Node) configureWitness() error {
 		MaxFutureDrift:   drift,
 		RequireSignature: signer != nil,
 	}
+	if n.cfg.Witness.EnforceSchedule {
+		rules.Witnesses, err = n.manager.ActiveWitnesses()
+		if err != nil {
+			return fmt.Errorf("node: load active witness schedule: %w", err)
+		}
+		if len(rules.Witnesses) == 0 {
+			return errors.New("node: witness schedule is empty")
+		}
+	}
 	if signer != nil {
 		rules.VerifySignature = gotroncrypto.VerifyBlockSignature
 	}
