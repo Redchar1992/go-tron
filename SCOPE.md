@@ -27,7 +27,7 @@ make contract-signoff
 - Energy usage/fee and origin-energy accounting for the selected transaction: no historical
   resource (`ChainState`) snapshot is committed yet.
 - On-chain storage-delta provenance: the fixture's storage map is independently checked by
-  java-tron over the captured state, but TronGrid does not expose a historical storage trace.
+java-tron over the captured state, but TronGrid does not expose a historical storage trace.
 - The committed pre-state was captured from the latest-state endpoint for this bring-up slice;
   it is not an archive proof for an arbitrary historical height. An archive `PreState` is an
   explicit input to `capture_contract_block.py` for subsequent sign-offs.
@@ -43,9 +43,10 @@ historical lookup retention, not long-term solidification or a claim that corrup
 block bytes can be repaired.
 The live fee slice now covers bandwidth recovery/burn and TRX/TRC10 transfer/account-creation
 paths; contract-specific surcharges and the complete fee matrix remain open. Bounded internal
-`GTS1` peer sync and HTTP/JSON-RPC reads are implemented, but java-tron libp2p/gRPC/submission
-parity is not claimed. Signed transaction admission/relay and local block-pool inclusion now
-exist, but broad transaction-type/mempool policy and gRPC parity are not claimed. A guarded
+`GTS1` peer sync, HTTP/JSON-RPC reads, and the high-value protobuf gRPC Wallet/WalletSolidity
+read/submission surface are implemented, but java-tron libp2p/gRPC method parity is not claimed.
+Signed transaction admission/relay and local block-pool inclusion now exist, but broad
+transaction-type/mempool policy and the remaining gRPC method matrix are not claimed. A guarded
 shadow monitor and Witness scheduler (including optional secp256k1 signing via an environment
 key) are implemented for private bring-up; top-27 ranking is available behind an explicit
 schedule gate and refreshes after maintenance, while standby/isJobs election details, HSM/KMS

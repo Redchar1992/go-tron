@@ -110,12 +110,16 @@ The HTTP listener exposes `/healthz`, `/wallet/getnowblock`, `/wallet/getblockby
 `/wallet/getblockbyid`, `/wallet/getaccount`, `/wallet/getnodeinfo`, `/wallet/getshadowstatus`, and signed
 `/wallet/broadcasttransaction`; optional JSON-RPC exposes `web3_clientVersion`, `net_version`,
 `eth_chainId`, `eth_blockNumber`, `eth_getBalance`, head-only `eth_getBlockByNumber`, and
-`eth_sendRawTransaction`. gRPC and broad Wallet/WalletSolidity parity remain pending. The
-acceptance tests are:
+`eth_sendRawTransaction`. The protobuf gRPC listener exposes the high-value
+`protocol.Wallet`/`WalletSolidity` reads (`GetNowBlock`, retained block-by-number/id,
+`GetAccount`), `GetNodeInfo`, and `BroadcastTransaction`; generated-client compatibility is
+verified, while the remaining Wallet method matrix and java-tron transport parity remain
+pending. The acceptance tests are:
 
 ```sh
 go test ./internal/p2p -run TestBlockSyncAcrossPeers -count=1
 go test ./internal/api -run 'Test(Wallet|JSONRPC|Server)' -count=1
+go test ./internal/api -run TestGRPCWalletReadAndBroadcast -count=1
 go test ./internal/p2p -run 'TestSignedTransactionRelay' -count=1
 ```
 

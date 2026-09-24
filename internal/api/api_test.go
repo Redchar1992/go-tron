@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -9,7 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -19,6 +23,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/genesis"
+	apiProto "github.com/Redchar1992/go-tron/internal/proto/api"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
@@ -193,17 +198,88 @@ func TestServerBindsAndStopsEphemeralEndpoints(t *testing.T) {
 	cfg := config.Default()
 	cfg.HTTP.Enable, cfg.HTTP.Port = true, 0
 	cfg.JSONRPC.Enable, cfg.JSONRPC.Port = true, 0
+	cfg.GRPC.Enable, cfg.GRPC.Port = true, 0
 	s := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := s.Start(nil); err != nil {
 		t.Fatal(err)
 	}
-	if s.HTTPAddr() == "" || s.JSONRPCAddr() == "" {
-		t.Fatalf("missing bound addresses: http=%q json=%q", s.HTTPAddr(), s.JSONRPCAddr())
+	if s.HTTPAddr() == "" || s.JSONRPCAddr() == "" || s.GRPCAddr() == "" {
+		t.Fatalf("missing bound addresses: http=%q json=%q grpc=%q", s.HTTPAddr(), s.JSONRPCAddr(), s.GRPCAddr())
 	}
 	if err := s.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if s.HTTPAddr() != "" || s.JSONRPCAddr() != "" {
+	if s.HTTPAddr() != "" || s.JSONRPCAddr() != "" || s.GRPCAddr() != "" {
 		t.Fatal("Stop left an endpoint address")
+	}
+}
+
+func TestGRPCWalletReadAndBroadcast(t *testing.T) {
+	s, backend, addr := testServer(t)
+	s.cfg.GRPC.Port = 0
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Stop() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := grpc.DialContext(ctx, s.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithBlock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	var now core.Block
+	if err := conn.Invoke(ctx, "/protocol.Wallet/GetNowBlock", &apiProto.EmptyMessage{}, &now); err != nil {
+		t.Fatal(err)
+	}
+	if got := now.GetBlockHeader().GetRawData().GetNumber(); got != 7 {
+		t.Fatalf("GetNowBlock number = %d, want 7", got)
+	}
+
+	var byNum core.Block
+	if err := conn.Invoke(ctx, "/protocol.Wallet/GetBlockByNum", &apiProto.NumberMessage{Num: 7}, &byNum); err != nil {
+		t.Fatal(err)
+	}
+	if byNum.GetBlockHeader().GetRawData().GetNumber() != 7 {
+		t.Fatal("GetBlockByNum returned the wrong block")
+	}
+
+	id, err := block.ID(backend.HeadBlock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var byID core.Block
+	if err := conn.Invoke(ctx, "/protocol.WalletSolidity/GetBlockById", &apiProto.BytesMessage{Value: id}, &byID); err != nil {
+		t.Fatal(err)
+	}
+	if byID.GetBlockHeader().GetRawData().GetNumber() != 7 {
+		t.Fatal("GetBlockById returned the wrong block")
+	}
+
+	var account core.Account
+	if err := conn.Invoke(ctx, "/protocol.Wallet/GetAccount", &core.Account{Address: addr.Bytes()}, &account); err != nil {
+		t.Fatal(err)
+	}
+	if account.GetBalance() != 12345 {
+		t.Fatalf("GetAccount balance = %d, want 12345", account.GetBalance())
+	}
+
+	tx, err := anypb.New(&core.TransferContract{OwnerAddress: []byte{0x41, 1}, ToAddress: []byte{0x41, 2}, Amount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transaction := &core.Transaction{RawData: &core.TransactionRaw{Contract: []*core.Transaction_Contract{{
+		Type: core.Transaction_Contract_TransferContract, Parameter: tx,
+	}}}}
+	mock := &mockTxBackend{mockBackend: *backend, id: bytes.Repeat([]byte{0xab}, 32)}
+	s.SetBackend(mock)
+	var result apiProto.Return
+	if err := conn.Invoke(ctx, "/protocol.Wallet/BroadcastTransaction", transaction, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.GetResult() || !bytes.Equal(result.GetMessage(), mock.id) {
+		t.Fatalf("BroadcastTransaction result = %s/%x", result.GetCode(), result.GetMessage())
 	}
 }

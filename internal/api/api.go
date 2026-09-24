@@ -1,7 +1,7 @@
 // Package api hosts the node's external interfaces. The live slice implements the high-value
-// HTTP wallet reads, signed transaction submission, and a small JSON-RPC compatibility
-// surface; gRPC and broad Wallet parity remain explicit follow-up work rather than silent
-// stubs.
+// HTTP wallet reads, signed transaction submission, JSON-RPC compatibility, and a protobuf
+// gRPC read/submission surface; broad Wallet method parity remains explicit follow-up work
+// rather than silent stubs.
 package api
 
 import (
@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -45,8 +46,10 @@ type Server struct {
 	backend  Backend
 	httpSrv  *http.Server
 	jsonSrv  *http.Server
+	grpcSrv  *grpc.Server
 	httpAddr string
 	jsonAddr string
+	grpcAddr string
 }
 
 // New constructs the API server. SetBackend must be called before Start for state reads;
@@ -63,20 +66,22 @@ func (s *Server) SetBackend(b Backend) {
 	s.backend = b
 }
 
-// Start binds enabled HTTP and JSON-RPC endpoints. The endpoint listeners are real TCP
-// servers (port 0 is accepted for tests); HTTP and JSON-RPC are independent so disabling
-// JSON-RPC does not change the wallet API. gRPC is logged as pending until generated service
-// descriptors and parity handlers are added.
+// Start binds enabled HTTP, JSON-RPC, and gRPC endpoints. The endpoint listeners are real TCP
+// servers (port 0 is accepted for tests); each protocol is independent so disabling one does
+// not change the others.
 func (s *Server) Start(_ context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.httpSrv != nil || s.jsonSrv != nil {
+	if s.httpSrv != nil || s.jsonSrv != nil || s.grpcSrv != nil {
 		return errors.New("api: already started")
 	}
 	var opened []*http.Server
 	closeOpened := func() {
 		for _, srv := range opened {
 			_ = srv.Close()
+		}
+		if s.grpcSrv != nil {
+			s.grpcSrv.Stop()
 		}
 	}
 	if s.cfg.HTTP.Enable {
@@ -97,8 +102,18 @@ func (s *Server) Start(_ context.Context) error {
 		s.jsonSrv, s.jsonAddr = srv, addr
 		opened = append(opened, srv)
 	}
+	if s.cfg.GRPC.Enable {
+		srv, addr, err := s.listenGRPC()
+		if err != nil {
+			closeOpened()
+			s.httpSrv, s.httpAddr = nil, ""
+			s.jsonSrv, s.jsonAddr = nil, ""
+			return fmt.Errorf("api: listen grpc: %w", err)
+		}
+		s.grpcSrv, s.grpcAddr = srv, addr
+	}
 	s.log.Info("api: started", "http", s.httpAddr, "jsonrpc", s.jsonAddr,
-		"grpc", s.cfg.GRPC.Enable, "grpcStatus", "pending")
+		"grpc", s.grpcAddr)
 	return nil
 }
 
@@ -127,9 +142,9 @@ func (s *Server) listen(port int, handler http.Handler) (*http.Server, string, e
 // committing and closing chain state.
 func (s *Server) Stop() error {
 	s.mu.Lock()
-	httpSrv, jsonSrv := s.httpSrv, s.jsonSrv
-	s.httpSrv, s.jsonSrv = nil, nil
-	s.httpAddr, s.jsonAddr = "", ""
+	httpSrv, jsonSrv, grpcSrv := s.httpSrv, s.jsonSrv, s.grpcSrv
+	s.httpSrv, s.jsonSrv, s.grpcSrv = nil, nil, nil
+	s.httpAddr, s.jsonAddr, s.grpcAddr = "", "", ""
 	s.mu.Unlock()
 	var first error
 	for _, srv := range []*http.Server{httpSrv, jsonSrv} {
@@ -139,6 +154,9 @@ func (s *Server) Stop() error {
 		if err := srv.Close(); err != nil && first == nil {
 			first = err
 		}
+	}
+	if grpcSrv != nil {
+		grpcSrv.Stop()
 	}
 	s.log.Info("api: stopped")
 	return first
@@ -155,6 +173,13 @@ func (s *Server) JSONRPCAddr() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.jsonAddr
+}
+
+// GRPCAddr exposes the bound gRPC address for integration tests and process supervision.
+func (s *Server) GRPCAddr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.grpcAddr
 }
 
 func (s *Server) httpHandler() http.Handler {
