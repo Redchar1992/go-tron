@@ -1,6 +1,7 @@
-// Package api hosts the node's external read interfaces. The first live slice implements
-// the high-value HTTP wallet reads plus a small JSON-RPC compatibility surface; gRPC and
-// transaction submission remain explicit follow-up work rather than silent stubs.
+// Package api hosts the node's external interfaces. The live slice implements the high-value
+// HTTP wallet reads, signed transaction submission, and a small JSON-RPC compatibility
+// surface; gRPC and broad Wallet parity remain explicit follow-up work rather than silent
+// stubs.
 package api
 
 import (

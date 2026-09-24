@@ -96,6 +96,7 @@ func (n *Node) Start(ctx context.Context) error {
 	n.manager.SetBlockJournalSink(func(b *core.Block) error {
 		return persistJournalBlock(n.committed, b)
 	})
+	n.manager.SetTransactionSink(n.p2p.BroadcastTransaction)
 	if err := n.recoverJournal(); err != nil {
 		_ = n.committed.Close()
 		n.committed = nil

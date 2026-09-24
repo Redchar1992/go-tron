@@ -71,12 +71,13 @@ type Manager struct {
 	feeAccounting bool
 	// consensusRules is nil for diagnostic replay and legacy callers. A live node may
 	// install it before accepting network blocks to enforce parent/slot/witness invariants.
-	consensusRules *consensus.Rules
-	shadow         *consensus.Shadow
-	chainMu        sync.RWMutex
-	txMu           sync.Mutex
-	pending        map[string]*core.Transaction
-	journalSink    func(*core.Block) error
+	consensusRules  *consensus.Rules
+	shadow          *consensus.Shadow
+	chainMu         sync.RWMutex
+	txMu            sync.Mutex
+	pending         map[string]*core.Transaction
+	transactionSink func(*core.Transaction)
+	journalSink     func(*core.Block) error
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
@@ -155,6 +156,11 @@ func (m *Manager) SetShadowMonitor(s *consensus.Shadow) { m.shadow = s }
 // The sink is called after root validation but before a block enters KhaosDB; returning an
 // error rejects the block without mutating chain state.
 func (m *Manager) SetBlockJournalSink(fn func(*core.Block) error) { m.journalSink = fn }
+
+// SetTransactionSink registers the best-effort network relay hook. It is called after a
+// signed transaction passes local admission and is intentionally asynchronous so a slow peer
+// cannot hold the canonical state lock or make API submission time out.
+func (m *Manager) SetTransactionSink(fn func(*core.Transaction)) { m.transactionSink = fn }
 
 // ObserveShadow compares an externally supplied expected block with the current canonical
 // head and records the detached report. It never mutates chain state.
@@ -377,6 +383,10 @@ func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
 	m.txMu.Lock()
 	m.pending[string(txID)] = proto.Clone(tx).(*core.Transaction)
 	m.txMu.Unlock()
+	if m.transactionSink != nil {
+		queued := proto.Clone(tx).(*core.Transaction)
+		go m.transactionSink(queued)
+	}
 	return append([]byte(nil), txID...), nil
 }
 

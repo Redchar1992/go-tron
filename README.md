@@ -101,8 +101,8 @@ go test ./internal/actuator -run TestTransferAsset -count=1
 Full-node mode now binds a real TCP listener and can exchange an ancestor-first block batch
 with configured `net.peers`. The length-framed `GTS1` protocol validates version, frame size,
 block protobufs, and routes received blocks through the normal Manager fork/fee path. Signed
-transactions in the bounded local pool are relayed after the hello handshake and can be
-included by the guarded Witness producer. This is an interoperability bootstrap—not a
+transactions in the bounded local pool are relayed after the hello handshake and on new local
+admission, then can be included by the guarded Witness producer. This is an interoperability bootstrap—not a
 java-tron libp2p wire claim—and is bounded to the retained Khaos window until solidification
 provides an archive-backed sync source.
 

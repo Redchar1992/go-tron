@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/Redchar1992/go-tron/internal/actuator"
@@ -127,9 +128,32 @@ func TestSignedTransactionRelayAcrossPeers(t *testing.T) {
 	if err := targetP2P.Connect(context.Background(), sourceP2P.Addr()); err != nil {
 		t.Fatal(err)
 	}
+	source.SetTransactionSink(sourceP2P.BroadcastTransaction)
+	target.SetTransactionSink(targetP2P.BroadcastTransaction)
+	live := proto.Clone(tx).(*core.Transaction)
+	liveTransfer := live.GetRawData().GetContract()[0].GetParameter().GetValue()
+	decoded := new(core.TransferContract)
+	if err := proto.Unmarshal(liveTransfer, decoded); err != nil {
+		t.Fatal(err)
+	}
+	decoded.Amount = 2
+	packed, err := anypb.New(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.GetRawData().GetContract()[0].Parameter = packed
+	live.Signature = nil
+	liveSig, err := signer.Sign(actuator.TxID(live))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.Signature = [][]byte{liveSig}
+	if _, err := source.PushTransaction(live); err != nil {
+		t.Fatalf("live source PushTransaction: %v", err)
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(target.PendingTransactions()) == 1 {
+		if len(target.PendingTransactions()) == 2 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
