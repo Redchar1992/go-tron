@@ -11,6 +11,7 @@ import (
 
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/config"
+	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/genesis"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
@@ -18,6 +19,16 @@ import (
 type mockBackend struct {
 	head *core.Block
 	acct map[string]*core.Account
+}
+
+type mockShadowBackend struct {
+	mockBackend
+	enabled bool
+}
+
+func (m *mockShadowBackend) ShadowEnabled() bool { return m.enabled }
+func (m *mockShadowBackend) ShadowReports() ([]consensus.Difference, uint64) {
+	return []consensus.Difference{{BlockNumber: 7, BlockIDMatch: true, ParentMatch: true, TxRootMatch: true}}, 0
 }
 
 func (m *mockBackend) HeadBlock() *core.Block { return m.head }
@@ -83,6 +94,22 @@ func TestJSONRPCReadHandlers(t *testing.T) {
 	s.jsonRPCHandler().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
 	if !bytes.Contains(r.Body.Bytes(), []byte(`"result":"0x7"`)) {
 		t.Fatalf("eth_blockNumber body = %s", r.Body.String())
+	}
+}
+
+func TestShadowStatusHandlerIsOptInAndReadOnly(t *testing.T) {
+	s, backend, _ := testServer(t)
+	r := httptest.NewRecorder()
+	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/getshadowstatus", nil))
+	if r.Code != http.StatusNotFound {
+		t.Fatalf("disabled shadow status = %d/%s, want 404", r.Code, r.Body.String())
+	}
+	shadow := &mockShadowBackend{mockBackend: *backend, enabled: true}
+	s.SetBackend(shadow)
+	r = httptest.NewRecorder()
+	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/getshadowstatus", nil))
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"blockNumber":7`)) {
+		t.Fatalf("enabled shadow status = %d/%s", r.Code, r.Body.String())
 	}
 }
 

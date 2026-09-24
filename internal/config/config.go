@@ -31,6 +31,24 @@ type Storage struct {
 	Engine string `json:"engine"` // "leveldb" | "rocksdb" | "pebble"
 }
 
+// Witness configures the guarded block producer. Address is a Base58Check TRON
+// address. Unsigned production is intentionally opt-in for private-network bring-up;
+// production signing is supplied by a future HSM/KMS signer integration.
+type Witness struct {
+	Address          string `json:"address,omitempty"`
+	PrivateKeyEnv    string `json:"privateKeyEnv,omitempty"`
+	IntervalMs       int64  `json:"intervalMs,omitempty"`
+	MaxFutureDriftMs int64  `json:"maxFutureDriftMs,omitempty"`
+	AllowUnsigned    bool   `json:"allowUnsigned,omitempty"`
+}
+
+// Shadow configures the bounded oracle/local comparison monitor. It records diagnostics
+// only; it never selects or mutates the canonical chain.
+type Shadow struct {
+	Enable   bool `json:"enable,omitempty"`
+	Capacity int  `json:"capacity,omitempty"`
+}
+
 // Config is the root node configuration.
 type Config struct {
 	Net     Net      `json:"net"`
@@ -38,6 +56,8 @@ type Config struct {
 	GRPC    Endpoint `json:"grpc"`
 	JSONRPC Endpoint `json:"jsonrpc"`
 	Storage Storage  `json:"storage"`
+	Witness Witness  `json:"witness,omitempty"`
+	Shadow  Shadow   `json:"shadow,omitempty"`
 	// Genesis is optional for now: a node with no configured genesis opens its
 	// database and waits for a future sync/bootstrap path. When present, Node.Start
 	// initializes a fresh database from it and persists the canonical root block.

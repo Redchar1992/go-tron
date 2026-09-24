@@ -5,11 +5,124 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
+	"github.com/Redchar1992/go-tron/internal/address"
+	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/config"
+	gotroncrypto "github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/genesis"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
+
+func TestWitnessNodeStartsGuardedPrivateProducer(t *testing.T) {
+	cfg := config.Default()
+	cfg.Storage.Dir = t.TempDir()
+	cfg.Storage.Engine = "memory"
+	cfg.HTTP.Enable = false
+	cfg.GRPC.Enable = false
+	cfg.JSONRPC.Enable = false
+	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
+	witness, err := address.FromBytes(append([]byte{0x41}, make([]byte, 20)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Witness.Address = witness.Base58()
+	cfg.Witness.IntervalMs = 1
+	cfg.Witness.AllowUnsigned = true
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	n := New(cfg, Options{Mode: ModeWitness, P2PDisabled: true}, logger)
+	if err := n.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer n.Stop()
+	deadline := time.Now().Add(time.Second)
+	for (n.Manager().Head() == nil || n.Manager().Head().Num == 0) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n.Producer() == nil || !n.Producer().Running() {
+		t.Fatal("witness producer is not running")
+	}
+	if n.Manager().Head() == nil || n.Manager().Head().Num < 1 {
+		t.Fatalf("head = %+v, want at least one private bring-up block", n.Manager().Head())
+	}
+}
+
+func TestWitnessNodeSignsWithEnvironmentKey(t *testing.T) {
+	signer, err := gotroncrypto.NewBlockSignerHex("0000000000000000000000000000000000000000000000000000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Storage.Dir = t.TempDir()
+	cfg.Storage.Engine = "memory"
+	cfg.HTTP.Enable = false
+	cfg.GRPC.Enable = false
+	cfg.JSONRPC.Enable = false
+	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
+	witness, err := address.FromBytes(signer.Address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Witness.Address = witness.Base58()
+	cfg.Witness.PrivateKeyEnv = "GOTRON_TEST_WITNESS_KEY"
+	cfg.Witness.IntervalMs = time.Hour.Milliseconds()
+	cfg.Witness.AllowUnsigned = false
+	t.Setenv(cfg.Witness.PrivateKeyEnv, "0000000000000000000000000000000000000000000000000000000000000001")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	n := New(cfg, Options{Mode: ModeWitness, P2PDisabled: true}, logger)
+	if err := n.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer n.Stop()
+	deadline := time.Now().Add(time.Second)
+	for (n.Manager().Head() == nil || n.Manager().Head().Num == 0) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	head := n.Manager().HeadBlock()
+	if head == nil || len(head.GetBlockHeader().GetWitnessSignature()) == 0 {
+		t.Fatalf("signed head = %+v, want witness signature", head)
+	}
+	id, err := block.ID(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotroncrypto.VerifyBlockSignature(id, head.GetBlockHeader().GetWitnessSignature(), witness.Bytes()) {
+		t.Fatal("node-produced witness signature did not verify")
+	}
+}
+
+func TestNodeShadowMonitorComparesWithoutMutatingHead(t *testing.T) {
+	cfg := config.Default()
+	cfg.Storage.Dir = t.TempDir()
+	cfg.Storage.Engine = "memory"
+	cfg.HTTP.Enable = false
+	cfg.GRPC.Enable = false
+	cfg.JSONRPC.Enable = false
+	cfg.Shadow.Enable = true
+	cfg.Shadow.Capacity = 2
+	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	n := New(cfg, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
+	if err := n.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer n.Stop()
+	headBefore := n.Manager().Head().Num
+	report, err := n.ObserveShadow(n.Manager().HeadBlock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.BlockIDMatch || !report.NumberMatch || !report.ParentMatch || !report.TxRootMatch {
+		t.Fatalf("equal shadow report = %+v", report)
+	}
+	if n.Manager().Head().Num != headBefore {
+		t.Fatalf("shadow observation changed head from %d to %d", headBefore, n.Manager().Head().Num)
+	}
+	if reports, mismatches := n.Manager().ShadowReports(); len(reports) != 1 || mismatches != 0 {
+		t.Fatalf("shadow reports=%d mismatches=%d, want 1/0", len(reports), mismatches)
+	}
+}
 
 func TestNodeOpensPersistentManagerBeforeServices(t *testing.T) {
 	cfg := config.Default()

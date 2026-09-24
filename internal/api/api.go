@@ -24,6 +24,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/config"
+	"github.com/Redchar1992/go-tron/internal/consensus"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
@@ -161,6 +162,7 @@ func (s *Server) httpHandler() http.Handler {
 	mux.HandleFunc("/wallet/getnowblock", s.handleNowBlock)
 	mux.HandleFunc("/wallet/getaccount", s.handleAccount)
 	mux.HandleFunc("/wallet/getnodeinfo", s.handleNodeInfo)
+	mux.HandleFunc("/wallet/getshadowstatus", s.handleShadowStatus)
 	return limitBody(mux, 4<<20)
 }
 
@@ -229,6 +231,47 @@ func (s *Server) handleNodeInfo(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// shadowBackend is intentionally optional so ordinary API backends do not need to
+// allocate a monitor. The endpoint is read-only and reports only detached diagnostics.
+type shadowBackend interface {
+	ShadowReports() ([]consensus.Difference, uint64)
+	ShadowEnabled() bool
+}
+
+func (s *Server) handleShadowStatus(w http.ResponseWriter, _ *http.Request) {
+	b := s.backendSnapshot()
+	sb, ok := b.(shadowBackend)
+	if !ok || !sb.ShadowEnabled() {
+		writeAPIError(w, http.StatusNotFound, "shadow monitor is disabled")
+		return
+	}
+	reports, mismatches := sb.ShadowReports()
+	type report struct {
+		BlockNumber  int64  `json:"blockNumber"`
+		Expected     string `json:"expected"`
+		Actual       string `json:"actual"`
+		BlockIDMatch bool   `json:"blockIdMatch"`
+		NumberMatch  bool   `json:"numberMatch"`
+		ParentMatch  bool   `json:"parentMatch"`
+		TxRootMatch  bool   `json:"txRootMatch"`
+		Error        string `json:"error,omitempty"`
+	}
+	out := make([]report, len(reports))
+	for i, r := range reports {
+		out[i] = report{
+			BlockNumber:  r.BlockNumber,
+			Expected:     hex.EncodeToString(r.Expected),
+			Actual:       hex.EncodeToString(r.Actual),
+			BlockIDMatch: r.BlockIDMatch,
+			NumberMatch:  r.NumberMatch,
+			ParentMatch:  r.ParentMatch,
+			TxRootMatch:  r.TxRootMatch,
+			Error:        r.Error,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mismatches": mismatches, "reports": out})
 }
 
 type rpcRequest struct {

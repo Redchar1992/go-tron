@@ -37,5 +37,10 @@ make contract-signoff
 The first clean-restart persistence slice is implemented outside this contract-block ledger:
 `Node.Stop` flushes open canonical sessions and records `meta/chain/head`, while startup restores
 that head after checking `meta/chain/root`. It is intentionally not crash-atomic solidification.
-Complete fee and high-frequency transaction coverage, live P2P sync/API serving, and
-shadow/Witness production hardening are later milestones and are not claimed by this ledger.
+The live fee slice now covers bandwidth recovery/burn and TRX/TRC10 transfer/account-creation
+paths; contract-specific surcharges and the complete fee matrix remain open. Bounded internal
+`GTS1` peer sync and HTTP/JSON-RPC reads are implemented, but java-tron libp2p/gRPC/submission
+parity is not claimed. A guarded shadow monitor and Witness scheduler (including optional
+secp256k1 signing via an environment key) are implemented for private bring-up; full DPoS
+active-set election, HSM/KMS custody, transaction-pool policy, and public-network production
+parity remain open.

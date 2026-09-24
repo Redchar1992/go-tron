@@ -7,14 +7,22 @@
 package node
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"time"
 
+	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/api"
 	"github.com/Redchar1992/go-tron/internal/config"
+	"github.com/Redchar1992/go-tron/internal/consensus"
+	gotroncrypto "github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/p2p"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
 // Mode is the role this node runs as.
@@ -44,6 +52,7 @@ type Node struct {
 	committed db.KV
 	database  *db.Database
 	manager   *Manager
+	producer  *consensus.Producer
 }
 
 // New constructs a Node from config and options.
@@ -85,9 +94,24 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	n.api.SetBackend(n.manager)
 	n.p2p.SetBackend(n.manager)
+	if n.cfg.Shadow.Enable {
+		n.manager.SetShadowMonitor(consensus.NewShadow(n.cfg.Shadow.Capacity))
+	}
+	if n.opts.Mode == ModeWitness {
+		if err := n.configureWitness(); err != nil {
+			_ = n.committed.Close()
+			n.committed = nil
+			n.database = nil
+			n.manager = nil
+			n.api.SetBackend(nil)
+			n.p2p.SetBackend(nil)
+			return err
+		}
+	}
 
 	if !n.opts.P2PDisabled && n.opts.Mode != ModeSolidity {
 		if err := n.p2p.Start(ctx); err != nil {
+			n.producer = nil
 			_ = n.committed.Close()
 			n.committed = nil
 			n.database = nil
@@ -106,6 +130,10 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 
 	if err := n.api.Start(ctx); err != nil {
+		if n.producer != nil {
+			_ = n.producer.Stop()
+			n.producer = nil
+		}
 		_ = n.p2p.Stop()
 		_ = n.committed.Close()
 		n.committed = nil
@@ -115,8 +143,22 @@ func (n *Node) Start(ctx context.Context) error {
 		n.p2p.SetBackend(nil)
 		return err
 	}
+	if n.producer != nil {
+		if err := n.producer.Start(ctx); err != nil {
+			_ = n.api.Stop()
+			_ = n.p2p.Stop()
+			_ = n.committed.Close()
+			n.committed = nil
+			n.database = nil
+			n.manager = nil
+			n.producer = nil
+			n.api.SetBackend(nil)
+			n.p2p.SetBackend(nil)
+			return fmt.Errorf("node: start witness producer: %w", err)
+		}
+	}
 
-	n.log.Info("node: started (P2P/API/consensus services remain under construction)")
+	n.log.Info("node: started", "witnessProducer", n.producer != nil)
 	return nil
 }
 
@@ -124,6 +166,13 @@ func (n *Node) Start(ctx context.Context) error {
 func (n *Node) Stop() error {
 	n.log.Info("node: stopping")
 	var stopErr error
+	if n.producer != nil {
+		if err := n.producer.Stop(); err != nil {
+			n.log.Error("witness producer stop", "err", err)
+			stopErr = err
+		}
+		n.producer = nil
+	}
 	if err := n.api.Stop(); err != nil {
 		n.log.Error("api stop", "err", err)
 		stopErr = err
@@ -168,3 +217,75 @@ func (n *Node) Stop() error {
 
 // Manager returns the chain manager constructed during Start, or nil before Start.
 func (n *Node) Manager() *Manager { return n.manager }
+
+// Producer returns the guarded witness scheduler, or nil for non-witness nodes.
+func (n *Node) Producer() *consensus.Producer { return n.producer }
+
+// ObserveShadow submits one oracle block to the opt-in shadow monitor. The expected block
+// is never inserted into the canonical chain; callers can safely feed an archive or
+// java-tron comparison stream while the node continues serving its local head.
+func (n *Node) ObserveShadow(expected *core.Block) (consensus.Difference, error) {
+	if n.manager == nil {
+		return consensus.Difference{}, errors.New("node: manager is not started")
+	}
+	return n.manager.ObserveShadow(expected)
+}
+
+func (n *Node) configureWitness() error {
+	if n.cfg.Witness.Address == "" {
+		return errors.New("node: witness mode requires witness.address")
+	}
+	addr, err := address.FromBase58(n.cfg.Witness.Address)
+	if err != nil {
+		return fmt.Errorf("node: witness address: %w", err)
+	}
+	interval := time.Duration(n.cfg.Witness.IntervalMs) * time.Millisecond
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	drift := time.Duration(n.cfg.Witness.MaxFutureDriftMs) * time.Millisecond
+	if drift <= 0 {
+		drift = 30 * time.Second
+	}
+	var signer *gotroncrypto.BlockSigner
+	if n.cfg.Witness.PrivateKeyEnv != "" {
+		encoded := os.Getenv(n.cfg.Witness.PrivateKeyEnv)
+		if encoded == "" {
+			return fmt.Errorf("node: witness private key environment variable %q is empty", n.cfg.Witness.PrivateKeyEnv)
+		}
+		signer, err = gotroncrypto.NewBlockSignerHex(encoded)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(signer.Address(), addr.Bytes()) {
+			return fmt.Errorf("node: witness private key derives %x, configured address is %x", signer.Address(), addr.Bytes())
+		}
+	}
+	if !n.cfg.Witness.AllowUnsigned && signer == nil {
+		return consensus.ErrUnsignedProduction
+	}
+	rules := consensus.Rules{
+		RequireWitness:   true,
+		BlockInterval:    interval,
+		MaxFutureDrift:   drift,
+		RequireSignature: signer != nil,
+	}
+	if signer != nil {
+		rules.VerifySignature = gotroncrypto.VerifyBlockSignature
+	}
+	n.manager.SetConsensusRules(&rules)
+	producerCfg := consensus.ProducerConfig{
+		Address:       addr.Bytes(),
+		Interval:      interval,
+		AllowUnsigned: n.cfg.Witness.AllowUnsigned,
+		Rules:         rules,
+		OnError: func(err error) {
+			n.log.Warn("witness slot failed", "err", err)
+		},
+	}
+	if signer != nil {
+		producerCfg.Signer = signer.Sign
+	}
+	n.producer = consensus.NewProducer(n.manager, producerCfg)
+	return nil
+}

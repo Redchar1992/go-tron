@@ -3,5 +3,13 @@
   "http": { "enable": true, "port": 8090 },
   "grpc": { "enable": true, "port": 50051 },
   "jsonrpc": { "enable": false, "port": 8545 },
-  "storage": { "dir": "output-directory", "engine": "pebble" }
+  "storage": { "dir": "output-directory", "engine": "pebble" },
+  "witness": {
+    "address": "",
+    "privateKeyEnv": "GOTRON_WITNESS_PRIVATE_KEY",
+    "intervalMs": 3000,
+    "maxFutureDriftMs": 30000,
+    "allowUnsigned": false
+  },
+  "shadow": { "enable": false, "capacity": 1024 }
 }

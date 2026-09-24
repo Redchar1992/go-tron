@@ -26,12 +26,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/genesis"
 	"github.com/Redchar1992/go-tron/internal/khaos"
@@ -64,6 +66,10 @@ type Manager struct {
 	// transaction list; skipped transactions are an explicit scope choice, not a silent no-op.
 	replayFilter  func(*core.Transaction) bool
 	feeAccounting bool
+	// consensusRules is nil for diagnostic replay and legacy callers. A live node may
+	// install it before accepting network blocks to enforce parent/slot/witness invariants.
+	consensusRules *consensus.Rules
+	shadow         *consensus.Shadow
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
@@ -114,6 +120,48 @@ func (m *Manager) DisableFeeAccounting() { m.feeAccounting = false }
 
 // EnableFeeAccounting re-enables the transaction fee processor after a diagnostic override.
 func (m *Manager) EnableFeeAccounting() { m.feeAccounting = true }
+
+// SetConsensusRules installs the validation boundary used by PushBlock. Passing nil
+// disables the optional boundary, which is useful for historical fixtures whose parent
+// timestamp/schedule is intentionally synthetic. The rules are copied so callers cannot
+// mutate consensus policy underneath a running manager.
+func (m *Manager) SetConsensusRules(r *consensus.Rules) {
+	if r == nil {
+		m.consensusRules = nil
+		return
+	}
+	copyRules := *r
+	copyRules.Witnesses = make([][]byte, len(r.Witnesses))
+	for i := range r.Witnesses {
+		copyRules.Witnesses[i] = append([]byte(nil), r.Witnesses[i]...)
+	}
+	m.consensusRules = &copyRules
+}
+
+// SetShadowMonitor attaches a bounded oracle/local comparison monitor. It is deliberately
+// opt-in: a node cannot claim shadow coverage until an external oracle supplies expected
+// blocks through ObserveShadow.
+func (m *Manager) SetShadowMonitor(s *consensus.Shadow) { m.shadow = s }
+
+// ObserveShadow compares an externally supplied expected block with the current canonical
+// head and records the detached report. It never mutates chain state.
+func (m *Manager) ObserveShadow(expected *core.Block) (consensus.Difference, error) {
+	if m.shadow == nil {
+		return consensus.Difference{}, errors.New("manager: shadow monitor is disabled")
+	}
+	return m.shadow.Observe(expected, m.HeadBlock()), nil
+}
+
+// ShadowReports returns recent shadow diagnostics and cumulative mismatches.
+func (m *Manager) ShadowReports() ([]consensus.Difference, uint64) {
+	if m.shadow == nil {
+		return nil, 0
+	}
+	return m.shadow.Reports()
+}
+
+// ShadowEnabled reports whether an oracle monitor is attached.
+func (m *Manager) ShadowEnabled() bool { return m.shadow != nil }
 
 // EnableReplayProvisioning makes processBlock auto-fund Transfer/Freeze/Vote prerequisites
 // missing or underfunded. It is for differential replay starting from a non-genesis
@@ -374,6 +422,15 @@ func (m *Manager) PushBlock(b *core.Block) error {
 	oldHead := m.khaos.Head()
 	if oldHead == nil {
 		return errors.New("manager: PushBlock before InitGenesis")
+	}
+	if m.consensusRules != nil {
+		parent := m.khaos.Get(block.ParentHash(b))
+		if parent == nil || parent.Block == nil {
+			// Let KhaosDB return its canonical ErrUnlinked below; this keeps the
+			// network sync path's error classification stable.
+		} else if err := m.consensusRules.ValidateChild(parent.Block, b, time.Now()); err != nil {
+			return err
+		}
 	}
 
 	node, err := m.khaos.Push(b)

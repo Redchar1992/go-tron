@@ -9,7 +9,8 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 > Manager processing now charges account bandwidth (free/staked/recovery/burn) and the native
 > TRX/TRC10 transfer paths, with receipt callbacks. This is **not yet a usable full node**;
 > crash-atomic solidification, the remaining fee/contract surface, java-tron wire/API parity,
-> and shadow/Witness production hardening remain.
+> and full DPoS/Witness production parity remain. A guarded shadow/Witness bring-up slice is
+> now available, but it is not a claim of public-network readiness.
 
 ## What this is (and isn't)
 
@@ -105,6 +106,29 @@ gRPC and transaction submission remain pending. The acceptance tests are:
 ```sh
 go test ./internal/p2p -run TestBlockSyncAcrossPeers -count=1
 go test ./internal/api -run 'Test(Wallet|JSONRPC|Server)' -count=1
+```
+
+## Incremental slice: guarded shadow and Witness bring-up
+
+Witness mode now has an explicit safety boundary. Set `witness.address` and either provide a
+32-byte secp256k1 key through `witness.privateKeyEnv` (the node signs and verifies
+`[r||s||recovery-id]` block signatures) or set `witness.allowUnsigned=true` for an isolated
+private-network bring-up. Unsigned production is rejected by default; never enable it on a
+public network. The scheduler currently produces empty blocks, enforces parent/number/time/
+witness rules, and does not yet implement the full 27-SR election, transaction-pool selection,
+HSM/KMS custody, or java-tron wire signing policy.
+
+Set `shadow.enable=true` to retain bounded oracle/local comparisons. Feed an archive or
+java-tron block with `Node.ObserveShadow`; `/wallet/getshadowstatus` exposes detached recent
+reports and cumulative mismatches. Shadow observation never mutates canonical state, and an
+enabled monitor without an oracle feed is not evidence of equivalence.
+
+Focused acceptance tests:
+
+```sh
+go test ./internal/crypto -run TestBlockSigner -count=1
+go test ./internal/consensus -run 'Test(Producer|Shadow)' -count=1
+go test ./internal/node -run 'Test(Witness|NodeShadow)' -count=1
 ```
 
 To capture another block (network access required):
