@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"encoding/hex"
 	"testing"
 
 	"google.golang.org/protobuf/types/known/anypb"
@@ -141,6 +142,49 @@ func TestTransactionLookupReturnsRetainedBlockAndInfo(t *testing.T) {
 	original, _, err := m.TransactionByID(id)
 	if err != nil || original.GetRawData().GetData()[0] == 0xff {
 		t.Fatal("transaction lookup returned a mutable canonical snapshot")
+	}
+}
+
+func TestManagerReadsDurableParentWhenKhaosHasOnlyHead(t *testing.T) {
+	rootConfig := &genesis.Config{Timestamp: 0, ParentHash: "00", Number: 0}
+	root, err := rootConfig.Block()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID, err := block.ID(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headConfig := &genesis.Config{Timestamp: 1000, ParentHash: hex.EncodeToString(rootID), Number: 1}
+	head, err := headConfig.Block()
+	if err != nil {
+		t.Fatal(err)
+	}
+	headID, err := block.ID(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(db.NewDatabase(db.NewMemKV()), 0)
+	m.SetHistoricalBlockReader(func(id []byte) (*core.Block, error) {
+		if bytes.Equal(id, rootID) {
+			return root, nil
+		}
+		return nil, db.ErrNotFound
+	})
+	if err := m.Start(head); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.BlockByNumber(0)
+	if err != nil || !bytes.Equal(mustBlockID(got), rootID) {
+		t.Fatalf("durable BlockByNumber = %x/%v, want %x", mustBlockID(got), err, rootID)
+	}
+	got, err = m.BlockByID(rootID)
+	if err != nil || !bytes.Equal(mustBlockID(got), rootID) {
+		t.Fatalf("durable BlockByID = %x/%v, want %x", mustBlockID(got), err, rootID)
+	}
+	chain, err := m.ChainFrom(headID, 2)
+	if err != nil || len(chain) != 2 || block.Number(chain[0]) != 0 || block.Number(chain[1]) != 1 {
+		t.Fatalf("durable ChainFrom = len=%d err=%v", len(chain), err)
 	}
 }
 
