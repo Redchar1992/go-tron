@@ -962,6 +962,12 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 			}
 		}
 	}
+	if accountCreateTarget(tx) != nil {
+		plan.accountFee, err = m.state.Properties.CreateAccountFee()
+		if err != nil {
+			return nil, err
+		}
+	}
 	return plan, nil
 }
 
@@ -1014,6 +1020,24 @@ func transferTarget(tx *core.Transaction) []byte {
 		}
 	}
 	return nil
+}
+
+// accountCreateTarget returns the address materialized by AccountCreateContract. Its fee is
+// charged for every valid account-create transaction, unlike a transfer where the fee applies
+// only when the recipient is absent.
+func accountCreateTarget(tx *core.Transaction) []byte {
+	if tx == nil || tx.GetRawData() == nil || len(tx.GetRawData().GetContract()) == 0 {
+		return nil
+	}
+	c := tx.GetRawData().GetContract()[0]
+	if c == nil || c.GetType() != core.Transaction_Contract_AccountCreateContract || c.GetParameter() == nil {
+		return nil
+	}
+	v := new(core.AccountCreateContract)
+	if c.GetParameter().UnmarshalTo(v) != nil || len(v.GetAccountAddress()) == 0 {
+		return nil
+	}
+	return v.GetAccountAddress()
 }
 
 // provisionReplay tops up Transfer/FreezeBalance owners to cover their transfer/freeze

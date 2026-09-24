@@ -74,6 +74,38 @@ func TestManagerChargesAccountCreationFee(t *testing.T) {
 	}
 }
 
+func TestManagerChargesAccountCreateContractFee(t *testing.T) {
+	m, gid := feeManager(t, 2_000_000)
+	var got bandwidth.Receipt
+	m.SetFeeReceiptSink(func(_ int64, rs []bandwidth.Receipt) {
+		if len(rs) == 1 {
+			got = rs[0]
+		}
+	})
+	param, err := anypb.New(&core.AccountCreateContract{
+		OwnerAddress: addrA, AccountAddress: addrC, Type: core.AccountType_Normal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := &core.Transaction{RawData: &core.TransactionRaw{Contract: []*core.Transaction_Contract{{
+		Type: core.Transaction_Contract_AccountCreateContract, Parameter: param,
+	}}}}
+	if err := m.PushBlock(mkBlock(t, 1, gid, 1000, tx)); err != nil {
+		t.Fatal(err)
+	}
+	if got.AccountCreationFee != 1_000_000 || got.NetFee != 0 || got.Fee != 1_000_000 {
+		t.Fatalf("fee receipt = %+v, want one-million account-create fee", got)
+	}
+	if gotBal := bal(t, m, addrA); gotBal != 1_000_000 {
+		t.Fatalf("creator balance = %d, want 1000000", gotBal)
+	}
+	created, err := m.State().Accounts.Get(addrC)
+	if err != nil || created.GetCreateTime() != 1000 {
+		t.Fatalf("created account = %+v, err=%v", created, err)
+	}
+}
+
 func TestManagerProcessesHighFrequencyTRC10Transfer(t *testing.T) {
 	m, gid := feeManager(t, 2_000_000)
 	if err := m.State().Accounts.Put(&core.Account{

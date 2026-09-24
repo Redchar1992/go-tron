@@ -24,6 +24,21 @@ func transferTx(t *testing.T, owner, to []byte, amount int64) *core.Transaction 
 	}}
 }
 
+func accountCreateTx(t *testing.T, owner, account []byte) *core.Transaction {
+	t.Helper()
+	param, err := anypb.New(&core.AccountCreateContract{
+		OwnerAddress: owner, AccountAddress: account, Type: core.AccountType_Normal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &core.Transaction{RawData: &core.TransactionRaw{
+		Contract: []*core.Transaction_Contract{{
+			Type: core.Transaction_Contract_AccountCreateContract, Parameter: param,
+		}},
+	}}
+}
+
 func TestTransferApplyAndRollback(t *testing.T) {
 	owner := []byte{0x41, 1, 2, 3}
 	to := []byte{0x41, 9, 9, 9}
@@ -74,6 +89,31 @@ func TestTransferInsufficientBalance(t *testing.T) {
 	st.Accounts.Put(&core.Account{Address: owner, Balance: 100})
 	if _, err := Apply(st, transferTx(t, owner, []byte{0x41, 5}, 500), BlockContext{}); err == nil {
 		t.Fatal("expected insufficient-balance error")
+	}
+}
+
+func TestAccountCreateApplyAndValidation(t *testing.T) {
+	owner := []byte{0x41, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+	account := []byte{0x41, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}
+	st := state.New(db.NewDatabase(db.NewMemKV()))
+	if err := st.Accounts.Put(&core.Account{Address: owner, Balance: 2_000_000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(st, accountCreateTx(t, owner, account), BlockContext{Timestamp: 1234}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := st.Accounts.Get(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.GetCreateTime() != 1234 || created.GetLatestOprationTime() != 1234 {
+		t.Fatalf("created account timestamps = %d/%d, want 1234", created.GetCreateTime(), created.GetLatestOprationTime())
+	}
+	if _, err := Apply(st, accountCreateTx(t, owner, account), BlockContext{Timestamp: 1235}); err == nil {
+		t.Fatal("duplicate account creation unexpectedly accepted")
+	}
+	if _, err := Apply(st, accountCreateTx(t, owner, []byte{0x42, 1}), BlockContext{}); err == nil {
+		t.Fatal("non-TRON account address unexpectedly accepted")
 	}
 }
 
