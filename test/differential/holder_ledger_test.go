@@ -109,15 +109,21 @@ func confirmedTransfers(t *testing.T, f *replay.ContractBlockFixture, receipts m
 	return out
 }
 
-// Reconstruct both ends of the UTC day, all four parent balances (including
-// known zero), and all six per-tx writes without consulting either VM's output.
+// Each cohort includes every target Transfer touching any of its holders, including
+// indirect calls. The two daily closes and per-call writes never come from a VM run.
 func TestMainnetContractBlockHolderLedger(t *testing.T) {
+	t.Run("shared sender", func(t *testing.T) { checkHolderLedger(t, "contract_block_holders", []int{1, 54, 97}) })
+	t.Run("liquid callers", func(t *testing.T) { checkHolderLedger(t, "contract_block_liquid_holders", []int{5, 6}) })
+}
+
+func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
+	t.Helper()
 	const day = 86400
 	f, err := replay.LoadContractBlock("testdata/contract_block.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile("testdata/contract_block_holders.json")
+	raw, err := os.ReadFile("testdata/" + basename + ".json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +206,7 @@ func TestMainnetContractBlockHolderLedger(t *testing.T) {
 		}
 	}
 	touches := confirmedTransfers(t, f, receipts, token, topic, slots)
-	file, err := os.Open("testdata/contract_block_holders.csv.gz")
+	file, err := os.Open("testdata/" + basename + ".csv.gz")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +237,6 @@ func TestMainnetContractBlockHolderLedger(t *testing.T) {
 	var prevH, prevTS, prevTx, prevPos int64
 	var prevBlock string
 	rangeCounts := make([][2]int64, len(m.Ranges))
-	var ids []string
 	var indices []int
 	for {
 		row, err := rows.Read()
@@ -265,7 +270,7 @@ func TestMainnetContractBlockHolderLedger(t *testing.T) {
 		if ts < m.DayStart || ts >= m.DayStart+day {
 			continue
 		}
-		if n == h.Number && len(ids) == 0 {
+		if n == h.Number && len(indices) == 0 {
 			for key, slot := range slots {
 				got, known := f.PreState.Accounts[token.Hex()].Storage[slot]
 				if !known || got != fmt.Sprintf("%064x", bal[key]) {
@@ -294,7 +299,10 @@ func TestMainnetContractBlockHolderLedger(t *testing.T) {
 			if len(writes) != 1 || len(writes[token.Hex()]) != 2 || writes[token.Hex()][slots[from]] != fmt.Sprintf("%064x", bal[from]) || writes[token.Hex()][slots[to]] != fmt.Sprintf("%064x", bal[to]) {
 				t.Fatalf("transfer %d: expected sender/recipient writes absent or incorrect", ti)
 			}
-			ids, indices = append(ids, want.txID), append(indices, int(ti))
+			if !slices.Contains(f.Scope.ContractTxIDs, want.txID) {
+				t.Fatalf("holder transfer %d is not actually replayed", ti)
+			}
+			indices = append(indices, int(ti))
 		}
 	}
 	for i, r := range m.Ranges {
@@ -302,7 +310,7 @@ func TestMainnetContractBlockHolderLedger(t *testing.T) {
 			t.Fatalf("log coverage mismatch at %d", r.FromBlock)
 		}
 	}
-	if len(touches) != 0 || !slices.Equal(indices, []int{1, 54, 97}) || len(f.Scope.ContractTxIDs) < len(ids) || !slices.Equal(ids, f.Scope.ContractTxIDs[:len(ids)]) || count != m.Rows || fmt.Sprintf("%x", digest.Sum(nil)) != m.CSVSHA256 {
+	if len(touches) != 0 || !slices.Equal(indices, wantIndices) || count != m.Rows || fmt.Sprintf("%x", digest.Sum(nil)) != m.CSVSHA256 {
 		t.Fatal("missing, modified or unexpected holder activity")
 	}
 	for _, s := range m.Holders {
@@ -310,5 +318,5 @@ func TestMainnetContractBlockHolderLedger(t *testing.T) {
 			t.Fatalf("did not reconcile independent close for %s", s.Address)
 		}
 	}
-	t.Logf("%d confirmed log positions; four parent balances and both UTC closes reconcile, checked signed transactions %v and six ordered storage writes", count, indices)
+	t.Logf("%d confirmed log positions; %d parent balances and both UTC closes reconcile; signed transactions %v and %d ordered balance writes", count, len(m.Holders), indices, 2*len(indices))
 }

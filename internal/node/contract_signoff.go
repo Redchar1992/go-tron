@@ -183,10 +183,10 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 	}
 	report.ParentLinked = true // PushBlock succeeded against the independently hashed parent
 	report.StorageReads = inputs.StorageReads()
-	if report.PreStateAnchorMatched {
+	if report.PreStateAnchorMatched || f.Scope.RequireKnownStorage {
 		for _, read := range report.StorageReads {
 			if !read.Provided {
-				return report, fmt.Errorf("node: anchored prestate missing required slot %s:%s (see storageReads)", read.Address, read.Slot)
+				return report, fmt.Errorf("node: prestate missing required slot %s:%s (see storageReads)", read.Address, read.Slot)
 			}
 		}
 	}

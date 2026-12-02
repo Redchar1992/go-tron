@@ -224,6 +224,8 @@ def main():
     parser.add_argument("--include-block-receipts", action="store_true",
                         help="also pin the complete gettransactioninfobyblocknum response beside the fixture")
     parser.add_argument("--storage-writes", help="java-tron/state-trace storage delta JSON")
+    parser.add_argument("--require-known-storage", action="store_true",
+                        help="reject unprovided storage reads even in a reconstructed (partial) prestate")
     parser.add_argument("--compare-energy", action="store_true",
                         help="enable energy comparison (requires a matching ChainState)")
     parser.add_argument("--compare-base-energy", action="store_true",
@@ -281,6 +283,7 @@ def main():
             "compareReturn": bool(info.get("contractResult")),
             "compareLogs": True,  # protobuf JSON omits a known-empty list of logs
             "compareStorage": storage_writes is not None,
+            "requireKnownStorage": args.require_known_storage,
         },
     }
     if prestate is not None:

@@ -66,12 +66,13 @@ type meterReading struct {
 func reading(total, penalty int64) meterReading { return meterReading{total - penalty, penalty, total} }
 
 type measuredTransfer struct {
-	TxID     string        `json:"txID"`
-	Role     string        `json:"role"`
-	Chain    meterReading  `json:"chain"`
-	Go       meterReading  `json:"goTVM"`
-	Java     meterReading  `json:"javaTVM"`
-	Actuator *meterReading `json:"goActuator,omitempty"`
+	TxID         string        `json:"txID"`
+	Role         string        `json:"role"`
+	Chain        meterReading  `json:"chain"`
+	Go           meterReading  `json:"goTVM"`
+	Java         meterReading  `json:"javaTVM"`
+	Actuator     *meterReading `json:"goActuator,omitempty"`
+	LiquidBudget *int64        `json:"liquidOnlyBudgetAfterMaxBandwidth,omitempty"`
 }
 
 func TestMainnetContractBlockMetering(t *testing.T) { checkMainnetMetering(t, nil) }
@@ -114,6 +115,7 @@ func checkMainnetMetering(t *testing.T, java *OracleClient) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	liquidBudgets := verifiedLiquidBudgets(t, f)
 	var measurements []measuredTransfer
 	for _, c := range controls {
 		oracle := receipts[c.tx.TxID]
@@ -184,6 +186,12 @@ func checkMainnetMetering(t *testing.T, java *OracleClient) {
 		event := r.Logs[0]
 		c := meteringCase{tx: tx, total: r.EnergyUsageTotal, penalty: *r.EnergyPenaltyTotal, event: LogEntry{Address: "41" + event.Address, Topics: event.Topics, Data: event.Data}}
 		got, ref, row := measureTransfer(t, java, gw, jw, c, "holdout")
+		if units, ok := liquidBudgets[tx.TxID]; ok {
+			if row.Go.Total <= 0 || row.Go.Total > units {
+				t.Fatalf("holdout %d needs %d units but only %d are independently funded", index, row.Go.Total, units)
+			}
+			row.LiquidBudget = &units
+		}
 		if got.Return != r.ContractResult[0] || !equalOracleStorage(got.StorageWrites, r.StorageWrites) {
 			t.Fatalf("holdout %d return or historical writes diverged", index)
 		}

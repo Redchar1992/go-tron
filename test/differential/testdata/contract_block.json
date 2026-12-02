@@ -9,7 +9,7 @@
     "blockTag": "mixed",
     "blockNumber": 86495208,
     "blockID": "000000000527cfe8b6a608a53f567089b3792c7124280028ca61273a5c7a4eeb",
-    "note": "Scoped historical reconstruction, not a raw archive checkpoint. Runtime, owner and four administrative words are tied to the actual deployment, ownership change, confirmed event intervals and sender blacklist control; holder balances derive from the reconciled transfer ledger. Native balances use parent-height traces. The new allowance word is reconstructed from the holder activation, signed transactions and ordered USDT logs. All ten observed storage words are explicit. Historical per-account resources, dynamic ContractState and full-block execution remain unverified.",
+    "note": "Scoped historical reconstruction, not a raw archive checkpoint. The deployed runtime, owner and administrative words follow from signed history and corroborated event/blacklist intervals; all eight holder balances reconcile between independent UTC closes. Liquid TRX uses fixed-parent native traces; the two new callers can fund their VM cost even after a full wire burn. The allowance follows from the holder's activation and signed history. All sixteen observed storage words are explicit. Full historical resources, dynamic ContractState and whole-block execution remain unverified.",
     "parentHeaderEndpoint": "https://api.trongrid.io/wallet/getblock",
     "receiptEndpoint": "https://api.trongrid.io/walletsolidity/gettransactioninfobyid",
     "bulkReceiptEndpoint": "http://13.228.119.63:8090/wallet/gettransactioninfobyblocknum",
@@ -22,7 +22,11 @@
     "resourceEvidence": "contract_block_resources.json.gz",
     "resourceSHA256": "90a305266c9ffa42ae4d18591354c5e4d83912e3da1ba5c6aad3acc660fd50d6",
     "approvalEvidence": "contract_block_approvals.json.gz",
-    "approvalSHA256": "d4b9b6e15c63736dd294323085f369cfac1bbc6a07946d348a7be424b063b3e6"
+    "approvalSHA256": "d4b9b6e15c63736dd294323085f369cfac1bbc6a07946d348a7be424b063b3e6",
+    "liquidHolderEvidence": "contract_block_liquid_holders.json",
+    "liquidFunding": "contract_block_liquid.json",
+    "liquidSHA256": "663d59bf6b6bc5121ade70d71d0f879000fe500ba7a630f9293046f549acf975",
+    "liquidHolderSHA256": "a80275a701a7861e5044f47ec8db3941446f54525bd100b9fe85c84f6503f64a"
   },
   "parentHeader": {
     "number": 86495207,
@@ -7362,6 +7366,70 @@
           "52c4ec8c56b49da9375f74d733cf015571bb27518fbd05106bca2fbcf189196b": "00000000000000000000000000000000000000000000000000000006fc23ac00"
         }
       }
+    },
+    "53ded452b2fe95ff9c497391a92c47a0315509c468ef15e387e03317cc98d88e": {
+      "fee": 345000,
+      "netUsage": 0,
+      "netFee": 345000,
+      "energyUsage": 130285,
+      "energyFee": 0,
+      "originEnergyUsage": 0,
+      "energyUsageTotal": 130285,
+      "energyPenaltyTotal": 100635,
+      "result": "SUCCESS",
+      "contractResult": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "contractAddress": "41a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+      "logs": [
+        {
+          "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "topics": [
+            "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+            "000000000000000000000000ebee66e6512a4b3ea11b6a0b18f35db21ec276f5",
+            "000000000000000000000000b6fe76bd7c599293ab29b1e06712baa421f72799"
+          ],
+          "data": "000000000000000000000000000000000000000000000000000000035458af00"
+        }
+      ],
+      "storageWrites": {
+        "41a614f803b6fd780986a42c78ec9c7f77e6ded13c": {
+          "e547946b5a314192119c6464ce34695feb27fd1cc68535997bf7af8352b6f014": "0000000000000000000000000000000000000000000000000000000003216440",
+          "42e9c609e9e74fe906ab47c7dbc88d6e97502a886519fb5697a941f404c05176": "000000000000000000000000000000000000000000000000000000035458af00"
+        }
+      }
+    },
+    "8d9091dc4481f44952fbafd79299123ee6996952252bcf909abc016428df25f3": {
+      "fee": 345000,
+      "netUsage": 0,
+      "netFee": 345000,
+      "energyUsage": 64285,
+      "energyFee": 0,
+      "originEnergyUsage": 0,
+      "energyUsageTotal": 64285,
+      "energyPenaltyTotal": 49635,
+      "result": "SUCCESS",
+      "contractResult": [
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "contractAddress": "41a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+      "logs": [
+        {
+          "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "topics": [
+            "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+            "000000000000000000000000fabd958cd9c2cf2939073b82a0c54c5ca3a9f8c8",
+            "0000000000000000000000008668ddfa433dd3078aa0727da0b327568a7bb4ee"
+          ],
+          "data": "0000000000000000000000000000000000000000000000000000000053724e00"
+        }
+      ],
+      "storageWrites": {
+        "41a614f803b6fd780986a42c78ec9c7f77e6ded13c": {
+          "2df28274d6126cdfc4f9331ba82eca9c9572ec0db238477f62204a5e54ca8493": "0000000000000000000000000000000000000000000000000000000003feb3d7",
+          "b2d2489078c02d73a4dd1f6d1e7ec4db786dd32c18e98f1a9475b43a6b9afbd2": "0000000000000000000000000000000000000000000000000000000084e2b196"
+        }
+      }
     }
   },
   "prestate": {
@@ -7381,7 +7449,13 @@
           "0000000000000000000000000000000000000000000000000000000000000004": "0000000000000000000000000000000000000000000000000000000000000000",
           "000000000000000000000000000000000000000000000000000000000000000a": "0000000000000000000000000000000000000000000000000000000000000000",
           "1f2d7eca1188915f3e7db3aee762640e6188544712b06dcae697e9838476002d": "0000000000000000000000000000000000000000000000000000000000000000",
-          "52c4ec8c56b49da9375f74d733cf015571bb27518fbd05106bca2fbcf189196b": "0000000000000000000000000000000000000000000000000000000000000000"
+          "52c4ec8c56b49da9375f74d733cf015571bb27518fbd05106bca2fbcf189196b": "0000000000000000000000000000000000000000000000000000000000000000",
+          "b2d2489078c02d73a4dd1f6d1e7ec4db786dd32c18e98f1a9475b43a6b9afbd2": "0000000000000000000000000000000000000000000000000000000031706396",
+          "42e9c609e9e74fe906ab47c7dbc88d6e97502a886519fb5697a941f404c05176": "0000000000000000000000000000000000000000000000000000000000000000",
+          "e547946b5a314192119c6464ce34695feb27fd1cc68535997bf7af8352b6f014": "00000000000000000000000000000000000000000000000000000003577a1340",
+          "2df28274d6126cdfc4f9331ba82eca9c9572ec0db238477f62204a5e54ca8493": "00000000000000000000000000000000000000000000000000000000577101d7",
+          "65af860dae050fcd2db4e038fdba0e7e8710c509a91ae8b338cdd25d26265de5": "0000000000000000000000000000000000000000000000000000000000000000",
+          "799690d9087e1d7eb0bf05903e6c84ba4f0ebe09d71ea3b5b730b783db434e30": "0000000000000000000000000000000000000000000000000000000000000000"
         },
         "contract": {
           "originAddress": "41517591d35d313bf6a5e33098284502b045e2bc08",
@@ -7392,12 +7466,20 @@
       },
       "410b16d5ea3eec5f666725c35850bb9ad6541b4e95": {
         "balance": 10000000
+      },
+      "41ebee66e6512a4b3ea11b6a0b18f35db21ec276f5": {
+        "balance": 40251461
+      },
+      "41fabd958cd9c2cf2939073b82a0c54c5ca3a9f8c8": {
+        "balance": 83398187
       }
     }
   },
   "scope": {
     "contractTxIDs": [
       "8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f3",
+      "53ded452b2fe95ff9c497391a92c47a0315509c468ef15e387e03317cc98d88e",
+      "8d9091dc4481f44952fbafd79299123ee6996952252bcf909abc016428df25f3",
       "1a8e23749b17bedc17dde5a8cc789cb4ce0911a81c7b0e3c64c86244d29ebe6d",
       "2d4be3621de1794bb741cdb50b4fcad3b7053440ce71b9d3f9a9953ee8fdb377",
       "24295e4a54faf64489db02b7abfb984a3bf22e155c453a6cb8d6777b50962f62"
@@ -7406,6 +7488,7 @@
     "compareReturn": true,
     "compareLogs": true,
     "compareStorage": true,
-    "compareBaseEnergy": true
+    "compareBaseEnergy": true,
+    "requireKnownStorage": true
   }
 }

@@ -3,10 +3,10 @@
 A **Go implementation of a TRON full node**, protocol-compatible with the canonical Java node ([`tronprotocol/java-tron`](https://github.com/tronprotocol/java-tron)) — a client-diversity effort for the TRON network.
 
 > **Status:** block #86495208 has a reproducible **scoped** mainnet sign-off: all 556
-> transactions reproduce the block root and match the ordered receipt archive. The Manager replays **four of
-> 208 contract transactions** in block order: three USDT transfers and one approval.
-> Six token balance writes and one allowance write match independent historical evidence;
-> Go and pinned java-tron agree on all four VM energy totals. All ten observed storage words are supplied.
+> transactions reproduce the block root and match the ordered receipt archive. The Manager replays **6 of 208
+> contract transactions** in block order: five USDT transfers and one approval.
+> Ten balance writes and one allowance write match independent historical evidence;
+> Go and pinned java-tron agree on all six VM energy totals. All 16 observed storage words are supplied.
 > All 556 transactions also reconcile to independent native balance operations (107,149,400 SUN
 > in fees). Of those, 527 fee splits are uniquely identifiable and 29 are not. This is **not**
 > full historical execution or proof of who supplied the resource units; see [scope](SCOPE.md).
@@ -20,7 +20,7 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 
 ### Replaying from an actual parent state
 
-The mixed fixture's four-call diagnostic is not a full-state run. Supply a trusted,
+The mixed fixture's six-call diagnostic is not a full-state run. Supply a trusted,
 **consolidated immutable java-tron LevelDB** at **#86495207** to run all 556 signed
 transactions, in order, with normal fees and no balance provisioning. These are paths
 to offline copies, **not** a running node's data directory:
@@ -59,7 +59,7 @@ internal/       types, crypto, address, db, state, actuator, tvm, consensus, nod
 test/           differential replay harness + vectors
 ```
 
-## Verified slice: four ordered transactions in a real mainnet contract block
+## Verified slice: six ordered transactions in a real mainnet contract block
 
 The first acceptance slice is kept offline and reproducible:
 
@@ -74,15 +74,15 @@ mainnet block. The test recomputes every transaction Merkle leaf (including mode
 `ret` fields), checks the block id and transaction root, links the block to its captured parent
 header (rehashing it independently), and binds 556 archived receipts to the same transaction
 order. The block contains **201 successful and 7 out-of-energy VM receipts**; those are
-on-chain outcomes, not 208 local executions. The Manager actually executes the shared
-USDT sender's transfers at zero-based indexes **1, 54 and 97**, then a different sender's
-**approve at index 110**, against one state. Their returns, events and base energy match the receipts.
-The transfers' six balance writes reconcile to an independent holder ledger. The approval's
-single allowance write follows from the signed amount and the account's history since activation;
-its 10 TRX liquid balance alone sufficed. Two separate controls predict total VM energy of
-**64,285, 64,285, 130,285 and 99,764** in Go and pinned java-tron. All ten storage words
-read are supplied from historical evidence, not head state. The full parent state and payer
-split remain unverified.
+on-chain outcomes, not 208 local executions. The Manager executes indices **1, 5, 6, 54,
+97 and 110** against one evolving state. Transfers 1/54/97 share a sender; 5 and 6
+have separate callers whose parent liquid balances suffice even after the maximum wire charge.
+Two holder ledgers reconcile all ten balance writes; the allowance at 110 follows from signed
+intent and history since activation. Returns, logs and base energy match all six receipts.
+Two other transactions calibrate the dynamic penalty; Go and pinned java-tron then reproduce
+total energy of **64,285, 130,285, 64,285, 64,285, 130,285 and 99,764**, respectively.
+This fixture rejects a missing storage word even if its actual value was zero. The 16 observed
+words are reconstructed historical inputs, not a raw parent checkpoint or a payer bill.
 
 Two **earlier** signed transactions check the USDT code and administrative state used by this
 replay. Go and the pinned JVM reproduce the original deployment at **3,067,729 energy**
@@ -94,7 +94,7 @@ The seven `OUT_OF_ENERGY` transfers are a separate, conditional check. Historica
 balances show that none of their callers could buy even one energy unit. With zero available
 caller stake, both engines reproduce the first `PUSH1` fault; positive-stake controls change
 the execution boundary. Their actual historical stake is not captured, so these **do not**
-increase the four independently matched Manager executions.
+increase the six independently matched Manager executions.
 
 The Java cross-check is intentionally gated because it starts Gradle/JDK tooling:
 

@@ -24,7 +24,7 @@ func TestJavaOracleMainnetContractBlockCheckpointStorage(t *testing.T) {
 	const contract = "41a614f803b6fd780986a42c78ec9c7f77e6ded13c"
 	a, _ := hex.DecodeString(contract)
 	terms := f.PreState.Accounts[contract]
-	if len(terms.Storage) != 10 {
+	if len(terms.Storage) != 16 {
 		t.Fatal("missing observed USDT slots")
 	}
 	j, e := NewOracleClientFromEnv()
@@ -33,7 +33,7 @@ func TestJavaOracleMainnetContractBlockCheckpointStorage(t *testing.T) {
 	}
 	defer j.Close()
 	requireMainnetReference(t, j)
-	slots := make([]string, 0, 10)
+	slots := make([]string, 0, len(terms.Storage))
 	for k := range terms.Storage {
 		slots = append(slots, k)
 	}

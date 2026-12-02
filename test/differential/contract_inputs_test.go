@@ -52,13 +52,13 @@ func TestMainnetContractBlockHistoricalInputs(t *testing.T) {
 	if f.ParentHeader == nil || f.PreState == nil || f.ParentHeader.Number != evidence.RequestedParent.Number || f.ParentHeader.BlockID != evidence.RequestedParent.Hash {
 		t.Fatal("balance traces were not requested at this target's parent")
 	}
-	if len(evidence.NativeBalances) != 3 || len(evidence.NativeBalances) != len(f.PreState.Accounts) {
-		t.Fatal("expected traces for every selected caller and the callee")
+	if len(evidence.NativeBalances) != 3 {
+		t.Fatal("expected the original two callers and callee; liquid callers have their own two-node evidence")
 	}
-	for addr, acc := range f.PreState.Accounts {
-		tr, ok := evidence.NativeBalances[addr]
+	for addr, tr := range evidence.NativeBalances {
+		acc, ok := f.PreState.Accounts[addr]
 		if !ok {
-			t.Fatalf("no balance trace for %s", addr)
+			t.Fatalf("traced account %s absent from execution", addr)
 		}
 		h, err := tr.TraceHeader.CapturedHeader()
 		if err != nil {

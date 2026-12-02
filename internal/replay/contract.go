@@ -37,13 +37,14 @@ type ContractBlockFixture struct {
 // and is therefore opt-in until ChainState has been captured. StorageWrites likewise needs a
 // state-delta/archive capture because TronGrid does not include storage diffs in receipts.
 type ContractBlockScope struct {
-	ContractTxIDs     []string `json:"contractTxIDs,omitempty"`
-	CompareBaseEnergy bool     `json:"compareBaseEnergy,omitempty"` // VM cost excluding the dynamic penalty; not a bill
-	CompareVMEnergy   bool     `json:"compareVMEnergy,omitempty"`   // total + penalty; deliberately independent of who pays
-	CompareEnergy     bool     `json:"compareEnergy"`
-	CompareReturn     bool     `json:"compareReturn"`
-	CompareLogs       bool     `json:"compareLogs"`
-	CompareStorage    bool     `json:"compareStorage"`
+	ContractTxIDs       []string `json:"contractTxIDs,omitempty"`
+	CompareBaseEnergy   bool     `json:"compareBaseEnergy,omitempty"` // VM cost excluding the dynamic penalty; not a bill
+	CompareVMEnergy     bool     `json:"compareVMEnergy,omitempty"`   // total + penalty; deliberately independent of who pays
+	CompareEnergy       bool     `json:"compareEnergy"`
+	CompareReturn       bool     `json:"compareReturn"`
+	CompareLogs         bool     `json:"compareLogs"`
+	CompareStorage      bool     `json:"compareStorage"`
+	RequireKnownStorage bool     `json:"requireKnownStorage,omitempty"` // reject missing reads even for a reconstructed (unanchored) prestate
 }
 
 // BaseEnergyCheck keeps the independent VM measurement and both on-chain
