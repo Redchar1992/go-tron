@@ -27,7 +27,7 @@ func TestMainnetContractBlockBandwidthEvidence(t *testing.T) {
 	if a == nil || a.Transactions != 556 || a.VMTransactions != 208 || a.NativeTraceTransactions != 186 || a.UniqueTraceSplits != 527 || len(a.AmbiguousTraceTxIDs) != 29 || a.Covered != 494 || a.Burned != 62 || a.MultiSignatureTransactions != 7 || a.Activations != 9 || a.PriorProposals != 107 || len(v) != 556 {
 		t.Fatalf("partial or mislabeled audit: %+v", a)
 	}
-	if !p.SupportVM || p.BytePrice != 1000 || p.CreatePrice != 100_000 || p.CreateRate != 1 || p.ActivationFee != 1_000_000 || p.MultiSignFee != 1_000_000 || p.MemoFee != 1_000_000 || p.EnergyPrice != 100 {
+	if p.FreeNetLimit != 600 || p.UnfreezeDelayDays != 14 || p.AllowCancelAllUnfreezeV2 != 1 || !p.SupportVM || p.BytePrice != 1000 || p.CreatePrice != 100_000 || p.CreateRate != 1 || p.ActivationFee != 1_000_000 || p.MultiSignFee != 1_000_000 || p.MemoFee != 1_000_000 || p.EnergyPrice != 100 {
 		t.Fatalf("policy from historical proposals: %+v", p)
 	}
 	if a.BillableBytes != 168838 || a.NetUsage != 148076 || a.NetFeeSun != 20_092_000 || a.ReceiptEnergyBurnSun != 71_057_400 || a.ActivationFeeSun != 9_000_000 || a.MultiSignFeeSun != 7_000_000 || a.MemoFeeSun != 0 || a.TraceTotalFeeSun != 107_149_400 || a.TraceTotalFeeSun != a.NetFeeSun+a.ActivationFeeSun+a.MultiSignFeeSun+a.ReceiptEnergyBurnSun+a.MemoFeeSun {

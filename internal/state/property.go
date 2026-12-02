@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/db"
 )
 
@@ -386,6 +387,10 @@ func (s *PropertyStore) SeedGenesisDefaults() error {
 		{propTotalNetLimit, DefaultTotalNetLimit},
 		{propTotalNetWeight, 0},
 		{propFreeNetLimit, DefaultFreeNetLimit},
+		{propPublicNetLimit, bandwidth.DefaultPublicNetLimit},
+		{propPublicNetUsage, 0},
+		{propPublicNetTime, 0},
+		{propCancelAllUnfreezeV2, 0},
 		{propTransactionFee, DefaultTransactionFee},
 		{propCreateAccountFee, DefaultCreateAccountFee},
 		{propUnfreezeDelayDays, 0},

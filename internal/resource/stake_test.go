@@ -6,7 +6,7 @@ import "testing"
 // header) so the Go port is checked against the reference arithmetic, not against itself.
 
 func TestRecoverEnergyUsage(t *testing.T) {
-	const w = DefaultEnergyWindow // 28800
+	const w = DefaultWindowSlots // 28800
 	tests := []struct {
 		name                         string
 		lastUsage, lastSlot, nowSlot int64
@@ -80,8 +80,8 @@ func TestAvailableStakedEnergy(t *testing.T) {
 		FrozenBalanceForEnergy:  10_000_000,
 		EnergyUsage:             1_000_000,
 		LatestConsumeSlot:       0,
-		NowSlot:                 DefaultEnergyWindow / 2,
-		WindowSize:              DefaultEnergyWindow,
+		NowSlot:                 DefaultWindowSlots / 2,
+		WindowSize:              DefaultWindowSlots,
 		TotalEnergyCurrentLimit: 50_000_000_000,
 		TotalEnergyWeight:       100_000,
 	}
@@ -99,20 +99,20 @@ func TestAvailableStakedEnergy(t *testing.T) {
 	}
 }
 
-func TestEnergyWindow(t *testing.T) {
+func TestDecodedWindowSlots(t *testing.T) {
 	tests := []struct {
 		stored    int64
 		optimized bool
 		want      int64
 	}{
-		{0, false, DefaultEnergyWindow},  // unset -> default
-		{28800, false, 28800},            // non-optimized stored verbatim
-		{28_800_000, true, 28800},        // optimized -> de-scaled by 1000
-		{500, true, DefaultEnergyWindow}, // optimized but < precision -> default
+		{0, false, DefaultWindowSlots},  // unset -> default
+		{28800, false, 28800},           // non-optimized stored verbatim
+		{28_800_000, true, 28800},       // optimized -> de-scaled by 1000
+		{500, true, DefaultWindowSlots}, // optimized but < precision -> default
 	}
 	for _, tc := range tests {
-		if got := EnergyWindow(tc.stored, tc.optimized); got != tc.want {
-			t.Fatalf("EnergyWindow(%d,%v) = %d, want %d", tc.stored, tc.optimized, got, tc.want)
+		if got := DecodedWindowSlots(tc.stored, tc.optimized); got != tc.want {
+			t.Fatalf("DecodedWindowSlots(%d,%v) = %d, want %d", tc.stored, tc.optimized, got, tc.want)
 		}
 	}
 }

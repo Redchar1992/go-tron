@@ -19,7 +19,7 @@ func TestBandwidthNeverMixesInsufficientPools(t *testing.T) {
 		size           int
 		net, free, fee int64
 	}{{89, 89, 0, 0}, {90, 90, 0, 0}, {91, 0, 91, 0}, {100, 0, 100, 0}, {101, 0, 0, 101000}} {
-		r := Plan(c.size, a, 0, p)
+		r := testPlan(t, c.size, a, 0, p)
 		if r.NetUsed != c.net || r.FreeNetUsed != c.free || r.NetFee != c.fee {
 			t.Errorf("%d bytes: %+v, want net/free/burn=%d/%d/%d", c.size, r, c.net, c.free, c.fee)
 		}
@@ -29,10 +29,10 @@ func TestBandwidthNeverMixesInsufficientPools(t *testing.T) {
 	a.NetUsage = 60
 	a.LatestConsumeTime = 1
 	a.LatestConsumeFreeTime = 1
-	p.WindowSize = 100
+	const headMS = 51 * 3000
 	old := proto.Clone(a).(*core.Account)
-	old.LatestOprationTime = 51 // Java stamps the operation, not either unused pool.
-	ApplyWithParams(a, Plan(101, a, 51, p), 51, p)
+	old.LatestOprationTime = headMS // Java stamps the operation, not either unused pool.
+	ApplyWithParams(a, testPlan(t, 101, a, headMS, p), headMS, p)
 	if !proto.Equal(old, a) {
 		t.Fatal("burn changed unspent bandwidth windows")
 	}

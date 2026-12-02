@@ -155,7 +155,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	transfers := []proto.Message{&core.TransferContract{OwnerAddress: a, ToAddress: b, Amount: 1_000_000}, &core.TriggerSmartContract{OwnerAddress: b, ContractAddress: c}}
 	types := []core.Transaction_Contract_ContractType{core.Transaction_Contract_TransferContract, core.Transaction_Contract_TriggerSmartContract}
 	child := replay.BlockFixture{Number: p.Number + 1, Timestamp: p.Timestamp + 3000, ParentHash: p.BlockID, WitnessAddress: p.WitnessAddress, Version: 37}
-	var charges []int64
+	var wireUnits []int64
 	var rows []map[string]any
 	for i, op := range transfers {
 		param, e := anypb.New(op)
@@ -169,12 +169,16 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 		sig := bytes.Repeat([]byte{byte(i + 1)}, 65)
 		tfx := replay.TxFixture{TxID: id, RawDataHex: hex.EncodeToString(rawBytes), Signatures: []string{hex.EncodeToString(sig)}, Ret: []replay.TxResultFixture{{ContractRet: "SUCCESS"}}}
 		child.Transactions = append(child.Transactions, tfx)
-		price := int64(proto.Size(&core.Transaction{RawData: raw, Signature: [][]byte{sig}})+64) * 2
-		charges = append(charges, price)
-		bill := map[string]any{"net_fee": price}
+		n := int64(proto.Size(&core.Transaction{RawData: raw, Signature: [][]byte{sig}}) + 64)
+		wireUnits = append(wireUnits, n)
+		bill := map[string]any{"net_usage": n}
 		ret := ""
-		fee := price
+		var fee int64
 		if i == 1 {
+			// The first transaction already took the last global free units. Even
+			// though the VM caller's personal free quota suffices, the whole fee burns.
+			fee = n * 2
+			bill = map[string]any{"net_fee": fee}
 			bill["result"] = "SUCCESS"
 			bill["energy_usage_total"] = 66
 			bill["energy_penalty_total"] = 0
@@ -218,10 +222,10 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	storeJSON(t, fixture, f)
 	s := nativeStores{"account": {}, "code": {}, "contract": {}, "storage-row": {}}
 	storeAnchor(t, s, pb)
-	for k, v := range map[string]int64{"ALLOW_CREATION_OF_CONTRACTS": 1, "TRANSACTION_FEE": 2, "FREE_NET_LIMIT": 0, "TOTAL_NET_WEIGHT": 0, "TOTAL_NET_LIMIT": 0, "ENERGY_FEE": 100, "TOTAL_ENERGY_WEIGHT": 0, "TOTAL_ENERGY_CURRENT_LIMIT": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_NEW_REWARD": 0, "ALLOW_DYNAMIC_ENERGY": 0, "CHANGE_DELEGATION": 0, "WITNESS_PAY_PER_BLOCK": 0, "NEXT_MAINTENANCE_TIME": p.Timestamp + 86400000} {
+	for k, v := range map[string]int64{"ALLOW_CREATION_OF_CONTRACTS": 1, "TRANSACTION_FEE": 2, "FREE_NET_LIMIT": 600, "PUBLIC_NET_LIMIT": 75 + wireUnits[0], "PUBLIC_NET_USAGE": 150, "PUBLIC_NET_TIME": p.Timestamp/3000 - 14_400, "TOTAL_NET_WEIGHT": 0, "TOTAL_NET_LIMIT": 0, "ENERGY_FEE": 100, "TOTAL_ENERGY_WEIGHT": 0, "TOTAL_ENERGY_CURRENT_LIMIT": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_NEW_REWARD": 0, "ALLOW_DYNAMIC_ENERGY": 0, "CHANGE_DELEGATION": 0, "WITNESS_PAY_PER_BLOCK": 0, "NEXT_MAINTENANCE_TIME": p.Timestamp + 86400000} {
 		s.add("properties", []byte(k), n64(v))
 	}
-	for _, x := range []*core.Account{{Address: a, Balance: 2_000_000}, {Address: b}, {Address: c, Type: core.AccountType_Contract}} {
+	for _, x := range []*core.Account{{Address: a, Balance: 2_000_000, FreeNetUsage: 80, LatestConsumeFreeTime: p.Timestamp/3000 - 14_400}, {Address: b}, {Address: c, Type: core.AccountType_Contract}} {
 		s.add("account", x.Address, enc(t, x))
 	}
 	s.add("contract", c, enc(t, &core.SmartContract{ContractAddress: c, OriginAddress: b, ConsumeUserResourcePercent: 100, OriginEnergyLimit: 1}))
@@ -231,8 +235,10 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	s.add("storage-row", key, word)
 	saveStores(t, parentDir, s)
 	storeAnchor(t, s, cb)
-	s.add("account", a, enc(t, &core.Account{Address: a, Balance: 1_000_000 - charges[0], LatestOprationTime: p.Timestamp}))
-	s.add("account", b, enc(t, &core.Account{Address: b, Balance: 1_000_000 - charges[1] - 6600, LatestOprationTime: p.Timestamp, AccountResource: &core.Account_AccountResource{LatestConsumeTimeForEnergy: p.Timestamp / 3000}}))
+	s.add("properties", []byte("PUBLIC_NET_USAGE"), n64(75+wireUnits[0]))
+	s.add("properties", []byte("PUBLIC_NET_TIME"), n64(p.Timestamp/3000))
+	s.add("account", a, enc(t, &core.Account{Address: a, Balance: 1_000_000, FreeNetUsage: 40 + wireUnits[0], LatestConsumeFreeTime: p.Timestamp / 3000, LatestOprationTime: p.Timestamp}))
+	s.add("account", b, enc(t, &core.Account{Address: b, Balance: 1_000_000 - 2*wireUnits[1] - 6600, LatestOprationTime: p.Timestamp, AccountResource: &core.Account_AccountResource{LatestConsumeTimeForEnergy: p.Timestamp / 3000}}))
 	saveStores(t, childDir, s)
 	before := fileTree(t, dir)
 	export := t.TempDir()
@@ -377,6 +383,13 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if e = os.Rename(renamed, filepath.Join(parentDir, "storage-row")); e != nil {
 		t.Fatal(e)
 	}
+	// Wrong network-wide post-state cannot pass just because both bills and both
+	// payer accounts match. Check it independently of a corrupt storage-row.
+	saveStores(t, childDir, nativeStores{"properties": {"PUBLIC_NET_USAGE": n64(74 + wireUnits[0])}})
+	if r, e = CheckpointReplayFile(fixture, parentDir, childDir); e == nil || r.BillsMatched != 2 || r.ChildKeysMatched+1 != r.ChildKeysChecked {
+		t.Fatalf("undetected public bandwidth divergence: %+v %v", r, e)
+	}
+	saveStores(t, childDir, nativeStores{"properties": {"PUBLIC_NET_USAGE": n64(75 + wireUnits[0])}})
 	// Same target receipt, different independent child word: accepted txs are not
 	// evidence of post-state equality.
 	changed := append([]byte(nil), word...)

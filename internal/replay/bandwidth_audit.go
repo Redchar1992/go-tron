@@ -41,14 +41,17 @@ type BandwidthAudit struct {
 }
 
 type WirePolicy struct {
-	SupportVM     bool  `json:"supportVM"`
-	BytePrice     int64 `json:"bytePrice"`
-	CreatePrice   int64 `json:"createPrice"`
-	CreateRate    int64 `json:"createRate"`
-	ActivationFee int64 `json:"activationFee"`
-	MultiSignFee  int64 `json:"multiSignFee"`
-	MemoFee       int64 `json:"memoFee"`
-	EnergyPrice   int64 `json:"energyPrice"`
+	FreeNetLimit             int64 `json:"freeNetLimit"`
+	UnfreezeDelayDays        int64 `json:"unfreezeDelayDays"`
+	AllowCancelAllUnfreezeV2 int64 `json:"allowCancelAllUnfreezeV2"`
+	SupportVM                bool  `json:"supportVM"`
+	BytePrice                int64 `json:"bytePrice"`
+	CreatePrice              int64 `json:"createPrice"`
+	CreateRate               int64 `json:"createRate"`
+	ActivationFee            int64 `json:"activationFee"`
+	MultiSignFee             int64 `json:"multiSignFee"`
+	MemoFee                  int64 `json:"memoFee"`
+	EnergyPrice              int64 `json:"energyPrice"`
 }
 type BandwidthVector struct {
 	ID                    string
@@ -130,8 +133,8 @@ func readWireEvidence(path, digest string) (*wireEvidence, error) {
 // The catalog brackets the historical height with contiguous IDs. Apply only
 // approved, expired changes, in activation order. Refuse ambiguity at a maintenance boundary.
 func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
-	p := WirePolicy{BytePrice: 10, CreatePrice: 100000, CreateRate: 1, MultiSignFee: 1000000, EnergyPrice: 10}
-	fields := map[int64]*int64{2: &p.CreatePrice, 3: &p.BytePrice, 7: &p.ActivationFee, 8: &p.CreateRate, 11: &p.EnergyPrice, 23: &p.MultiSignFee, 68: &p.MemoFee}
+	p := WirePolicy{FreeNetLimit: bandwidth.DefaultFreeNetLimit, BytePrice: 10, CreatePrice: 100000, CreateRate: 1, MultiSignFee: 1000000, EnergyPrice: 10}
+	fields := map[int64]*int64{2: &p.CreatePrice, 3: &p.BytePrice, 7: &p.ActivationFee, 8: &p.CreateRate, 11: &p.EnergyPrice, 23: &p.MultiSignFee, 61: &p.FreeNetLimit, 68: &p.MemoFee, 70: &p.UnfreezeDelayDays, 77: &p.AllowCancelAllUnfreezeV2}
 	last := map[int64]int64{}
 	var created int64
 	if len(h.Proposals) < 2 {
@@ -161,6 +164,9 @@ func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
 			}
 			if r.Expires > parent.Timestamp || parent.Timestamp-r.Expires < 86_400_000 || r.Expires <= last[v.Key] || v.Value < 0 || v.Value > 100_000_000_000 {
 				return p, fmt.Errorf("unresolved bandwidth/energy proposal %d", r.ID)
+			}
+			if (v.Key == 61 && v.Value > 100_000) || (v.Key == 70 && (v.Value < 1 || v.Value > 365)) || (v.Key == 77 && v.Value != 1) {
+				return p, fmt.Errorf("invalid resource window proposal %d", r.ID)
 			}
 			last[v.Key] = r.Expires
 			if v.Key == 9 {

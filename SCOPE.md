@@ -50,11 +50,25 @@ whereas #231 has two ordered debits of 345,000 and 900 SUN. Empty traces contrib
 net fee; they do not establish whether stake, free or TRC10 issuer bandwidth was consumed.
 
 `make oracle-contract-block` additionally sends all original signed transactions to the
-pinned java-tron `BandwidthProcessor.consume`. Go and Java each run **two controlled
-budgets per transaction** (sufficient stake; no stake/free/issuer pool with sufficient
-liquid TRX). The 1,112 results compare billable units, activation pricing and debits; neither
-budget purports to reproduce the historical payer. See `.cache/contract-signoff/mainnet-bandwidth.json`.
-This does not expand Manager's four executed calls.
+pinned java-tron `BandwidthProcessor.consume`. The oracle starts the native contract registry
+as java-tron does, requires a nonempty 21-byte owner decoded from each signed transaction,
+and compares the actual serialized `AccountStore.put` and the public pool after each charge.
+It uses the real chain clock (parent timestamp 1,790,157,948,000 ms, slot 596,719,316).
+Proposals 84, 87 and 88 respectively set the 14-day unfreeze delay, free allowance 600 and
+scaled windows at this height. The local Manager now uses genesis-relative slots for
+account and public bandwidth; the separate account operation timestamp remains milliseconds.
+Staked admission and writes honor fractional TRX, the per-account window and its 1/1000-slot
+weighting. Free bandwidth requires both the account and global quota; a failed lane writes
+neither counter. A dry run or rejected block must not consume either quota.
+
+Across **2,800 controlled charges** (including repeated use of the same stocks and fork/limit
+boundaries), 566 spent stake, 546 used free bandwidth and 1,688 burned TRX. Those are
+**not historical counts**. The inputs, exact payer bytes, units, debits and public counters
+are in `.cache/contract-signoff/mainnet-bandwidth.json`. No issuer bandwidth is supplied in
+these controls. This does not expand the Manager's four historical VM matches or verify
+energy-window reservations during the VM. Old Go-created state charged with millisecond
+consume times must be rebuilt from a trusted base; dividing the old counters by 3000
+would not undo wrong historical fee choices.
 
 ### Held-out VM metering (not a payer bill or an archive snapshot)
 
@@ -273,7 +287,8 @@ without independent evidence, the global state root or witness validation.
   failure. The block remains unapplied; incomplete/corrupt source reads never certify a prefix.
 - The offline acceptance control pairs the **real #86495207 header and body** with explicitly
   controlled balances, a different two-transaction child and an independent child database.
-  It covers ordered native funding, VM storage, fee charging, portable replay, independent
+  The first payer exhausts the shared free pool; the next VM payer burns the full wire fee.
+  It checks 26 touched keys including PUBLIC_NET_USAGE/TIME, portable replay, independent
   end-state mismatch, and rejection of the actual 556-transaction target against those
   fabricated balances. Original JVM `Storage` also checks the ten known USDT slot positions
   and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**

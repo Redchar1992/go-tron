@@ -13,9 +13,12 @@ func ActivationCharge(size int, rate, fixed int64, a *core.Account, now int64, p
 	if size < 0 || rate < 0 || fixed < 0 || (size > 0 && rate > int64(math.MaxInt)/int64(size)) {
 		return Charge{}, fmt.Errorf("bandwidth: invalid activation pricing")
 	}
-	c, ok := PlanCreateAccount(int(int64(size)*rate), a, now, p)
+	c, err := stakeCharge(int(int64(size)*rate), a, now, p)
+	if err != nil {
+		return Charge{}, err
+	}
 	c.Size = size
-	if !ok {
+	if !c.fromStake {
 		c.NetFee = fixed
 	}
 	return c, nil

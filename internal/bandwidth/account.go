@@ -1,29 +1,32 @@
 package bandwidth
 
 import (
-	"math/big"
+	"fmt"
+	"math"
 
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/resource"
 )
 
 // Params contains the dynamic values used by the bandwidth processor. Values are
 // passed in instead of read from state so the arithmetic can be vector-tested and
 // historical replay can provide the parameters that were active at a block height.
 type Params struct {
-	FreeNetLimit   int64 // free bandwidth points per account
-	TotalNetLimit  int64 // network-wide bandwidth points
-	TotalNetWeight int64 // whole-TRX weight of bandwidth stake
-	WindowSize     int64 // recovery window in milliseconds
-	TransactionFee int64 // sun burned per uncovered byte
+	FreeNetLimit     int64 // free bandwidth points per account
+	TotalNetLimit    int64 // network-wide bandwidth points
+	TotalNetWeight   int64 // whole-TRX weight of bandwidth stake
+	GenesisTimestamp int64 // chain clock epoch, milliseconds
+	Window           resource.WindowPolicy
+	TransactionFee   int64 // sun burned per uncovered byte
 }
 
 // DefaultParams returns the mainnet genesis defaults. Dynamic properties may replace
 // any of these values before a transaction is charged.
 func DefaultParams() Params {
 	return Params{
-		FreeNetLimit:   DefaultFreeNetLimit,
-		TotalNetLimit:  DefaultTotalNetLimit,
-		WindowSize:     DefaultWindowSize,
+		FreeNetLimit:  DefaultFreeNetLimit,
+		TotalNetLimit: DefaultTotalNetLimit,
+
 		TransactionFee: Rate,
 	}
 }
@@ -33,8 +36,8 @@ const (
 	DefaultFreeNetLimit int64 = 5_000
 	// DefaultTotalNetLimit is java-tron's TOTAL_NET_LIMIT at genesis.
 	DefaultTotalNetLimit int64 = 43_200_000_000
-	// DefaultWindowSize is the 24-hour bandwidth recovery window in milliseconds.
-	DefaultWindowSize int64 = 86_400_000
+	// DefaultPublicNetLimit is the shared free pool seeded by java-tron.
+	DefaultPublicNetLimit int64 = 14_400_000_000
 )
 
 // Charge is the deterministic result of charging one transaction's serialized size.
@@ -47,6 +50,8 @@ type Charge struct {
 	NetFee        int64
 	FreeRemaining int64
 	NetRemaining  int64
+	PublicAfter   *PublicPool // non-nil only when the transaction spends shared free bandwidth
+	fromStake     bool
 }
 
 // TotalFee returns the bandwidth-only fee represented by the charge.
@@ -64,23 +69,6 @@ type Receipt struct {
 	NetFee             int64
 	AccountCreationFee int64
 	Fee                int64
-}
-
-// Recover returns the resource usage remaining at now after linear recovery from last.
-// A zero/negative window disables recovery rather than dividing by zero. Timestamps are
-// milliseconds, matching DynamicPropertiesStore and AccountCapsule.
-func Recover(usage, last, now, window int64) int64 {
-	if usage <= 0 {
-		return 0
-	}
-	if window <= 0 || now <= last {
-		return usage
-	}
-	elapsed := now - last
-	if elapsed >= window {
-		return 0
-	}
-	return usage - usage*elapsed/window
 }
 
 // FrozenBandwidth returns the account's bandwidth stake in sun. V1 frozen bandwidth,
@@ -107,120 +95,119 @@ func FrozenBandwidth(a *core.Account) int64 {
 	return frozen
 }
 
-// StakedLimit converts the account's bandwidth stake into its network share. TRON's
-// weight is whole TRX, not sun; big.Int keeps the multiplication exact for mainnet-scale
-// limits (a direct int64 product can overflow before division).
+// StakedLimit mirrors calculateGlobalNetLimit[V2]. The JVM divides the global
+// limits as double before multiplying. Stake 2.0 counts fractional staked TRX.
 func StakedLimit(a *core.Account, p Params) int64 {
-	if a == nil || p.TotalNetWeight <= 0 || p.TotalNetLimit <= 0 {
+	if p.TotalNetWeight == 0 {
 		return 0
 	}
-	weight := FrozenBandwidth(a) / 1_000_000
-	if weight <= 0 {
+	sun := FrozenBandwidth(a)
+	weight := float64(sun / 1_000_000)
+	if p.Window.Stake2 {
+		weight = float64(sun) / 1_000_000
+	} else if sun < 1_000_000 {
 		return 0
 	}
-	n := new(big.Int).Mul(big.NewInt(weight), big.NewInt(p.TotalNetLimit))
-	n.Quo(n, big.NewInt(p.TotalNetWeight))
-	if !n.IsInt64() {
-		return int64(^uint64(0) >> 1)
+	n := weight * (float64(p.TotalNetLimit) / float64(p.TotalNetWeight))
+	// Java's narrowing double -> long saturates, unlike a Go uint-sized product.
+	if n >= float64(math.MaxInt64) {
+		return math.MaxInt64
 	}
-	return n.Int64()
+	if n <= float64(math.MinInt64) {
+		return math.MinInt64
+	}
+	return int64(n)
 }
 
-// Plan computes a charge without mutating the account. Apply the returned charge after
-// planning and before actuator admission, inside the same revoking session.
-func Plan(size int, a *core.Account, now int64, p Params) Charge {
-	if size < 0 {
-		size = 0
+type PublicPool struct{ Limit, Usage, LastSlot int64 }
+
+func netWindow(a *core.Account) resource.UsageWindow {
+	return resource.UsageWindow{Usage: a.GetNetUsage(), LastSlot: a.GetLatestConsumeTime(), RawSize: a.GetNetWindowSize(), Optimized: a.GetNetWindowOptimized()}
+}
+
+func checkSlot(lane string, last, now int64) error {
+	if last > now || last < 0 {
+		return fmt.Errorf("bandwidth: %s consume slot %d outside [0,%d]; cannot replay stale or millisecond-format state", lane, last, now)
 	}
-	if p.WindowSize <= 0 {
-		p.WindowSize = DefaultWindowSize
+	return nil
+}
+
+// stakeCharge is the first lane for both normal and activation bills. A failed
+// attempt must not persist the temporary recovered usage or alter its window.
+func stakeCharge(size int, a *core.Account, headMS int64, p Params) (Charge, error) {
+	now := resource.HeadSlot(headMS, p.GenesisTimestamp)
+	w := netWindow(a)
+	if err := checkSlot("staked", w.LastSlot, now); err != nil {
+		return Charge{}, err
 	}
-	free := max(0, p.FreeNetLimit-Recover(a.GetFreeNetUsage(), a.GetLatestConsumeFreeTime(), now, p.WindowSize))
-	net := max(0, StakedLimit(a, p)-Recover(a.GetNetUsage(), a.GetLatestConsumeTime(), now, p.WindowSize))
-	c := Charge{Size: size, FreeRemaining: free, NetRemaining: net}
+	left := StakedLimit(a, p) - w.Recovered(now, p.Window)
+	c := Charge{Size: size, NetRemaining: max(0, left)}
+	if a != nil && int64(size) <= left {
+		c.fromStake = true
+		c.NetUsed = int64(size)
+		c.NetRemaining -= c.NetUsed
+	}
+	return c, nil
+}
+
+// Plan uses the WHOLE first sufficient lane. Read global state only after
+// stake is short AND the payer has enough free bandwidth for this transaction.
+func Plan(size int, a *core.Account, headMS int64, p Params, public func() (PublicPool, error)) (Charge, error) {
+	size = max(0, size)
+	c, err := stakeCharge(size, a, headMS, p)
+	if err != nil || c.fromStake {
+		return c, err
+	}
 	n := int64(size)
-	// java-tron tries each source for the ENTIRE transaction. A failed attempt
-	// does not consume that pool or reduce the size presented to the next one.
-	switch {
-	case a != nil && n <= net:
-		c.NetUsed = n
-		c.NetRemaining -= n
-	case a != nil && n <= free:
-		c.FreeNetUsed = n
-		c.FreeRemaining -= n
-	default:
-		c.NetFee = n * p.TransactionFee
+	now := resource.HeadSlot(headMS, p.GenesisTimestamp)
+	if err = checkSlot("free", a.GetLatestConsumeFreeTime(), now); err != nil {
+		return Charge{}, err
 	}
-	return c
+	used := resource.IncreaseUsage(a.GetFreeNetUsage(), 0, a.GetLatestConsumeFreeTime(), now, resource.DefaultWindowSlots)
+	free := p.FreeNetLimit - used
+	c.FreeRemaining = max(0, free)
+	if a != nil && n <= free {
+		if public == nil {
+			return Charge{}, fmt.Errorf("bandwidth: eligible free payer requires public bandwidth state")
+		}
+		pool, err := public()
+		if err != nil {
+			return Charge{}, err
+		}
+		if err = checkSlot("public", pool.LastSlot, now); err != nil {
+			return Charge{}, err
+		}
+		used := resource.IncreaseUsage(pool.Usage, 0, pool.LastSlot, now, resource.DefaultWindowSlots)
+		left := pool.Limit - used
+		c.FreeRemaining = max(0, min(free, left))
+		if n <= left {
+			c.FreeNetUsed = n
+			c.FreeRemaining -= n
+			pool.Usage = resource.IncreaseUsage(used, n, now, now, resource.DefaultWindowSlots)
+			pool.LastSlot = now
+			c.PublicAfter = &pool
+			return c, nil
+		}
+	}
+	c.NetFee = n * p.TransactionFee
+	return c, nil
 }
 
-// PlanCreateAccount models BandwidthProcessor's special path for a transaction that
-// materializes a receiver account. Creation bytes may consume only the payer's staked
-// bandwidth; free bandwidth is not substituted. It returns covered=true when the whole
-// creation charge fits, otherwise callers must burn CREATE_ACCOUNT_FEE.
-func PlanCreateAccount(size int, a *core.Account, now int64, p Params) (c Charge, covered bool) {
-	if size < 0 {
-		size = 0
-	}
-	if p.WindowSize <= 0 {
-		p.WindowSize = DefaultWindowSize
-	}
-	netUsed := int64(0)
-	if a != nil {
-		netUsed = Recover(a.GetNetUsage(), a.GetLatestConsumeTime(), now, p.WindowSize)
-	}
-	netLimit := StakedLimit(a, p)
-	if netUsed > netLimit {
-		netUsed = netLimit
-	}
-	if int64(size) > max(0, netLimit-netUsed) {
-		return Charge{Size: size}, false
-	}
-	return Charge{Size: size, NetUsed: int64(size), NetRemaining: netLimit - netUsed - int64(size)}, true
-}
-
-// Apply records resource usage from a previously calculated charge. It does not debit
-// TRX; the caller applies Charge.NetFee and any contract-specific fee atomically with its
-// own state writes.
-func Apply(a *core.Account, c Charge, now int64) {
-	ApplyWithParams(a, c, now, DefaultParams())
-}
-
-// ApplyWithParams is Apply with an explicit recovery window for historical/dynamic state.
-func ApplyWithParams(a *core.Account, c Charge, now int64, p Params) {
+// ApplyWithParams writes only the lane actually used. latest_opration_time
+// is the parent timestamp in ms, but both latest_consume fields are slots.
+func ApplyWithParams(a *core.Account, c Charge, headMS int64, p Params) {
 	if a == nil {
 		return
 	}
-	if p.WindowSize <= 0 {
-		p.WindowSize = DefaultWindowSize
-	}
-	// All successful java-tron bandwidth lanes stamp the account's operation
-	// time, even when the full wire bill burns TRX instead of consuming units.
-	if c.Size > 0 {
-		a.LatestOprationTime = now
-	}
-	// A rejected source keeps both its old usage and its matching timestamp;
-	// changing just the usage would apply the same recovery a second time.
-	if c.FreeNetUsed > 0 {
-		a.FreeNetUsage = Recover(a.GetFreeNetUsage(), a.GetLatestConsumeFreeTime(), now, p.WindowSize) + c.FreeNetUsed
+	a.LatestOprationTime = headMS
+	now := resource.HeadSlot(headMS, p.GenesisTimestamp)
+	if c.PublicAfter != nil {
+		old := resource.IncreaseUsage(a.GetFreeNetUsage(), 0, a.GetLatestConsumeFreeTime(), now, resource.DefaultWindowSlots)
+		a.FreeNetUsage = resource.IncreaseUsage(old, c.FreeNetUsed, now, now, resource.DefaultWindowSlots)
 		a.LatestConsumeFreeTime = now
 	}
-	if c.NetUsed > 0 {
-		a.NetUsage = Recover(a.GetNetUsage(), a.GetLatestConsumeTime(), now, p.WindowSize) + c.NetUsed
-		a.LatestConsumeTime = now
+	if c.fromStake {
+		w := netWindow(a).Consume(c.NetUsed, now, p.Window)
+		a.NetUsage, a.LatestConsumeTime, a.NetWindowSize, a.NetWindowOptimized = w.Usage, w.LastSlot, w.RawSize, w.Optimized
 	}
-}
-
-func min(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func max(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }

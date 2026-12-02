@@ -2,100 +2,231 @@ package vmoracle
 
 import (
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
+	"github.com/Redchar1992/go-tron/internal/resource"
 )
 
+// Account is the exact AccountStore.put protobuf (not a reference to a mutable mock).
 type wireBill struct {
-	OperationMs int64 `json:"operationMs"`
-	Units       int64 `json:"units"`
-	Fee         int64 `json:"fee"`
-	Debit       int64 `json:"debit"`
-	Creation    bool  `json:"creation"`
+	Units       int64  `json:"units"`
+	Fee         int64  `json:"fee"`
+	Debit       int64  `json:"debit"`
+	Creation    bool   `json:"creation"`
+	Account     string `json:"account"`
+	PublicUsage int64  `json:"publicUsage"`
+	PublicSlot  int64  `json:"publicSlot"`
 }
 type wireComparison struct {
-	ID      string   `json:"txID"`
-	Covered wireBill `json:"covered"`
-	Burned  wireBill `json:"burned"`
+	ID   string       `json:"txID"`
+	Runs [][]wireBill `json:"runs"`
+}
+
+func encodePayer(t *testing.T, a *core.Account) string {
+	t.Helper()
+	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func wireStocks(t *testing.T, owner []byte, p replay.WirePolicy, slot, n int64, boundaries bool) []WireStock {
+	t.Helper()
+	// These are controlled holdings, never inferred from target receipt values.
+	// The fee and fork policy are taken separately from historical proposals.
+	base := WireStock{NetWeight: 1, NetLimit: 1_000_000, FreeLimit: p.FreeNetLimit, PublicLimit: 1_000_000, PublicUsage: 150, PublicSlot: slot - 14_400, DelayDays: p.UnfreezeDelayDays, CancelAll: p.AllowCancelAllUnfreezeV2, Repeats: 1}
+	payer := &core.Account{Address: owner, Balance: 100_000_000_000, FreeNetUsage: p.FreeNetLimit, LatestConsumeFreeTime: slot}
+	var out []WireStock
+	add := func(name string, s WireStock, a *core.Account) {
+		s.Name = name
+		s.Payer = encodePayer(t, a)
+		out = append(out, s)
+	}
+
+	stake := proto.Clone(payer).(*core.Account)
+	stake.FrozenV2 = []*core.Account_FreezeV2{{Type: core.ResourceCode_BANDWIDTH, Amount: 1_500_000}}
+	stake.NetUsage, stake.LatestConsumeTime, stake.NetWindowSize, stake.NetWindowOptimized = 1000, slot-5, 10_777, true
+	add("sufficient-stake", base, stake)
+	add("full-burn", base, payer)
+	free := proto.Clone(payer).(*core.Account)
+	free.FreeNetUsage, free.LatestConsumeFreeTime = 300, slot-14_400
+	s := base
+	s.Repeats = 2
+	add("repeat-at-same-slot", s, free)
+	s = base
+	s.PublicUsage, s.PublicSlot = s.PublicLimit, slot
+	add("public-pool-spent", s, free)
+
+	if boundaries {
+		// First signed USDT transfer and first funded recipient activation.
+		// Probe the exact bytes needed, once on either side as well.
+		for _, d := range []int64{-1, 0, 1} {
+			a := proto.Clone(stake).(*core.Account)
+			a.FrozenV2[0].Amount = 1_000_000
+			a.NetUsage, a.LatestConsumeTime, a.NetWindowSize = 100, slot-50, 100_777
+			s = base
+			s.NetLimit = n + 50 + d
+			add(fmt.Sprintf("stake-left%+d", d), s, a)
+			s = base
+			s.PublicLimit = n + 75 + d
+			add(fmt.Sprintf("public-left%+d", d), s, free)
+		}
+		// The fractional fork is distinguishable from the whole-TRX branch;
+		// the earlier Stake2 fork persists unscaled, integer-weighted windows.
+		a := proto.Clone(stake).(*core.Account)
+		a.FrozenV2[0].Amount = 500_000
+		s = base
+		s.DelayDays = 0
+		add("legacy-fractional-stake", s, a)
+		s = base
+		add("stake2-fractional-stake", s, a)
+		a.FrozenV2[0].Amount = 1_000_000
+		a.NetWindowSize, a.NetWindowOptimized = 10, false
+		s = base
+		s.CancelAll = 0
+		add("unscaled-weighted-window", s, a)
+		s.DelayDays = 0
+		add("legacy-fixed-window", s, a)
+	}
+	return out
+}
+
+func goWireSteps(t *testing.T, wire WireInput, stock WireStock, n int, lanes map[string]int) []wireBill {
+	t.Helper()
+	buf, err := hex.DecodeString(stock.Payer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := new(core.Account)
+	if err = proto.Unmarshal(buf, a); err != nil {
+		t.Fatal(err)
+	}
+	params := bandwidth.Params{GenesisTimestamp: wire.GenesisTimestamp, FreeNetLimit: stock.FreeLimit, TotalNetLimit: stock.NetLimit, TotalNetWeight: stock.NetWeight, TransactionFee: wire.BytePrice,
+		Window: resource.WindowPolicy{Stake2: stock.DelayDays > 0, Scaled: stock.DelayDays > 0 && stock.CancelAll == 1}}
+	pool := bandwidth.PublicPool{Limit: stock.PublicLimit, Usage: stock.PublicUsage, LastSlot: stock.PublicSlot}
+	var out []wireBill
+	for i := 0; i < stock.Repeats; i++ {
+		var c bandwidth.Charge
+		if wire.Creates {
+			c, err = bandwidth.ActivationCharge(n, wire.CreateRate, wire.CreatePrice, a, wire.ParentTimestamp, params)
+		} else {
+			c, err = bandwidth.Plan(n, a, wire.ParentTimestamp, params, func() (bandwidth.PublicPool, error) { return pool, nil })
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		prior := a.Balance
+		a.Balance -= c.NetFee
+		bandwidth.ApplyWithParams(a, c, wire.ParentTimestamp, params)
+		lane := "burn"
+		if c.PublicAfter != nil {
+			pool = *c.PublicAfter
+			lane = "free"
+		} else if c.NetUsed > 0 {
+			lane = "stake"
+		}
+		lanes[lane]++
+		out = append(out, wireBill{Units: c.NetUsed + c.FreeNetUsed, Fee: c.NetFee, Debit: prior - a.Balance, Creation: wire.Creates, Account: encodePayer(t, a), PublicUsage: pool.Usage, PublicSlot: pool.LastSlot})
+	}
+	return out
 }
 
 func TestJavaOracleMainnetContractBlockBandwidth(t *testing.T) {
 	if os.Getenv("JTRON_ORACLE_INTEGRATION") != "1" {
 		t.Skip("requires pinned java-tron BandwidthProcessor")
 	}
-	f, e := replay.LoadContractBlock(filepath.Join(repoRoot(t), "test/differential/testdata/contract_block.json"))
-	if e != nil {
-		t.Fatal(e)
+	f, err := replay.LoadContractBlock(filepath.Join(repoRoot(t), "test/differential/testdata/contract_block.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	b, e := f.Block.Build()
-	if e != nil {
-		t.Fatal(e)
+	b, err := f.Block.Build()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if e = f.Block.Check(b); e != nil {
-		t.Fatal(e)
+	if err = f.Block.Check(b); err != nil {
+		t.Fatal(err)
 	}
-	audit, p, vectors, e := f.AuditBandwidth(b)
-	if e != nil {
-		t.Fatal(e)
+	audit, p, vectors, err := f.AuditBandwidth(b)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if audit == nil || len(vectors) != 556 {
-		t.Fatal("missing entire signed corpus")
+	if audit == nil || len(vectors) != 556 || f.ParentHeader.Timestamp != 1_790_157_948_000 {
+		t.Fatal("missing signed corpus or parent clock")
 	}
-	j, e := NewOracleClientFromEnv()
-	if e != nil {
-		t.Fatal(e)
+	j, err := NewOracleClientFromEnv()
+	if err != nil {
+		t.Fatal(err)
 	}
 	defer j.Close()
 	requireMainnetReference(t, j)
-	pairs := make([]wireComparison, 0, len(vectors))
-	params := bandwidth.Params{TotalNetWeight: 1, TotalNetLimit: 1_000_000, TransactionFee: p.BytePrice}
+	type signedChecks struct {
+		WireID string       `json:"txID"`
+		Stocks []WireStock  `json:"stocks"`
+		Runs   [][]wireBill `json:"runs"`
+	}
+	pairs := make([]signedChecks, 0, len(vectors))
+	lanes := map[string]int{}
 	for i, v := range vectors {
-		raw, e := proto.Marshal(b.Transactions[i])
-		if e != nil {
-			t.Fatal(e)
+		tx := b.Transactions[i]
+		owner, err := actuator.TransactionOwner(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := proto.Marshal(tx)
+		if err != nil {
+			t.Fatal(err)
 		}
 		wire := WireInput{ParentTimestamp: f.ParentHeader.Timestamp, Signed: hex.EncodeToString(raw), Creates: v.Creates, SupportVM: p.SupportVM, BytePrice: p.BytePrice, CreatePrice: p.CreatePrice, CreateRate: p.CreateRate}
-		var got wireComparison
-		if e = j.roundTrip(Request{Method: "bandwidth", Wire: &wire}, &got); e != nil {
-			t.Fatalf("java tx %d %s: %v", i, v.ID, e)
+		n, err := bandwidth.BillableSize(tx, wire.SupportVM)
+		if err != nil || n != v.Size {
+			t.Fatalf("signed wire size %d: %d %v", i, n, err)
 		}
-		want := wireComparison{ID: v.ID}
-		for _, covered := range []bool{true, false} {
-			a := &core.Account{Balance: 100_000_000_000}
-			if covered {
-				a.Frozen = []*core.Account_Frozen{{FrozenBalance: 1_000_000}}
+		cost := int64(n)
+		if wire.Creates {
+			cost *= wire.CreateRate
+		}
+		wire.Stocks = wireStocks(t, owner, p, 596_719_316, cost, i == 1 || i == 47)
+		var got wireComparison
+		if err = j.roundTrip(Request{Method: "bandwidth", Wire: &wire}, &got); err != nil {
+			t.Fatalf("java tx %d %s: %v", i, v.ID, err)
+		}
+		if got.ID != v.ID || len(got.Runs) != len(wire.Stocks) {
+			t.Fatal("wrong tx or missing java runs")
+		}
+		for k, s := range wire.Stocks {
+			want := goWireSteps(t, wire, s, n, lanes)
+			if len(got.Runs[k]) != len(want) {
+				t.Fatalf("tx %d case %s: missing repeats", i, s.Name)
 			}
-			c := bandwidth.Plan(v.Size, a, 1, params)
-			if v.Creates {
-				c, e = bandwidth.ActivationCharge(v.Size, p.CreateRate, p.CreatePrice, a, 1, params)
-				if e != nil {
-					t.Fatal(e)
+			for l, w := range want {
+				if g := got.Runs[k][l]; g != w {
+					t.Fatalf("tx %d case %s step %d: Go %+v, JVM %+v", i, s.Name, l, w, g)
 				}
 			}
-			bandwidth.ApplyWithParams(a, c, f.ParentHeader.Timestamp, params)
-			bill := wireBill{OperationMs: a.LatestOprationTime, Units: c.NetUsed + c.FreeNetUsed, Fee: c.NetFee, Debit: c.NetFee, Creation: v.Creates}
-			if covered {
-				want.Covered = bill
-			} else {
-				want.Burned = bill
-			}
 		}
-		if got != want || want.Covered.Units != v.CoveredUnits || want.Burned.Fee != v.BurnSun {
-			t.Fatalf("tx %d %s: Go %+v, java %+v, trace vector %+v", i, v.ID, want, got, v)
+		if got.Runs[0][0].Units != v.CoveredUnits || got.Runs[1][0].Fee != v.BurnSun {
+			t.Fatalf("tx %d independent whole-bill controls differ", i)
 		}
-		pairs = append(pairs, got)
+		pairs = append(pairs, signedChecks{v.ID, wire.Stocks, got.Runs})
 	}
-	t.Logf("%d signed txs, %d original BandwidthProcessor checks; native traces resolve %d fee splits, %d ambiguous", len(pairs), 2*len(pairs), audit.UniqueTraceSplits, len(audit.AmbiguousTraceTxIDs))
+	count := lanes["stake"] + lanes["free"] + lanes["burn"]
+	if count != 2800 || lanes["stake"] < 556 || lanes["free"] == 0 || lanes["burn"] < 556 {
+		t.Fatalf("incomplete gate: %d %+v", count, lanes)
+	}
+	t.Logf("%d signed transactions; %d raw payer and public-pool states match original BandwidthProcessor: %v; %d independent trace splits, %d ambiguous", len(vectors), count, lanes, audit.UniqueTraceSplits, len(audit.AmbiguousTraceTxIDs))
 	if path := os.Getenv("GOTRON_BANDWIDTH_REPORT"); path != "" {
-		if e = writeMeteringReport(path, map[string]any{"blockID": f.Block.BlockID, "javaTronRevision": mainnetOracleRevision, "policy": p, "nativeTraceAudit": audit, "counterfactuals": pairs, "scope": "Covered-by-stake vs full burn, zero free/issuer pools. Neither is evidence of historical resource stocks or full VM execution."}); e != nil {
-			t.Fatal(e)
+		if err = writeMeteringReport(path, map[string]any{"blockID": f.Block.BlockID, "parentTimestamp": f.ParentHeader.Timestamp, "parentSlot": 596_719_316, "javaTronRevision": mainnetOracleRevision, "policy": p, "nativeTraceAudit": audit, "counterfactuals": pairs, "checkedStates": count, "controlledLanes": lanes, "scope": "Signed wire bodies and historical fork/fee policy, controlled account and network stocks, no issuer sponsorship. Repeats are quota-depletion controls, not extra historical inclusions. Does not establish historical resources or VM execution."}); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

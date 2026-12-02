@@ -1101,17 +1101,24 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 	if err != nil {
 		return nil, err
 	}
+	epoch, err := m.state.Properties.ResourceGenesisTimestamp()
+	if err != nil {
+		return nil, err
+	}
+	window, err := m.state.Properties.ResourceWindowPolicy()
+	if err != nil {
+		return nil, err
+	}
 	params := bandwidth.Params{
 		FreeNetLimit:   freeLimit,
 		TotalNetLimit:  totalLimit,
 		TotalNetWeight: totalWeight,
-		WindowSize:     bandwidth.DefaultWindowSize,
+		Window:         window, GenesisTimestamp: epoch,
 		TransactionFee: transactionFee,
 	}
 	plan := &transactionFeePlan{
 		txID:   actuator.TxID(tx),
 		owner:  owner,
-		charge: bandwidth.Plan(size, acct, now, params),
 		now:    now,
 		params: params,
 	}
@@ -1123,7 +1130,12 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 		}
 		creates = !has
 	}
-	if creates {
+	if !creates {
+		plan.charge, err = bandwidth.Plan(size, acct, now, params, m.state.Properties.PublicBandwidth)
+		if err != nil {
+			return nil, err
+		}
+	} else {
 		rate, err := m.state.Properties.CreateAccountBandwidthRate()
 		if err != nil {
 			return nil, err
@@ -1155,6 +1167,11 @@ func (m *Manager) chargeTransactionFee(plan *transactionFeePlan) (bandwidth.Rece
 	}
 	acct.Balance -= fee
 	bandwidth.ApplyWithParams(acct, plan.charge, plan.now, plan.params)
+	if pool := plan.charge.PublicAfter; pool != nil {
+		if err := m.state.Properties.SavePublicBandwidth(*pool); err != nil {
+			return bandwidth.Receipt{}, err
+		}
+	}
 	if err := m.state.Accounts.Put(acct); err != nil {
 		return bandwidth.Receipt{}, err
 	}

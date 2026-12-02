@@ -87,7 +87,7 @@ func stakedEnergyInput(a *core.Account, blockTimestampMs int64, props energyDyna
 		FrozenBalanceForEnergy:  allFrozenBalanceForEnergy(a),
 		EnergyUsage:             res.GetEnergyUsage(),
 		LatestConsumeSlot:       res.GetLatestConsumeTimeForEnergy(),
-		WindowSize:              resource.EnergyWindow(res.GetEnergyWindowSize(), res.GetEnergyWindowOptimized()),
+		WindowSize:              resource.DecodedWindowSlots(res.GetEnergyWindowSize(), res.GetEnergyWindowOptimized()),
 		NowSlot:                 resource.HeadSlot(blockTimestampMs, props.genesisTimestamp),
 		TotalEnergyCurrentLimit: props.totalEnergyCurrentLimit,
 		TotalEnergyWeight:       props.totalEnergyWeight,
@@ -123,9 +123,9 @@ func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowSlot, nowMs int64) 
 		acct.AccountResource = &core.Account_AccountResource{}
 	}
 	res := acct.AccountResource
-	res.EnergyUsage = resource.IncreaseEnergyUsage(
+	res.EnergyUsage = resource.IncreaseUsage(
 		res.GetEnergyUsage(), usage, res.GetLatestConsumeTimeForEnergy(), nowSlot,
-		resource.EnergyWindow(res.GetEnergyWindowSize(), res.GetEnergyWindowOptimized()))
+		resource.DecodedWindowSlots(res.GetEnergyWindowSize(), res.GetEnergyWindowOptimized()))
 	res.LatestConsumeTimeForEnergy = nowSlot
 	acct.LatestOprationTime = nowMs
 	return ctx.State.Accounts.Put(acct)

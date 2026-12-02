@@ -6,10 +6,18 @@ import (
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
+func testPlan(t *testing.T, size int, a *core.Account, ms int64, p Params) Charge {
+	t.Helper()
+	c, err := Plan(size, a, ms, p, func() (PublicPool, error) { return PublicPool{Limit: DefaultPublicNetLimit}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
 func TestPlanBurnsWholeWhenFreePoolIsShort(t *testing.T) {
 	p := DefaultParams()
 	a := &core.Account{Address: []byte{0x41, 1}}
-	c := Plan(6_000, a, 1_000, p)
+	c := testPlan(t, 6_000, a, 1_000, p)
 	if c.FreeNetUsed != 0 || c.NetUsed != 0 || c.NetFee != 60_000 {
 		t.Fatalf("charge = %+v, want free=0 net=0 fee=60000", c)
 	}
@@ -27,7 +35,7 @@ func TestPlanDoesNotPoolStakeWithFree(t *testing.T) {
 		Address: []byte{0x41, 1},
 		Frozen:  []*core.Account_Frozen{{FrozenBalance: 1_000_000}},
 	}
-	c := Plan(5_100, a, 10, p)
+	c := testPlan(t, 5_100, a, 10, p)
 	if c.FreeNetUsed != 0 || c.NetUsed != 0 || c.NetFee != 51_000 {
 		t.Fatalf("charge = %+v, want full 51000 SUN burn", c)
 	}
@@ -36,16 +44,16 @@ func TestPlanDoesNotPoolStakeWithFree(t *testing.T) {
 func TestPlanRecoversUsageLinearly(t *testing.T) {
 	p := DefaultParams()
 	p.FreeNetLimit = 100
-	p.WindowSize = 100
 	a := &core.Account{FreeNetUsage: 80, LatestConsumeFreeTime: 0}
-	c := Plan(30, a, 50, p)
-	// 80 points decay to 40; 30 are covered and 10 remain.
+	const halfDayMS = 43_200_000
+	c := testPlan(t, 30, a, halfDayMS, p)
+	// 80 points decay to 40; 30 are covered and 30 remain.
 	if c.FreeNetUsed != 30 || c.NetFee != 0 || c.FreeRemaining != 30 {
 		t.Fatalf("charge = %+v, want recovered free window", c)
 	}
-	ApplyWithParams(a, c, 50, p)
-	if a.GetFreeNetUsage() != 70 || a.GetLatestConsumeFreeTime() != 50 {
-		t.Fatalf("post-apply usage = %d/time %d, want 70/50", a.GetFreeNetUsage(), a.GetLatestConsumeFreeTime())
+	ApplyWithParams(a, c, halfDayMS, p)
+	if a.GetFreeNetUsage() != 70 || a.GetLatestConsumeFreeTime() != 14_400 {
+		t.Fatalf("post-apply usage = %d/time %d, want 70/14400", a.GetFreeNetUsage(), a.GetLatestConsumeFreeTime())
 	}
 }
 
@@ -54,11 +62,11 @@ func TestPlanCreateAccountRequiresStakedBandwidth(t *testing.T) {
 	p.TotalNetLimit = 100
 	p.TotalNetWeight = 1
 	a := &core.Account{Frozen: []*core.Account_Frozen{{FrozenBalance: 1_000_000}}}
-	if c, covered := PlanCreateAccount(100, a, 1, p); !covered || c.NetUsed != 100 || c.NetFee != 0 {
-		t.Fatalf("covered creation charge = %+v/covered=%v", c, covered)
+	if c, err := ActivationCharge(100, 1, 100000, a, 1, p); err != nil || c.NetUsed != 100 || c.NetFee != 0 {
+		t.Fatalf("covered activation: %+v %v", c, err)
 	}
-	if c, covered := PlanCreateAccount(101, a, 1, p); covered || c.NetUsed != 0 || c.NetFee != 0 {
-		t.Fatalf("uncovered creation charge = %+v/covered=%v", c, covered)
+	if c, err := ActivationCharge(101, 1, 100000, a, 1, p); err != nil || c.NetUsed != 0 || c.NetFee != 100000 {
+		t.Fatalf("uncovered activation: %+v %v", c, err)
 	}
 }
 

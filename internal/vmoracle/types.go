@@ -34,15 +34,33 @@ type StorageInput struct {
 	Version int32  `json:"version"`
 }
 
+// WireStock supplies an explicit counterfactual RAW account, not a lane label or receipt.
+// Repeating a signed bill spends the same in-memory pool (not a second historical inclusion).
+type WireStock struct {
+	Name        string `json:"name"`
+	Payer       string `json:"payer"`
+	NetLimit    int64  `json:"netLimit"`
+	NetWeight   int64  `json:"netWeight"`
+	FreeLimit   int64  `json:"freeLimit"`
+	PublicLimit int64  `json:"publicLimit"`
+	PublicUsage int64  `json:"publicUsage"`
+	PublicSlot  int64  `json:"publicSlot"`
+	DelayDays   int64  `json:"delayDays"`
+	CancelAll   int64  `json:"cancelAll"`
+	Repeats     int    `json:"repeats"`
+}
+
 // WireInput purposely excludes target receipts and claimed historical stocks.
 type WireInput struct {
-	ParentTimestamp int64  `json:"parentTimestamp"`
-	Signed          string `json:"signed"`
-	Creates         bool   `json:"creates"`
-	SupportVM       bool   `json:"supportVM"`
-	BytePrice       int64  `json:"bytePrice"`
-	CreatePrice     int64  `json:"createPrice"`
-	CreateRate      int64  `json:"createRate"`
+	Stocks           []WireStock `json:"stocks"`
+	GenesisTimestamp int64       `json:"genesisTimestamp"`
+	ParentTimestamp  int64       `json:"parentTimestamp"`
+	Signed           string      `json:"signed"`
+	Creates          bool        `json:"creates"`
+	SupportVM        bool        `json:"supportVM"`
+	BytePrice        int64       `json:"bytePrice"`
+	CreatePrice      int64       `json:"createPrice"`
+	CreateRate       int64       `json:"createRate"`
 }
 
 // World is the fully-specified pre-state + config one execution runs against — the go-tron

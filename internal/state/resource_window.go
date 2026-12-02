@@ -1,0 +1,47 @@
+package state
+
+import (
+	"github.com/Redchar1992/go-tron/internal/bandwidth"
+	"github.com/Redchar1992/go-tron/internal/resource"
+)
+
+var (
+	propPublicNetUsage      = []byte("PUBLIC_NET_USAGE")
+	propPublicNetLimit      = []byte("PUBLIC_NET_LIMIT")
+	propPublicNetTime       = []byte("PUBLIC_NET_TIME")
+	propCancelAllUnfreezeV2 = []byte("ALLOW_CANCEL_ALL_UNFREEZE_V2")
+)
+
+// ResourceWindowPolicy mirrors supportUnfreezeDelay and supportAllowCancelAllUnfreezeV2.
+// The scaled window is gated by BOTH the proposal and a positive unfreeze delay.
+func (s *PropertyStore) ResourceWindowPolicy() (resource.WindowPolicy, error) {
+	active, err := s.SupportUnfreezeDelay()
+	if err != nil || !active {
+		return resource.WindowPolicy{}, err
+	}
+	scaled, err := s.getOr(propCancelAllUnfreezeV2, 0)
+	return resource.WindowPolicy{Stake2: true, Scaled: scaled == 1}, err
+}
+
+// PublicBandwidth is read only when a payer can use the free lane.
+func (s *PropertyStore) PublicBandwidth() (bandwidth.PublicPool, error) {
+	limit, err := s.getOr(propPublicNetLimit, bandwidth.DefaultPublicNetLimit)
+	if err != nil {
+		return bandwidth.PublicPool{}, err
+	}
+	used, err := s.getOr(propPublicNetUsage, 0)
+	if err != nil {
+		return bandwidth.PublicPool{}, err
+	}
+	last, err := s.getOr(propPublicNetTime, 0)
+	return bandwidth.PublicPool{Limit: limit, Usage: used, LastSlot: last}, err
+}
+
+// SavePublicBandwidth changes consumption, never the global limit. Both writes
+// are part of the caller's revoking transaction/block session.
+func (s *PropertyStore) SavePublicBandwidth(p bandwidth.PublicPool) error {
+	if err := s.PutInt64(propPublicNetUsage, p.Usage); err != nil {
+		return err
+	}
+	return s.PutInt64(propPublicNetTime, p.LastSlot)
+}

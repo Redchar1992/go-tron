@@ -34,9 +34,9 @@ const (
 	// windowSizePrecision is Parameter.ChainConstant.WINDOW_SIZE_PRECISION: the scale a
 	// window-optimized per-account window is stored at.
 	windowSizePrecision int64 = 1000
-	// DefaultEnergyWindow is the recovery window in slots when an account has none set:
+	// DefaultWindowSlots is the recovery window in slots when an account has none set:
 	// WINDOW_SIZE_MS / BLOCK_PRODUCED_INTERVAL = 28800 (a full day of 3s slots).
-	DefaultEnergyWindow int64 = windowSizeMs / BlockProducedIntervalMs
+	DefaultWindowSlots int64 = windowSizeMs / BlockProducedIntervalMs
 )
 
 // StakedEnergyInput is the full set of inputs java-tron's getAccountLeftEnergyFromFreeze
@@ -52,7 +52,7 @@ type StakedEnergyInput struct {
 	EnergyUsage int64
 	// LatestConsumeSlot is AccountResource.latest_consume_time_for_energy (a block slot).
 	LatestConsumeSlot int64
-	// WindowSize is getWindowSize(ENERGY) in slots (already de-scaled — see EnergyWindow).
+	// WindowSize is getWindowSize(ENERGY) in slots (already de-scaled — see DecodedWindowSlots).
 	WindowSize int64
 	// NowSlot is the current head slot (getHeadSlot()).
 	NowSlot int64
@@ -112,46 +112,21 @@ func globalEnergyLimit(in StakedEnergyInput) int64 {
 	return int64(float64(weight) * (float64(in.TotalEnergyCurrentLimit) / float64(in.TotalEnergyWeight)))
 }
 
-// IncreaseEnergyUsage mirrors ResourceProcessor.increase(lastUsage, usage, lastTime, now,
-// windowSize): decay the stored usage average forward from its last-consume slot to now
-// (linear within one window, fully recovered past it), add the new consumption's average,
-// and convert back to energy units. It is the write-back arithmetic for
-// EnergyProcessor.useEnergy — the new stored energy_usage after spending `add` staked
-// energy at nowSlot. CONSENSUS-CRITICAL.
-func IncreaseEnergyUsage(lastUsage, add, lastSlot, nowSlot, windowSize int64) int64 {
-	if windowSize <= 0 {
-		windowSize = DefaultEnergyWindow
-	}
-	averageLastUsage := divideCeil(lastUsage*usagePrecision, windowSize)
-	averageAdd := divideCeil(add*usagePrecision, windowSize)
-	if lastSlot != nowSlot {
-		if lastSlot+windowSize > nowSlot {
-			delta := nowSlot - lastSlot
-			decay := float64(windowSize-delta) / float64(windowSize)
-			averageLastUsage = roundHalfUp(float64(averageLastUsage) * decay)
-		} else {
-			averageLastUsage = 0
-		}
-	}
-	averageLastUsage += averageAdd
-	return averageLastUsage * windowSize / usagePrecision
-}
-
 // recoverEnergyUsage decays a stored energy_usage forward from its last-consume slot to
 // now — increase with nothing added (ResourceProcessor.recovery).
 func recoverEnergyUsage(lastUsage, lastSlot, nowSlot, windowSize int64) int64 {
-	return IncreaseEnergyUsage(lastUsage, 0, lastSlot, nowSlot, windowSize)
+	return IncreaseUsage(lastUsage, 0, lastSlot, nowSlot, windowSize)
 }
 
-// EnergyWindow mirrors AccountCapsule.getWindowSize(ENERGY): the stored per-account window,
+// DecodedWindowSlots mirrors AccountCapsule.getWindowSize for energy and bandwidth: the stored per-account window,
 // de-scaled when window-optimized, defaulting to a full day of slots.
-func EnergyWindow(storedWindow int64, optimized bool) int64 {
+func DecodedWindowSlots(storedWindow int64, optimized bool) int64 {
 	if storedWindow == 0 {
-		return DefaultEnergyWindow
+		return DefaultWindowSlots
 	}
 	if optimized {
 		if storedWindow < windowSizePrecision {
-			return DefaultEnergyWindow
+			return DefaultWindowSlots
 		}
 		return storedWindow / windowSizePrecision
 	}
@@ -171,7 +146,13 @@ func divideCeil(numerator, denominator int64) int64 {
 // roundHalfUp mirrors Maths.round (java.lang.Math.round): floor(x + 0.5). The recovery
 // inputs are always non-negative, so this matches java-tron's round-half-up exactly.
 func roundHalfUp(x float64) int64 {
-	return int64(math.Floor(x + 0.5))
+	// Do not round x+0.5 to float64 before flooring: an odd integer
+	// above 2^52 would become the adjacent even integer.
+	n := math.Floor(x)
+	if x-n >= 0.5 {
+		n++
+	}
+	return int64(n)
 }
 
 // HeadSlot is java-tron's RepositoryImpl.getSlotByTimestampMs. During tx

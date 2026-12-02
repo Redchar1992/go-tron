@@ -225,7 +225,7 @@ func worldStake(w World, ownerHex string, frozen int64) (int64, int64) {
 	}
 	return resource.VMStake(resource.StakedEnergyInput{
 		EnergyUsage: acct.EnergyUsage, LatestConsumeSlot: acct.LatestConsumeSlot, NowSlot: slot,
-		WindowSize:              resource.EnergyWindow(acct.EnergyWindowSize, acct.EnergyWindowOptimized),
+		WindowSize:              resource.DecodedWindowSlots(acct.EnergyWindowSize, acct.EnergyWindowOptimized),
 		FrozenBalanceForEnergy:  frozen,
 		TotalEnergyCurrentLimit: w.DynamicProps.TotalEnergyCurrentLimit,
 		TotalEnergyWeight:       w.DynamicProps.TotalEnergyWeight,
