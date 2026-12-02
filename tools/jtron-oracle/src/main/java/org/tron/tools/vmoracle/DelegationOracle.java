@@ -2,8 +2,6 @@ package org.tron.tools.vmoracle;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Collections;
-import org.tron.common.parameter.CommonParameter;
 import java.util.List;
 import java.util.Map;
 import org.bouncycastle.util.encoders.Hex;
@@ -54,7 +52,7 @@ final class DelegationOracle {
 
   private DelegationOracle() {
     // AbstractActuator registers its type in the native registry, as at node startup.
-    CommonParameter.getInstance().setActuatorSet(Collections.emptySet());
+    NativeAPI.allowNativeActuators();
     DynamicPropertiesStore props = Mockito.mock(DynamicPropertiesStore.class);
     BlockCapsule genesis = Mockito.mock(BlockCapsule.class);
     Mockito.when(chain.getGenesisBlock()).thenReturn(genesis); // mainnet genesis timestamp zero

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/block"
@@ -153,6 +154,13 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		return report, err
 	}
 	report.ReceiptOracle = coverage
+	// This companion never supplies state to full-checkpoint replay. In a
+	// scoped run require the independent bound before treating a first-op
+	// fault with missing metering fields as an execution match.
+	bound, err := f.HistoricalZeroBudget()
+	if err != nil {
+		return report, err
+	}
 	report.BandwidthAudit, _, _, err = f.AuditBandwidth(b)
 	if err != nil {
 		return report, err
@@ -241,7 +249,24 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 			return report, fmt.Errorf("node: tx %s has multiple receipts; one oracle cannot sign off all contracts", id)
 		}
 		before := len(report.Divergences)
-		if err := compareReceipt(report, id, gotList[0], want, f.Scope); err != nil {
+		scope := f.Scope
+		if bound != nil && bound.TxID == id {
+			got := gotList[0]
+			message, decodeErr := hex.DecodeString(want.ResMessageHex)
+			if decodeErr != nil || want.Result != "OUT_OF_ENERGY" || want.EnergyUsageTotal != 0 || want.EnergyPenaltyTotal != nil || !strings.HasPrefix(string(message), "Not enough energy for 'PUSH1' operation executing: curInvokeEnergyLimit[0],") {
+				return report, fmt.Errorf("node: tx %s lacks an independent zero-budget first-op fault", id)
+			}
+			if got.EnergyLimit != bound.Limit || got.Energy.EnergyUsageTotal != 0 || !got.Reverted || got.FaultPC != 0 || got.FaultOp != 0x60 {
+				addDivergence(report, id, "firstFault", fmt.Sprintf("budget=%d used=%d reverted=%t pc=%d op=%02x", got.EnergyLimit, got.Energy.EnergyUsageTotal, got.Reverted, got.FaultPC, got.FaultOp), "budget=0 used=0 reverted=true pc=0 op=60")
+			}
+			if scope.CompareBaseEnergy {
+				// Nothing was measured in the HTTP receipt. Never manufacture zero.
+				scope.CompareBaseEnergy = false
+				markUnverified(report, id, "baseEnergy")
+			}
+			report.ZeroBudgetFault = bound
+		}
+		if err := compareReceipt(report, id, gotList[0], want, scope); err != nil {
 			return report, err
 		}
 		if len(report.Divergences) == before {

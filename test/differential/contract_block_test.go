@@ -16,7 +16,7 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Block.Transactions) != 556 || len(f.Scope.ContractTxIDs) != 6 || !f.Scope.CompareBaseEnergy || !f.Scope.CompareStorage || !f.Scope.RequireKnownStorage || !f.Scope.CompareReturn || !f.Scope.CompareLogs {
+	if len(f.Block.Transactions) != 556 || len(f.Scope.ContractTxIDs) != 7 || !f.Scope.CompareBaseEnergy || !f.Scope.CompareStorage || !f.Scope.RequireKnownStorage || !f.Scope.CompareReturn || !f.Scope.CompareLogs {
 		t.Fatal("pinned transaction coverage or scope changed")
 	}
 	r, err := node.SignoffContractBlock(f)
@@ -30,12 +30,12 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 	if c == nil || c.Transactions != 556 || c.VMResults != 208 || c.Outcomes["SUCCESS"] != 201 || c.Outcomes["OUT_OF_ENERGY"] != 7 || len(c.Outcomes) != 2 {
 		t.Fatalf("unexpected bulk receipt coverage: %+v", c)
 	}
-	if r.BlockTransactions != 556 || r.ContractTxs != 208 || len(r.SkippedContractTxIDs) != 202 || r.Checked != 6 || r.Matched != 6 {
+	if r.BlockTransactions != 556 || r.ContractTxs != 208 || len(r.SkippedContractTxIDs) != 201 || r.Checked != 7 || r.Matched != 7 {
 		t.Fatalf("unexpected execution coverage: %+v", r)
 	}
 	deferFields := []string{"block:prestate"}
 	var checks []replay.BaseEnergyCheck
-	for i, id := range f.Scope.ContractTxIDs {
+	for i, id := range f.Scope.ContractTxIDs[:6] {
 		deferFields = append(deferFields, id+":energy")
 		if id != f.Block.Transactions[[]int{1, 5, 6, 54, 97, 110}[i]].TxID {
 			t.Fatal("scope is not the expected order of signed transactions")
@@ -44,6 +44,11 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 		pc := []int64{49635, 100635, 49635, 49635, 100635, 77076}[i]
 		checks = append(checks, replay.BaseEnergyCheck{TxID: id, VM: tc - pc, ReceiptTotal: tc, ReceiptPenalty: pc})
 	}
+	fault := f.Block.Transactions[125].TxID
+	if w := r.ZeroBudgetFault; w == nil || w.TxID != fault || f.Scope.ContractTxIDs[6] != fault || w.Liquid != 38 || w.Price != 100 || w.Limit != 0 || w.SignedRows != 114 {
+		t.Fatalf("missing independent fault match: %+v", w)
+	}
+	deferFields = append(deferFields, fault+":baseEnergy", fault+":energy")
 	if r.PreStateAnchorMatched || r.Unverified != len(deferFields) || !slices.Equal(r.UnverifiedFields, deferFields) || !slices.Equal(r.BaseEnergyChecks, checks) {
 		t.Fatalf("incorrect scope or metering: %+v", r)
 	}
@@ -91,7 +96,7 @@ func TestMainnetContractBlockNeedsEarlierSenderWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Checked != 5 || r.Matched != 3 || len(r.Divergences) != 2 {
+	if r.Checked != 6 || r.Matched != 4 || len(r.Divergences) != 2 {
 		t.Fatalf("dropped predecessor falsely signed off: %+v", r)
 	}
 	for i, d := range r.Divergences {

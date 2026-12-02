@@ -28,7 +28,8 @@
     "liquidHolderEvidence": "contract_block_liquid_holders.json",
     "liquidFunding": "contract_block_liquid.json",
     "liquidSHA256": "663d59bf6b6bc5121ade70d71d0f879000fe500ba7a630f9293046f549acf975",
-    "liquidHolderSHA256": "a80275a701a7861e5044f47ec8db3941446f54525bd100b9fe85c84f6503f64a"
+    "liquidHolderSHA256": "a80275a701a7861e5044f47ec8db3941446f54525bd100b9fe85c84f6503f64a",
+    "faultPrincipalEvidence": "contract_block.principal.json.gz: rehashed headers, two retained normal-account views, 114 confirmed signed operations, and both parent balance responses; eligible zero-energy first-op fault only."
   },
   "parentHeader": {
     "number": 86495207,
@@ -7432,6 +7433,9 @@
           "b2d2489078c02d73a4dd1f6d1e7ec4db786dd32c18e98f1a9475b43a6b9afbd2": "0000000000000000000000000000000000000000000000000000000084e2b196"
         }
       }
+    },
+    "5bde3bf35496d9efe5629668e0171002ec6c1cf256d37b6ad072b8b2caf51e4c": {
+      "storageWrites": {}
     }
   },
   "prestate": {
@@ -7474,6 +7478,9 @@
       },
       "41fabd958cd9c2cf2939073b82a0c54c5ca3a9f8c8": {
         "balance": 83398187
+      },
+      "4152a9fedf02d2ca7ac9610e93bc3c0ab0bdda6447": {
+        "balance": 38
       }
     }
   },
@@ -7484,7 +7491,8 @@
       "8d9091dc4481f44952fbafd79299123ee6996952252bcf909abc016428df25f3",
       "1a8e23749b17bedc17dde5a8cc789cb4ce0911a81c7b0e3c64c86244d29ebe6d",
       "2d4be3621de1794bb741cdb50b4fcad3b7053440ce71b9d3f9a9953ee8fdb377",
-      "24295e4a54faf64489db02b7abfb984a3bf22e155c453a6cb8d6777b50962f62"
+      "24295e4a54faf64489db02b7abfb984a3bf22e155c453a6cb8d6777b50962f62",
+      "5bde3bf35496d9efe5629668e0171002ec6c1cf256d37b6ad072b8b2caf51e4c"
     ],
     "compareEnergy": false,
     "compareReturn": true,
@@ -7492,5 +7500,6 @@
     "compareStorage": true,
     "compareBaseEnergy": true,
     "requireKnownStorage": true
-  }
+  },
+  "faultPrincipalSHA256": "43a6230844db6b5024b4fec47560424d794fe501b3694ec59919c8d73b077d8a"
 }

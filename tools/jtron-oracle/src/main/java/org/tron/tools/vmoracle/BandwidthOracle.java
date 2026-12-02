@@ -3,8 +3,6 @@ package org.tron.tools.vmoracle;
 import com.google.protobuf.ByteString;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import org.tron.common.parameter.CommonParameter;
 import java.util.List;
 import org.bouncycastle.util.encoders.Hex;
 import org.mockito.Mockito;
@@ -63,7 +61,7 @@ final class BandwidthOracle {
   private BandwidthOracle() {
     // Manager.init registers native contract parameter types; without this, getOwner()
     // silently returns an empty byte[] for a real Transfer/Delegate/UnDelegate.
-    CommonParameter.getInstance().setActuatorSet(Collections.emptySet());
+    NativeAPI.allowNativeActuators();
     TransactionRegister.registerActuator();
     ChainBaseManager chain = Mockito.mock(ChainBaseManager.class);
     DynamicPropertiesStore props = Mockito.mock(DynamicPropertiesStore.class);

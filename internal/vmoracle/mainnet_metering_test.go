@@ -75,7 +75,7 @@ type measuredTransfer struct {
 	LiquidBudget *int64        `json:"liquidOnlyBudgetAfterMaxBandwidth,omitempty"`
 }
 
-func TestMainnetContractBlockMetering(t *testing.T) { checkMainnetMetering(t, nil) }
+func TestMainnetContractBlockMetering(t *testing.T) { checkMainnetMetering(t, nil, "") }
 
 func TestJavaOracleMainnetContractBlockMetering(t *testing.T) {
 	if os.Getenv("JTRON_ORACLE_INTEGRATION") != "1" {
@@ -87,10 +87,10 @@ func TestJavaOracleMainnetContractBlockMetering(t *testing.T) {
 	}
 	defer client.Close()
 	requireMainnetReference(t, client)
-	checkMainnetMetering(t, client)
+	checkMainnetMetering(t, client, mainnetOracleRevision)
 }
 
-func checkMainnetMetering(t *testing.T, java *OracleClient) {
+func checkMainnetMetering(t *testing.T, java *OracleClient, revision string) {
 	t.Helper()
 	dir := filepath.Join(repoRoot(t), "test", "differential", "testdata")
 	f, err := replay.LoadContractBlock(filepath.Join(dir, "contract_block.json"))
@@ -110,6 +110,13 @@ func checkMainnetMetering(t *testing.T, java *OracleClient) {
 	}
 
 	// Calibration receives neither holdout receipts nor historical resource bills.
+	bound, e := f.HistoricalZeroBudget()
+	if e != nil || bound == nil || !slices.Contains(f.Scope.ContractTxIDs, bound.TxID) {
+		t.Fatalf("missing separately verified fault: %v", e)
+	}
+	// Failed transactions have no measured base/penalty. The original-JVM
+	// fault suite compares the first PC/op and complete exception separately.
+	successIDs := slices.DeleteFunc(slices.Clone(f.Scope.ContractTxIDs), func(id string) bool { return id == bound.TxID })
 	factor, controls := calibrateControls(t, f.Block, f.PreState, f.Scope.ContractTxIDs, proof)
 	receipts, _, err := f.ResolvedReceipts()
 	if err != nil {
@@ -145,14 +152,14 @@ func checkMainnetMetering(t *testing.T, java *OracleClient) {
 	var gw, jw World
 	var count int
 	for index, tf := range f.Block.Transactions {
-		if !slices.Contains(f.Scope.ContractTxIDs, tf.TxID) {
+		if !slices.Contains(successIDs, tf.TxID) {
 			continue
 		}
 		w, tx, r, err := contractBlockOracleInputFor(f, tf.TxID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.Scope.ContractTxIDs[count] != tx.TxID || tx.CallValue != 0 || tx.Contract != historicalUSDT || len(tx.Data) != 136 || r.Result != "SUCCESS" || r.EnergyPenaltyTotal == nil || len(r.Logs) != 1 || len(r.Logs[0].Topics) != 3 || len(r.ContractResult) != 1 {
+		if successIDs[count] != tx.TxID || tx.CallValue != 0 || tx.Contract != historicalUSDT || len(tx.Data) != 136 || r.Result != "SUCCESS" || r.EnergyPenaltyTotal == nil || len(r.Logs) != 1 || len(r.Logs[0].Topics) != 3 || len(r.ContractResult) != 1 {
 			t.Fatalf("missing or out-of-order cohort evidence at %d", index)
 		}
 		writes, signature := 2, "Transfer(address,address,uint256)"
@@ -220,11 +227,11 @@ func checkMainnetMetering(t *testing.T, java *OracleClient) {
 		}
 		t.Logf("holdout #%d: base=%d penalty=%d total=%d; %d ordered storage write(s)", index, a.Base, a.Penalty, a.Total, writes)
 	}
-	if count != len(f.Scope.ContractTxIDs) {
+	if count != len(successIDs) || count != 6 {
 		t.Fatal("missing cohort execution")
 	}
 	if path := os.Getenv("GOTRON_METERING_REPORT"); java != nil && path != "" {
-		report := map[string]any{"blockNumber": f.Block.Number, "blockID": f.Block.BlockID, "javaTronRevision": mainnetOracleRevision,
+		report := map[string]any{"blockNumber": f.Block.Number, "blockID": f.Block.BlockID, "javaTronRevision": revision,
 			"factorBasisPoints": factor, "factorSource": "two independent same-block transfer receipts and opcode cost difference",
 			"measurements": measurements, "notVerified": []string{"historical ContractState", "full historical storage", "payer split and bandwidth fees", "whole-block execution"}}
 		if err := writeMeteringReport(path, report); err != nil {

@@ -75,12 +75,16 @@ const mainnetOracleRevision = "a79693e4508c05650cc474f23e7f97451d2861ec"
 // Do not sign off against a constant version label or a locally patched VM.
 func requireMainnetReference(t testing.TB, client *OracleClient) {
 	t.Helper()
+	requireReferenceRevision(t, client, mainnetOracleRevision)
+}
+func requireReferenceRevision(t testing.TB, client *OracleClient, revision string) {
+	t.Helper()
 	pong, err := client.Ping()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := pong["javaTronRevision"]; got != mainnetOracleRevision {
-		t.Fatalf("mainnet oracle revision %q; require clean %s", got, mainnetOracleRevision)
+	if got := pong["javaTronRevision"]; got != revision {
+		t.Fatalf("mainnet oracle revision %q; require clean %s", got, revision)
 	}
 }
 

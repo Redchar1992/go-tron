@@ -8,7 +8,6 @@ import org.tron.common.runtime.InternalTransaction;
 import org.tron.common.runtime.ProgramResult;
 import org.tron.common.runtime.vm.DataWord;
 import org.tron.common.runtime.vm.LogInfo;
-import org.tron.core.vm.OperationRegistry;
 import org.tron.core.vm.VM;
 import org.tron.core.vm.config.VMConfig;
 import org.tron.core.vm.program.Program;
@@ -82,7 +81,7 @@ final class OracleExecutor {
     if (create != null) {
       result = create.execute(program, repository.proxy());
     } else {
-      VM.play(program, OperationRegistry.getTable());
+      VM.play(program, NativeAPI.transactionTable());
       result = program.getResult();
     }
     OracleTypes.Execution execution = new OracleTypes.Execution();

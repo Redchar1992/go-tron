@@ -3,8 +3,8 @@
 A **Go implementation of a TRON full node**, protocol-compatible with the canonical Java node ([`tronprotocol/java-tron`](https://github.com/tronprotocol/java-tron)) — a client-diversity effort for the TRON network.
 
 > **Status:** block #86495208 has a reproducible **scoped** mainnet sign-off: all 556
-> transactions reproduce the block root and match the ordered receipt archive. The Manager replays **6 of 208
-> contract transactions** in block order: five USDT transfers and one approval.
+> transactions reproduce the block root and match the ordered receipt archive. The Manager replays **7 of 208
+> contract transactions** in block order: five successful USDT transfers, one approval and one zero-budget failure.
 > Ten balance writes and one allowance write match independent historical evidence;
 > Go and pinned java-tron agree on all six VM energy totals. All 16 observed storage words are supplied.
 > All 556 transactions also reconcile to independent native balance operations (107,149,400 SUN
@@ -20,7 +20,7 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 
 ### Replaying from an actual parent state
 
-The mixed fixture's six-call diagnostic is not a full-state run. Supply a trusted,
+The mixed fixture's seven-call diagnostic is not a full-state run. Supply a trusted,
 **consolidated immutable java-tron LevelDB** at **#86495207** to run all 556 signed
 transactions, in order, with normal fees and no balance provisioning. These are paths
 to offline copies, **not** a running node's data directory:
@@ -59,7 +59,7 @@ internal/       types, crypto, address, db, state, actuator, tvm, consensus, nod
 test/           differential replay harness + vectors
 ```
 
-## Verified slice: six ordered transactions in a real mainnet contract block
+## Verified slice: seven ordered transactions in a real mainnet contract block
 
 The first acceptance slice is kept offline and reproducible:
 
@@ -75,10 +75,10 @@ mainnet block. The test recomputes every transaction Merkle leaf (including mode
 header (rehashing it independently), and binds 556 archived receipts to the same transaction
 order. The block contains **201 successful and 7 out-of-energy VM receipts**; those are
 on-chain outcomes, not 208 local executions. The Manager executes indices **1, 5, 6, 54,
-97 and 110** against one evolving state. Transfers 1/54/97 share a sender; 5 and 6
+97, 110 and 125** against one evolving state. Transfers 1/54/97 share a sender; 5 and 6
 have separate callers whose parent liquid balances suffice even after the maximum wire charge.
 Two holder ledgers reconcile all ten balance writes; the allowance at 110 follows from signed
-intent and history since activation. Returns, logs and base energy match all six receipts.
+intent and history since activation. Returns, logs and base energy match all six successful receipts.
 Two other transactions calibrate the dynamic penalty; Go and pinned java-tron then reproduce
 total energy of **64,285, 130,285, 64,285, 64,285, 130,285 and 99,764**, respectively.
 This fixture rejects a missing storage word even if its actual value was zero. The 16 observed
@@ -90,16 +90,18 @@ replay. Go and the pinned JVM reproduce the original deployment at **3,067,729 e
 **7,836 energy**. Both energy burns match independent native balance traces. These are not
 additional executions in the target block.
 
-The seven `OUT_OF_ENERGY` transfers are a separate, conditional check. Historical native
-balances show that none of their callers could buy even one energy unit. With zero available
-caller stake, both engines reproduce the first `PUSH1` fault; positive-stake controls change
-the execution boundary. Their actual historical stake is not captured, so these **do not**
-increase the six independently matched Manager executions.
+Of seven `OUT_OF_ENERGY` transfers, only **#125** now has an independently bounded
+zero budget: its caller had 38 SUN at 100 SUN/Energy, and two later solid account views
+plus a complete confirmed, signed owner history exclude usable Energy principal at the call.
+It faults at the first `PUSH1`, before reading storage. The other six failures are conditional
+on unverified stake and are not execution matches. The failed receipt does not measure base
+energy or the dynamic penalty; omitted fields are not explicit zeroes.
 
 The Java cross-check is intentionally gated because it starts Gradle/JDK tooling:
 
 ```sh
-make oracle-contract-block  # writes mainnet-{metering,history,faults,clock}.json under .cache/contract-signoff/
+make oracle-contract-block  # clean compatibility reference
+make oracle-target-v37 JAVA_TRON_V37_ROOT=/path/to/clean/GreatVoyage-v4.8.2.2  # actual block version
 ```
 
 The exact signed-off and deferred dimensions are recorded in [`SCOPE.md`](SCOPE.md); this

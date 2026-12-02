@@ -5,6 +5,7 @@ gradle.afterProject { project ->
         def oracleRoot = project.file(project.providers.gradleProperty('jtronOracleRoot').get())
         def oracle = project.sourceSets.create('jtronOracle') {
             java.srcDir(new File(oracleRoot, 'src/main/java'))
+            java.srcDir(new File(oracleRoot, "src/${project.providers.gradleProperty('jtronOracleApi').get()}/java"))
             compileClasspath += project.sourceSets.main.output + project.sourceSets.main.runtimeClasspath
             runtimeClasspath += project.sourceSets.main.output + project.sourceSets.main.runtimeClasspath
         }

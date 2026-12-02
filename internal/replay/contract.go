@@ -16,6 +16,8 @@ import (
 // parent-anchored account and resource snapshots. A passing comparison is not proof that
 // all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
+	FaultPrincipalSHA256     string `json:"faultPrincipalSHA256,omitempty"`
+	principal                *principalHistory
 	DelegationEvidenceSHA256 string `json:"delegationEvidenceSHA256,omitempty"`
 	delegations              *recallHistory
 	SchemaVersion            int    `json:"schemaVersion"`
@@ -81,6 +83,7 @@ type ContractDivergence struct {
 // can be green while Unverified is non-zero: those are dimensions deliberately deferred by
 // Scope (for example energy before the chainstate fixture exists), not silently passed.
 type ContractBlockReport struct {
+	ZeroBudgetFault       *ZeroBudgetBound     `json:"zeroBudgetFault,omitempty"`
 	DelegationAudit       *DelegationAudit     `json:"delegationAudit,omitempty"`
 	BlockNumber           int64                `json:"blockNumber"`
 	BlockID               string               `json:"blockID"`
@@ -156,6 +159,12 @@ func LoadContractBlock(path string) (*ContractBlockFixture, error) {
 	if f.DelegationEvidenceSHA256 != "" {
 		f.delegations = new(recallHistory)
 		if err := readBoundEvidence(path, ".delegation.json.gz", f.DelegationEvidenceSHA256, f.delegations); err != nil {
+			return nil, err
+		}
+	}
+	if f.FaultPrincipalSHA256 != "" {
+		f.principal = new(principalHistory)
+		if err := readBoundEvidence(path, ".principal.json.gz", f.FaultPrincipalSHA256, f.principal); err != nil {
 			return nil, err
 		}
 	}

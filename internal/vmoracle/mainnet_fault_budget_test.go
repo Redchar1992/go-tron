@@ -61,7 +61,7 @@ func TestMainnetContractBlockResourceEvidence(t *testing.T) {
 	}
 }
 
-func TestMainnetContractBlockFaultBudgets(t *testing.T) { checkMainnetFaultBudgets(t, nil) }
+func TestMainnetContractBlockFaultBudgets(t *testing.T) { checkMainnetFaultBudgets(t, nil, "") }
 func TestJavaOracleMainnetContractBlockFaultBudgets(t *testing.T) {
 	if os.Getenv("JTRON_ORACLE_INTEGRATION") != "1" {
 		t.Skip("requires pinned java-tron")
@@ -72,10 +72,10 @@ func TestJavaOracleMainnetContractBlockFaultBudgets(t *testing.T) {
 	}
 	defer java.Close()
 	requireMainnetReference(t, java)
-	checkMainnetFaultBudgets(t, java)
+	checkMainnetFaultBudgets(t, java, mainnetOracleRevision)
 }
 
-func checkMainnetFaultBudgets(t *testing.T, java *OracleClient) {
+func checkMainnetFaultBudgets(t *testing.T, java *OracleClient, revision string) {
 	t.Helper()
 	f, history := readContractHistory(t)
 	h := readResourceHistory(t, f)
@@ -101,7 +101,11 @@ func checkMainnetFaultBudgets(t *testing.T, java *OracleClient) {
 	captured := f.PreState.Accounts[historicalUSDT]
 	params := resource.DynamicEnergyParams{CurrentCycle: 1}
 	factor := resource.ContractEnergyState{UpdateCycle: 1, EnergyFactor: 34_000}
-	var rows []map[string]any
+	bound, e := f.HistoricalZeroBudget()
+	if e != nil || bound == nil || bound.TxID != f.Block.Transactions[125].TxID || bound.Price != price || bound.Liquid != balances[bound.Owner] {
+		t.Fatalf("unbound fault inputs: %+v %v", bound, e)
+	}
+	var conditional, verified []map[string]any
 	for i, c := range h.Cases {
 		signed := b.Transactions[c.Index]
 		var call core.TriggerSmartContract
@@ -120,7 +124,15 @@ func checkMainnetFaultBudgets(t *testing.T, java *OracleClient) {
 			caller, origin, limit int64
 			pc                    int
 		}
-		cases := []scenario{{0, 0, 0, 0}, {0, 10_000, 0, 0}}
+		caller := int64(0) // conditional model, except when both bound and signed owner match below
+		eligible := c.TxID == bound.TxID && c.Index == bound.Index && c.Owner == bound.Owner
+		if eligible {
+			caller = bound.CallerStake
+		}
+		cases := []scenario{{caller, 0, 0, 0}, {caller, 10_000, 0, 0}}
+		if eligible {
+			cases = append(cases, scenario{caller, policy.OriginEnergyLimit, 0, 0})
+		}
 		if i == 0 {
 			cases = append(cases, scenario{1, 10_000, 3, 0}, scenario{3, 10_000, 10, 0}, scenario{4, 10_000, 13, 2}, scenario{5, 10_000, 16, 2}, scenario{4, 0, 4, 0})
 		}
@@ -184,19 +196,45 @@ func checkMainnetFaultBudgets(t *testing.T, java *OracleClient) {
 					if ref.VMError != string(msg) {
 						t.Fatalf("case %d: JVM %q; on-chain %q", c.Index, ref.VMError, msg)
 					}
-					rows = append(rows, map[string]any{"index": c.Index, "txID": c.TxID, "caller": c.Owner, "liquidSun": balances[c.Owner], "buyableEnergy": balances[c.Owner] / price, "modeledCallerStakeEnergy": m.caller,
-						"goBudget": got.EnergyLimit, "javaBudget": ref.EnergyLimit, "goFaultPC": got.FaultPC, "javaFaultPC": ref.FaultPC, "opcode": got.FaultOp, "onChainMessage": string(msg), "result": got.Result})
+					row := map[string]any{"index": c.Index, "txID": c.TxID, "caller": c.Owner, "liquidSun": balances[c.Owner], "buyableEnergy": balances[c.Owner] / price, "callerStakeEnergy": m.caller,
+						"goBudget": got.EnergyLimit, "javaBudget": ref.EnergyLimit, "goFaultPC": got.FaultPC, "javaFaultPC": ref.FaultPC, "opcode": got.FaultOp, "onChainMessage": string(msg), "result": got.Result}
+					if eligible {
+						verified = append(verified, row)
+					} else {
+						conditional = append(conditional, row)
+					}
 				}
 			}
 		}
 	}
+	if java != nil && (len(verified) != 1 || len(conditional) != len(h.Cases)-1) {
+		t.Fatal("incorrect verified/conditional fault split")
+	}
 	if path := os.Getenv("GOTRON_FAULT_REPORT"); java != nil && path != "" {
-		doc := map[string]any{"targetBlock": f.Block.Number, "targetBlockID": f.Block.BlockID, "parentBlockID": h.ParentBlockID, "javaTronRevision": mainnetOracleRevision, "nativeTraceTransactions": len(h.Trace.Txs), "originHistoryTransactions": h.originTxCount(),
-			"resourceTerms": policy, "liquidPriceSun": price, "conditionalFaultReproductions": rows, "independentlyVerifiedInputs": []string{"two anchored native balances per caller and in-block balance operations", "signed deployment and confirmed outgoing deployer history", "code-bound first opcode and independent held-out energy factor"},
-			"notVerified": []string{"parent caller stake and recovery windows; zero available stake is a model, not an observation", "historical dynamic ContractState and parent-wide state", "bandwidth bill and whole-block execution"}}
+		doc := map[string]any{"targetBlock": f.Block.Number, "targetBlockID": f.Block.BlockID, "parentBlockID": h.ParentBlockID, "javaTronRevision": revision, "nativeTraceTransactions": len(h.Trace.Txs), "originHistoryTransactions": h.originTxCount(),
+			"resourceTerms": policy, "liquidPriceSun": price, "conditionalFaultReproductions": conditional, "independentlyBoundFaults": verified, "historicalPrincipalBound": bound, "independentlyVerifiedInputs": []string{"two anchored native balances per caller and in-block balance operations", "signed deployment and confirmed outgoing deployer history", "code-bound first opcode and independent held-out energy factor"},
+			"notVerified": []string{"the other six callers: zero available stake is a model; no raw account or historical recovery windows", "historical dynamic ContractState and parent-wide state", "bandwidth bill and whole-block execution"}}
 		if e = writeMeteringReport(path, doc); e != nil {
 			t.Fatal(e)
 		}
 	}
-	t.Logf("%d signed failures: zero purchasable energy; all first-op faults reproduced conditional on empty caller stake, not added to whole-block coverage", len(h.Cases))
+	t.Logf("signed fault #%d independently bound to a zero VM budget; first PUSH1 rolls back, %d other faults conditional", bound.Index, len(h.Cases)-1)
+}
+
+// The compatibility reference remains independently pinned. To sign off the
+// historical cohort also execute it on the release that actually declares
+// the target block's version, not a caller-supplied or arbitrary latest SHA.
+func TestJavaOracleTargetV37ContractCohort(t *testing.T) {
+	if os.Getenv("JTRON_TARGET_V37_INTEGRATION") != "1" {
+		t.Skip("requires clean java-tron GreatVoyage-v4.8.2.2")
+	}
+	const revision = "d5c3d1d1fd0cad12f09c4346d6ac937ab2cbb071"
+	java, e := NewOracleClientFromEnv()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer java.Close()
+	requireReferenceRevision(t, java, revision)
+	t.Run("funded", func(t *testing.T) { checkMainnetMetering(t, java, revision) })
+	t.Run("faults", func(t *testing.T) { checkMainnetFaultBudgets(t, java, revision) })
 }

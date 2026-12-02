@@ -29,7 +29,7 @@ type assetView struct {
 	Before, After, Target BlockFixture
 	Records               map[string]assetObservation
 }
-type issuerTx struct {
+type indexedSignedTx struct {
 	Tx                TxFixture
 	Number, Timestamp int64
 }
@@ -38,7 +38,7 @@ type issuedAsset struct {
 	HasNext                                      *bool
 	PageSize, Index, Count                       int
 	ThroughTime                                  int64
-	CompleteRows                                 []issuerTx
+	CompleteRows                                 []indexedSignedTx
 	Birth                                        BlockFixture
 	Tx                                           TxFixture
 	Siblings                                     []string
@@ -85,7 +85,7 @@ func checkEvidenceHeader(h BlockFixture) error {
 
 // Bind the actual signer, signed parameter and inclusion leaf independently.
 // A transaction-info's ID or a metadata name by itself is not an issuance.
-func signedIssuer(tf TxFixture, owner []byte) (*core.Transaction, error) {
+func signedOwnerTx(tf TxFixture, owner []byte) (*core.Transaction, error) {
 	tx, e := tf.BuildTx()
 	if e != nil {
 		return nil, e
@@ -96,7 +96,7 @@ func signedIssuer(tf TxFixture, owner []byte) (*core.Transaction, error) {
 	}
 	sum := sha256.Sum256(raw)
 	if hex.EncodeToString(sum[:]) != tf.TxID || len(tx.Signature) != 1 || !crypto.VerifyTransactionSignature(sum[:], tx.Signature[0], owner) || len(tx.RawData.Contract) != 1 {
-		return nil, fmt.Errorf("invalid issuer signature or ID %s", tf.TxID)
+		return nil, fmt.Errorf("invalid owner signature or ID %s", tf.TxID)
 	}
 	c := tx.RawData.Contract[0]
 	msg, e := c.Parameter.UnmarshalNew()
@@ -105,7 +105,7 @@ func signedIssuer(tf TxFixture, owner []byte) (*core.Transaction, error) {
 	}
 	p, ok := msg.(interface{ GetOwnerAddress() []byte })
 	if !ok || !bytes.Equal(p.GetOwnerAddress(), owner) || c.Type.String() != string(msg.ProtoReflect().Descriptor().Name()) {
-		return nil, fmt.Errorf("foreign issuer operation %s", tf.TxID)
+		return nil, fmt.Errorf("foreign signed operation %s", tf.TxID)
 	}
 	return tx, nil
 }
@@ -115,7 +115,7 @@ func (s issuedAsset) issuance(policy WirePolicy, target BlockFixture) (*core.Ass
 	if e != nil {
 		return nil, e
 	}
-	tx, e := signedIssuer(s.Tx, who.Bytes())
+	tx, e := signedOwnerTx(s.Tx, who.Bytes())
 	if e != nil {
 		return nil, e
 	}
@@ -179,7 +179,7 @@ func (s issuedAsset) unchanged(target BlockFixture, owner []byte) (bool, error) 
 	updated := false
 	prevT, prevH := s.Birth.Timestamp, s.Birth.Number
 	for _, row := range s.CompleteRows {
-		tx, e := signedIssuer(row.Tx, owner)
+		tx, e := signedOwnerTx(row.Tx, owner)
 		if e != nil {
 			return false, e
 		}

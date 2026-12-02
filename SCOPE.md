@@ -17,12 +17,12 @@ This ledger describes the first verifiable milestone only. It is intentionally n
   and all 556 transaction IDs, positions, heights and timestamps; for 208 VM transactions it
   also checks the outcome against the block-committed `ret` (201 SUCCESS, 7 OUT_OF_ENERGY).
   An omitted penalty in a failed receipt is not an explicit measured zero. **Receipt coverage is not execution.**
-- The Manager/actuator/TVM replays five USDT transfers and one approval in block order:
+- The Manager/actuator/TVM replays five successful USDT transfers and one approval in block order:
   **1, 5, 6, 54, 97, 110** (zero-based). Results, returns, logs and base energy match all six
   receipts. Ten balance writes reconcile to independent holder ledgers; one allowance write
-  matches signed intent and history since activation. Removing transfer 1 breaks transfers
+  matches signed intent and history since activation. A seventh execution, failure **125**, matches its first-op fault, empty result and rollback as detailed below. Removing transfer 1 breaks transfers
   54 and 97, not the independent transfers or approval.
-- The report lists the **202 other VM transactions** as skipped, not matched. The 348 native
+- The report lists the **201 other VM transactions** as skipped, not matched. The 348 native
   transactions contribute to the root and receipt identity checks and the independent fee audit
   below, not the local execution check.
 
@@ -65,7 +65,7 @@ Across **2,800 controlled charges** (including repeated use of the same stocks a
 boundaries), 566 spent stake, 546 used free bandwidth and 1,688 burned TRX. Those are
 **not historical counts**. The inputs, exact payer bytes, units, debits and public counters
 are in `.cache/contract-signoff/mainnet-bandwidth.json`. No issuer bandwidth is supplied in
-these controls. This does not expand the Manager's six historical VM matches or verify
+these controls. This does not expand the Manager's seven historical VM matches or verify
 energy-window reservations during the VM. Old Go-created state charged with millisecond
 consume times must be rebuilt from a trusted base; dividing the old counters by 3000
 would not undo wrong historical fee choices.
@@ -115,7 +115,7 @@ windows, and an ordered grant/recall pair (#467/#491). The five *additional* uns
 probes are not signed mainnet transactions. The local report is
 `.cache/contract-signoff/mainnet-delegation.json`. A real Manager session on controlled
 native parent data also reproduces the five held-out clock fields and rolls back a rejected
-recall. None of these runs adds to the six historical VM matches or supplies the raw parent.
+recall. None of these runs adds to the seven historical VM matches or supplies the raw parent.
 
 ### Held-out VM metering (not a payer bill or an archive snapshot)
 
@@ -246,13 +246,46 @@ controls; no native resource-policy updates appear. Token ownership and the nati
 origin are different. These policy terms are reconstructed, not a raw parent ContractCapsule.
 
 For this [sharing rule](https://developers.tron.network/docs/set-feelimit), zero caller budget
-means zero deployer allowance regardless of deployer stake. The production Go actuator and
-pinned JVM both reproduce all seven faults under the **unverified** zero-caller-stake
-condition: `PUSH1` at PC 0, no return, log or writes, zero energy. With sufficient deployer
-stake and 4 units of caller stake, the modeled budget instead reaches 13, exactly enough
-for the first instruction: the failure moves to PC 2. Target receipts are outputs, never
-used to configure these limits. An omitted penalty field is not asserted as a measured zero.
-These are seven conditional fault reproductions, **not** seven additional Manager matches.
+means zero deployer allowance even with a fully funded origin. Positive-stake controls
+can move the fault past the first instruction. Only one call now has a historical bound
+on the stake side of that budget.
+
+**Index 125 — independently bounded failure.** Two later solid views of the same normal
+account (heights 88,526,356–364 and 88,526,364–372) retain its creation time
+1,763,491,632,000 ms and last Energy clock 1,785,678,228,000 ms, strictly before the
+target parent. Both report zero V1/V2 self, incoming and outgoing Energy principal.
+Later stake alone would not prove earlier stake. The reconstruction checks:
+
+1. This incarnation was born after proposal 84 disabled new V1 freezes. It could not
+   have received a legacy delegation. The account is still normal: CREATE2 clearing of
+   delegations changes it into a contract; a subsequent re-creation would lose its birth.
+2. Any V2 recall from this continuously existing account writes the parent slot to the
+   receiver, including a recall made by contract bytecode. The retained older clock rules
+   out a decrease of incoming principal during or after the target block. No later
+   decayed usage or zero-usage reading is treated as a parent snapshot.
+3. The [confirmed only-from index](https://developers.tron.network/reference/get-transaction-info-by-account-address)
+   from the start of the target block through **both** observations has one closed page:
+   **114** unique owner signatures verified from the raw bytes (60 TRC10 transfers, 54
+   contract calls). None can unfreeze a normal caller’s own stake. Delegating shifts
+   stake between self and outgoing; a contract inheritance can only add to that total.
+   The index supplies completeness, not a Merkle proof of absence. A separate index
+   was not available anonymously and is not counted as corroboration.
+4. The two parent balance queries match at 38 SUN; no native operation touches the
+   caller before its call. At 100 SUN/Energy it buys zero. The first opcode costs positive
+   energy and a positive caller percentage caps the origin contribution at zero.
+
+The Manager and the clean [block-version-37 JVM](https://github.com/tronprotocol/java-tron/releases/tag/GreatVoyage-v4.8.2.2)
+both fault at PC 0 (`PUSH1`); no logs, return bytes or storage writes survive. The JVM
+matches the full independently archived error. No target receipt or committed outcome
+is needed to derive the budget. Base energy, penalty and VM total are not measured
+in this HTTP receipt. Six other callers still have **conditional**, not verified, faults.
+
+The later snapshots use protocol 39. The native and TVM Energy-recall writes and the
+normal-account identity rules were checked through releases [37](https://github.com/tronprotocol/java-tron/tree/d5c3d1d1fd0cad12f09c4346d6ac937ab2cbb071),
+[38](https://github.com/tronprotocol/java-tron/tree/5c449a18a2bb995d3b688d1587e664d909b473c7)
+and [39](https://github.com/tronprotocol/java-tron/tree/4e8389f159d0782f1ebcd9dab2fd88388c0e6fe9).
+Newer observation versions require review. This bounds one caller at one call; it does
+not reconstruct recovery-window bytes, a global resource weight, or other accounts.
 
 ### Historical input evidence
 
@@ -298,7 +331,8 @@ Captures are staged under `.cache/` by default; do not overwrite the regression 
 
 ```sh
 make contract-signoff        # offline: block, selected execution, input provenance, capture guards
-make oracle-contract-block  # pinned JVM; .cache/contract-signoff/mainnet-{metering,history,faults,clock}.json
+make oracle-target-v37 JAVA_TRON_V37_ROOT=/path/to/clean/GreatVoyage-v4.8.2.2
+make oracle-contract-block  # pinned compatibility JVM; .cache/contract-signoff/mainnet-{metering,history,faults,clock}.json
 # Optional free, read-only network recapture; stages to .cache, not testdata:
 make capture-holder-ledger
 # Independent liquid cohort. Capture output is staged, not written to testdata.
@@ -313,6 +347,7 @@ make capture-approval-history
 make capture-bandwidth-history
 make capture-asset-bandwidth
 make capture-delegation-clocks
+make capture-fault-principal
 # To recapture a raw receipt companion, add --include-block-receipts to CAPTURE_ARGS
 # for make capture-contract-block; TRONGRID_BASE selects your historical FullNode /wallet.
 ```
@@ -325,7 +360,7 @@ make capture-delegation-clocks
   The whole-block independent native-fee check above does not supply these missing states.
 - All sixteen observed USDT storage words are explicitly supplied: eight holder balances,
   the packed owner/paused word, two fee parameters, the deprecation flag, three caller blacklist
-  bits and one allowance. This reconstruction does not substitute for raw parent storage, execution of the 202
+  bits and one allowance. This reconstruction does not substitute for raw parent storage, execution of the 201
   other VM transactions, or a full historical state root.
 - Next gate: obtain a historical read set / state delta for parent #86495207 plus caller,
   origin and per-contract resource state. Verify reads at that height and in block order. An
@@ -338,12 +373,12 @@ make capture-delegation-clocks
   Cross-check **all sixteen**, caller/origin resource accounts and contract state at the same block ID
   for an archive-backed sign-off. An anchored prestate, or a partial fixture opting into `scope.requireKnownStorage`, rejects missing reads.
   A zero exit on the mixed fixture means its **scoped checks**
-  passed; the report still lists `block:prestate`, six unverified bills and the skipped IDs.
+  passed; the report still lists `block:prestate`, seven unverified full bills, the unmeasured fault base energy, and the skipped IDs.
 
 ### Strict native checkpoint replay
 
 `--contract-checkpoint` is a separate full-order execution path, not an option to lend
-the six scoped calls more resources. It ignores the fixture's partial prestate, scope
+the seven scoped calls more resources. It ignores the fixture's partial prestate, scope
 filter and resource overrides, seeds only the fork head (never overwriting the historical
 maintenance time), and reads native account, contract, code, storage, delegation and
 property records. All writes stay in one revocable in-memory block session. It checks
