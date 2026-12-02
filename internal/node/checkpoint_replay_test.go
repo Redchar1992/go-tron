@@ -327,14 +327,27 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		bundle := map[string]any{"kind": "controlled-disk-roundtrip-not-mainnet-signoff", "control": cp, "portableReplayMatched": standalone.Matched, "realTargetID": real.BlockID, "realTargetAccepted": false, "realTargetNegativeControl": realErr.Error(), "scope": "Real parent body; synthetic child, native state and expected child changes. No historical raw checkpoint at parent has been supplied."}
+		fixtureRaw, err := os.ReadFile(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receiptRaw, err := os.ReadFile(filepath.Join(dir, "case.receipts.json.gz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rejectedRaw, err := os.ReadFile(real.ParentReadSet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stem := fmt.Sprintf("control-%x", sha256.Sum256(fixtureRaw))
+		bundle := map[string]any{"fixture": stem + ".json", "realTargetRejectedPrefix": filepath.Base(real.ParentReadSet), "kind": "controlled-disk-roundtrip-not-mainnet-signoff", "control": cp, "portableReplayMatched": standalone.Matched, "realTargetID": real.BlockID, "realTargetAccepted": false, "realTargetNegativeControl": realErr.Error(), "scope": "Real parent body; synthetic child, native state and expected child changes. No historical raw checkpoint at parent has been supplied."}
 		// Store content-addressed inputs only alongside the explicitly labelled control.
-		for name, data := range map[string][]byte{cp.ParentReadSet: parentRaw, cp.ChildReadSet: childRaw} {
+		for name, data := range map[string][]byte{cp.ParentReadSet: parentRaw, cp.ChildReadSet: childRaw, filepath.Base(real.ParentReadSet): rejectedRaw, stem + ".json": fixtureRaw, stem + ".receipts.json.gz": receiptRaw} {
 			artifact := filepath.Join(filepath.Dir(reportPath), name)
 			old, readErr := os.ReadFile(artifact)
 			if readErr == nil {
 				if !bytes.Equal(old, data) {
-					t.Fatal("existing control read set differs")
+					t.Fatalf("existing offline control artifact differs: %s", name)
 				}
 			} else if errors.Is(readErr, os.ErrNotExist) {
 				if err := os.WriteFile(artifact, data, 0600); err != nil {
