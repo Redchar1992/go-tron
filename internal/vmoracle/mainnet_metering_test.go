@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"testing"
 
@@ -103,101 +104,107 @@ func checkMainnetMetering(t *testing.T, java *OracleClient) {
 	if err := json.Unmarshal(raw, &proof); err != nil {
 		t.Fatal(err)
 	}
-	if f.PreState == nil || len(f.Scope.ContractTxIDs) != 1 {
+	if f.PreState == nil || len(f.Scope.ContractTxIDs) == 0 {
 		t.Fatal("missing holdout input")
 	}
 
-	// Crucially, this function has no access to the target receipt or resource state.
-	factor, cases := calibrateControls(t, f.Block, f.PreState, f.Scope.ContractTxIDs[0], proof)
-	w, tx, oracle, err := contractBlockOracleInput(f)
+	// Calibration receives neither holdout receipts nor historical resource bills.
+	factor, controls := calibrateControls(t, f.Block, f.PreState, f.Scope.ContractTxIDs, proof)
+	receipts, _, err := f.ResolvedReceipts()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if oracle.EnergyPenaltyTotal == nil || len(oracle.Logs) != 1 || len(oracle.ContractResult) != 1 {
-		t.Fatal("missing target evidence")
-	}
-	log := oracle.Logs[0]
-	cases = append(cases, meteringCase{w, tx, oracle.EnergyUsageTotal, *oracle.EnergyPenaltyTotal, LogEntry{Address: "41" + log.Address, Topics: log.Topics, Data: log.Data}})
 	var measurements []measuredTransfer
-	for i, c := range cases {
-		// Equal cycle labels deliberately avoid fabricating historical usage, cycle
-		// transitions or governance parameters. Only the measured factor matters.
-		c.world.DynamicEnergy = &resource.DynamicEnergyParams{CurrentCycle: 1}
-		c.world.ContractEnergy = map[string]resource.ContractEnergyState{c.tx.Contract: {UpdateCycle: 1, EnergyFactor: factor}}
-		got, err := Execute(c.world, c.tx)
-		if err != nil {
-			t.Fatal(err)
+	for _, c := range controls {
+		oracle := receipts[c.tx.TxID]
+		if oracle.Result != "SUCCESS" || oracle.EnergyPenaltyTotal == nil || oracle.EnergyUsageTotal != c.total || *oracle.EnergyPenaltyTotal != c.penalty {
+			t.Fatal("control capture contradicts complete receipt archive")
 		}
-		if got.Result != "SUCCESS" || got.EnergyUsed != c.total || got.EnergyPenaltyTotal != c.penalty ||
-			got.ContractEnergy[c.tx.Contract].EnergyUsage != c.total-c.penalty {
-			t.Fatalf("%s: Go result=%s total=%d penalty=%d, chain total=%d penalty=%d", c.tx.TxID, got.Result, got.EnergyUsed, got.EnergyPenaltyTotal, c.total, c.penalty)
-		}
-		var diffs []Divergence
-		diffLogs(&diffs, got.Logs, []LogEntry{c.event})
-		if len(diffs) > 0 {
-			t.Fatalf("%s: confirmed Transfer mismatch: %+v", c.tx.TxID, diffs)
-		}
-		if i == len(cases)-1 && (got.Return != oracle.ContractResult[0] || !equalOracleStorage(got.StorageWrites, oracle.StorageWrites)) {
-			t.Fatal("holdout return or pinned writes diverged")
-		}
-		if java != nil {
-			ref, err := java.Execute(c.world, c.tx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			role := "control"
-			if i == len(cases)-1 {
-				role = "holdout"
-			}
-			measurements = append(measurements, measuredTransfer{TxID: c.tx.TxID, Role: role, Chain: reading(c.total, c.penalty), Go: reading(got.EnergyUsed, got.EnergyPenaltyTotal), Java: reading(ref.EnergyUsed, ref.EnergyPenaltyTotal)})
-			if d := Diff(got, ref); len(d) != 0 {
-				t.Fatalf("%s: java-tron differential: %+v", c.tx.TxID, d)
-			}
-		}
+		meterWorld(&c.world, c.tx.Contract, factor)
+		_, _, row := measureTransfer(t, java, c.world, c.world, c, "control")
+		measurements = append(measurements, row)
 	}
-	// Also run the actual signed holdout through the node actuator, without
-	// inventing a parent-height checkpoint or claiming its unsupplied payer state.
+
+	// Each engine owns its own evolving state. The actuator uses a single real
+	// DB; the two independent VM worlds carry only this cohort's local effects.
 	st := state.New(db.NewDatabase(db.NewMemKV()))
 	if err := st.Properties.SaveDynamicEnergy(resource.DynamicEnergyParams{CurrentCycle: 1}); err != nil {
-		t.Fatal(err)
-	}
-	contract, err := hex.DecodeString(tx.Contract)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Contracts.PutEnergyState(contract, resource.ContractEnergyState{UpdateCycle: 1, EnergyFactor: factor}); err != nil {
 		t.Fatal(err)
 	}
 	provider, err := replay.NewMapProvider(f.PreState)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var signed *core.Transaction
-	for _, tf := range f.Block.Transactions {
-		if tf.TxID == tx.TxID {
-			signed, err = tf.BuildTx()
-			break
-		}
-	}
-	if signed == nil || err != nil {
-		t.Fatalf("missing signed holdout: %v", err)
-	}
-	ctx := actuator.BlockContext{Number: f.Block.Number, Timestamp: f.Block.Timestamp, Version: f.Block.Version, Provider: provider}
-	ctx.Witness, err = hex.DecodeString(f.Block.WitnessAddress)
+	witness, err := hex.DecodeString(f.Block.WitnessAddress)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := actuator.Apply(st, signed, ctx)
-	if err != nil || len(result.Receipts) != 1 {
-		t.Fatalf("production actuator: %+v %v", result, err)
+	ctx := actuator.BlockContext{Number: f.Block.Number, Timestamp: f.Block.Timestamp, Version: f.Block.Version, Provider: provider, Witness: witness}
+	var gw, jw World
+	var count int
+	for index, tf := range f.Block.Transactions {
+		if !slices.Contains(f.Scope.ContractTxIDs, tf.TxID) {
+			continue
+		}
+		w, tx, r, err := contractBlockOracleInputFor(f, tf.TxID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Scope.ContractTxIDs[count] != tx.TxID || tx.CallValue != 0 || r.Result != "SUCCESS" || r.EnergyPenaltyTotal == nil || len(r.Logs) != 1 || len(r.ContractResult) != 1 || storageSlotCount(r.StorageWrites) != 2 {
+			t.Fatalf("missing or out-of-order cohort evidence at %d", index)
+		}
+		contract, err := hex.DecodeString(tx.Contract)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count == 0 {
+			gw = w
+			jw, _, _, err = contractBlockOracleInputFor(f, tf.TxID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meterWorld(&gw, tx.Contract, factor)
+			meterWorld(&jw, tx.Contract, factor)
+			if err := st.Contracts.PutEnergyState(contract, gw.ContractEnergy[tx.Contract]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		count++
+		event := r.Logs[0]
+		c := meteringCase{tx: tx, total: r.EnergyUsageTotal, penalty: *r.EnergyPenaltyTotal, event: LogEntry{Address: "41" + event.Address, Topics: event.Topics, Data: event.Data}}
+		got, ref, row := measureTransfer(t, java, gw, jw, c, "holdout")
+		if got.Return != r.ContractResult[0] || !equalOracleStorage(got.StorageWrites, r.StorageWrites) {
+			t.Fatalf("holdout %d return or historical writes diverged", index)
+		}
+
+		signed, err := tf.BuildTx()
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := actuator.Apply(st, signed, ctx)
+		if err != nil || len(result.Receipts) != 1 {
+			t.Fatalf("production actuator %d: %+v %v", index, result, err)
+		}
+		ar := result.Receipts[0]
+		a := meterReading{Base: ar.BaseEnergy, Penalty: ar.Energy.EnergyPenaltyTotal, Total: ar.Energy.EnergyUsageTotal}
+		var diffs []Divergence
+		diffLogs(&diffs, collectLogs(ar.Logs), []LogEntry{c.event})
+		cs, err := st.Contracts.GetEnergyState(contract)
+		if err != nil || cs != got.ContractEnergy[tx.Contract] || ar.Result != r.Result || a != row.Chain || hex.EncodeToString(ar.Return) != r.ContractResult[0] || len(diffs) > 0 || !equalOracleStorage(ar.StorageWrites, r.StorageWrites) {
+			t.Fatalf("actuator mismatch at %d: %+v, state=%v err=%v", index, ar, cs, err)
+		}
+		row.Actuator = &a
+		measurements = append(measurements, row)
+		advanceMeterWorld(t, &gw, tx, got)
+		if java != nil {
+			advanceMeterWorld(t, &jw, tx, ref)
+		}
+		t.Logf("holdout #%d: base=%d penalty=%d total=%d; two ordered storage writes", index, a.Base, a.Penalty, a.Total)
 	}
-	r := result.Receipts[0]
-	if r.Result != oracle.Result || r.Energy.EnergyUsageTotal != oracle.EnergyUsageTotal || r.Energy.EnergyPenaltyTotal != *oracle.EnergyPenaltyTotal || r.BaseEnergy != oracle.EnergyUsageTotal-*oracle.EnergyPenaltyTotal || !equalOracleStorage(r.StorageWrites, oracle.StorageWrites) {
-		t.Fatalf("production actuator receipt: %+v", r)
+	if count != len(f.Scope.ContractTxIDs) {
+		t.Fatal("missing cohort execution")
 	}
 	if path := os.Getenv("GOTRON_METERING_REPORT"); java != nil && path != "" {
-		a := meterReading{Base: r.BaseEnergy, Penalty: r.Energy.EnergyPenaltyTotal, Total: r.Energy.EnergyUsageTotal}
-		measurements[len(measurements)-1].Actuator = &a
 		report := map[string]any{"blockNumber": f.Block.Number, "blockID": f.Block.BlockID, "javaTronRevision": mainnetOracleRevision,
 			"factorBasisPoints": factor, "factorSource": "two independent same-block transfer receipts and opcode cost difference",
 			"measurements": measurements, "notVerified": []string{"historical ContractState", "full historical storage", "payer split and bandwidth fees", "whole-block execution"}}
@@ -205,7 +212,64 @@ func checkMainnetMetering(t *testing.T, java *OracleClient) {
 			t.Fatal(err)
 		}
 	}
-	t.Logf("two disjoint controls -> factor=%d; held-out %s: base=%d penalty=%d total=%d (payer split and full historical state not tested)", factor, tx.TxID, oracle.EnergyUsageTotal-*oracle.EnergyPenaltyTotal, *oracle.EnergyPenaltyTotal, oracle.EnergyUsageTotal)
+	t.Logf("two disjoint controls -> factor=%d, ordered holdouts=%d; payer split and full historical state not tested", factor, count)
+}
+
+// Equal cycle labels deliberately avoid inventing history. Only the measured
+// factor is used; prior block usage is unknown, not asserted to be zero on-chain.
+func meterWorld(w *World, contract string, factor int64) {
+	w.DynamicEnergy = &resource.DynamicEnergyParams{CurrentCycle: 1}
+	w.ContractEnergy = map[string]resource.ContractEnergyState{contract: {UpdateCycle: 1, EnergyFactor: factor}}
+}
+
+func measureTransfer(t *testing.T, java *OracleClient, gw, jw World, c meteringCase, role string) (Execution, Execution, measuredTransfer) {
+	t.Helper()
+	got, err := Execute(gw, c.tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := measuredTransfer{TxID: c.tx.TxID, Role: role, Chain: reading(c.total, c.penalty), Go: reading(got.EnergyUsed, got.EnergyPenaltyTotal)}
+	var diffs []Divergence
+	diffLogs(&diffs, got.Logs, []LogEntry{c.event})
+	if got.Result != "SUCCESS" || row.Go != row.Chain || len(diffs) != 0 || got.ContractEnergy[c.tx.Contract].EnergyUsage != gw.ContractEnergy[c.tx.Contract].EnergyUsage+row.Chain.Base {
+		t.Fatalf("%s: metering or confirmed Transfer differs, chain=%+v go=%+v diffs=%+v", row.TxID, row.Chain, got, diffs)
+	}
+	var ref Execution
+	if java != nil {
+		ref, err = java.Execute(jw, c.tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Java = reading(ref.EnergyUsed, ref.EnergyPenaltyTotal)
+		if d := Diff(got, ref); len(d) != 0 {
+			t.Fatalf("%s: java-tron differential: %+v", row.TxID, d)
+		}
+	}
+	return got, ref, row
+}
+
+// These are successful zero-call-value direct transfers with no TRX side effects
+// besides the fee. The fee below is the engine's modeled fee, NOT a chain input.
+func advanceMeterWorld(t *testing.T, w *World, tx Tx, r Execution) {
+	t.Helper()
+	for key, slots := range r.StorageWrites {
+		acc, ok := w.Accounts[key]
+		if !ok || acc.Storage == nil {
+			t.Fatalf("unmodeled write address %s", key)
+		}
+		for k, v := range slots {
+			acc.Storage[k] = v
+		}
+	}
+	for k, v := range r.ContractEnergy {
+		w.ContractEnergy[k] = v
+	}
+	a := w.Accounts[tx.Owner]
+	if r.EnergyFee < 0 || a.Balance < r.EnergyFee {
+		t.Fatal("invalid modeled caller fee")
+	}
+	a.Balance -= r.EnergyFee
+	w.Accounts[tx.Owner] = a
 }
 
 // Publish a report only after the live JVM, Go engine and actuator assertions pass.
@@ -235,7 +299,7 @@ func writeMeteringReport(path string, value any) error {
 
 // The parameter is inferred from the DIFFERENCE between two other receipts;
 // neither the holdout receipt nor a presumed mainnet maximum factor is an input.
-func calibrateControls(t *testing.T, b replay.BlockFixture, pre *replay.PreState, holdout string, p meteringWitness) (int64, []meteringCase) {
+func calibrateControls(t *testing.T, b replay.BlockFixture, pre *replay.PreState, holdouts []string, p meteringWitness) (int64, []meteringCase) {
 	t.Helper()
 	if p.BlockNumber != b.Number || p.BlockID != b.BlockID || len(p.Controls) != 2 || p.Controls[0].TxID == p.Controls[1].TxID {
 		t.Fatal("invalid calibration block or controls")
@@ -251,7 +315,7 @@ func calibrateControls(t *testing.T, b replay.BlockFixture, pre *replay.PreState
 	var cases []meteringCase
 	var traces [2][]opcodePrice
 	for i, c := range p.Controls {
-		if c.TxID == holdout || c.Index < 0 || c.Index >= len(b.Transactions) || c.Result != "SUCCESS" || c.Amount <= 0 || c.EnergyPenaltyTotal < 0 || c.EnergyUsageTotal < c.EnergyPenaltyTotal {
+		if slices.Contains(holdouts, c.TxID) || c.Index < 0 || c.Index >= len(b.Transactions) || c.Result != "SUCCESS" || c.Amount <= 0 || c.EnergyPenaltyTotal < 0 || c.EnergyUsageTotal < c.EnergyPenaltyTotal {
 			t.Fatal("invalid or non-independent control")
 		}
 		tf := b.Transactions[c.Index]

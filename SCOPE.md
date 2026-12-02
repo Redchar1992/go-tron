@@ -11,16 +11,17 @@ This ledger describes the first verifiable milestone only. It is intentionally n
 - The independently fetched header of parent #86495207 hashes to the target's `parentHash`.
   `Manager.Start` is seeded with that header; no synthetic parent or trusted ID override is used.
   This does not check the parent's body, either witness signature, or earlier consensus history.
-- One selected USDT `TriggerSmartContract` (tx
-  `8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f3`) executes through the
-  actuator/TVM replay path. Result, return, Transfer event and base energy match the confirmed
-  receipt (64,285 total − 49,635 dynamic penalty = **14,650**). On the old zero-recipient
-  fixture Go used 29,650. This baseline run keeps the dynamic model off; the separate
-  held-out metering check below enables it and predicts the penalty without using this receipt.
-- All **207 other VM transactions** are listed as skipped in the report, not matched.
-  The remaining 348 non-VM transactions also contribute to the Merkle root, not the execution check.
-- Both storage writes agree with the pinned java-tron oracle (`a79693e4508c`) on the supplied
-  inputs. The recipient write has additional historical evidence; the sender write does not.
+- The raw [gettransactioninfobyblocknum](https://developers.tron.network/reference/gettransactioninfobyblocknum)
+  response is preserved byte-for-byte in a gzip companion. The loader verifies its SHA-256
+  and all 556 transaction IDs, positions, heights and timestamps; for 208 VM transactions it
+  also checks the outcome against the block-committed `ret` (201 SUCCESS, 7 OUT_OF_ENERGY).
+  An omitted penalty in a failed receipt is not an explicit measured zero. **Receipt coverage is not execution.**
+- The Manager/actuator/TVM replays three same-sender USDT transfers in order (indexes 1, 54
+  and 97). Result, return, event and base energy match their receipts. All six storage
+  writes agree with the independent holder ledger and the pinned java-tron reference.
+  Omitting the first transaction makes the next two post-balances diverge, even though the events still match.
+- The report lists the **205 other VM transactions** as skipped, not matched. The 348 native
+  transactions contribute to the root and receipt identity checks, not the local execution check.
 
 ### Held-out VM metering (not a payer bill or an archive snapshot)
 
@@ -36,14 +37,16 @@ enough tokens: exact balances or historical state roots for these controls are *
 |---|---:|---:|---:|
 | Positive recipient (#3, `f8cf76ff…`) | 14,650 | 49,635 | 64,285 |
 | Zero recipient (#4, `0fb94452…`) | 29,650 | 100,635 | 130,285 |
-| **Holdout** (#1, `8e3efb2b…`) | **14,650** | **49,635** | **64,285** |
+| Holdout (#1, `8e3efb2b…`) | 14,650 | 49,635 | 64,285 |
+| Holdout (#54, `1a8e2374…`) | 14,650 | 49,635 | 64,285 |
+| Holdout (#97, `2d4be362…`) | 29,650 | 100,635 | 130,285 |
 
 The two controls have the same traced PCs/opcodes with exactly one differently priced
 instruction: recipient SSTORE, 5,000 vs 20,000. The observed surcharge difference 51,000
 admits exactly one basis-point factor: `2f − floor(f/2) = 51,000`, hence **34,000**.
-Both the Go TVM and the pinned java-tron VM then execute all three with that factor;
-the production Go actuator also executes the holdout. Each instruction is rounded before
-summing. The JVM gate checks the actual clean reference revision, not just a version label.
+Go and the pinned JVM run both calibration controls in isolation, then each carries its **own**
+storage and usage forward across all three holdouts. The production Go actuator also executes
+the three signed holdouts on one DB. Each instruction is rounded before summing. The JVM gate checks the actual clean reference revision, not just a version label.
 The same-cycle label in this test is a normalization: it does **not** establish the historical
 cycle number, policy cap, accumulated usage, resource stakes or who paid. The two controls
 are not added to the whole-block Manager coverage count.
@@ -63,13 +66,23 @@ integer factor depends on unresolved JVM power rounding; this is **not** full go
 | Caller and contract TRX | Two [historical balance nodes](https://developers.tron.network/reference/getaccountbalance) queried with parent height **and hash**; the last-change block headers are also pinned. | 7,132,752,368,462 and 1,087,827,062,696 sun, respectively. No synthetic caller funds. |
 | Runtime bytecode | [USDT deployment transaction](https://tronscan.org/#/transaction/3b27180746e68744e5e2e981ae6fa54d502f2aa6e18b8a98824fd1a69069d55a) at #8418292. The test rehashes its raw transaction, derives the contract address from txID then owner, and checks the exact 14,945-byte legacy deployed suffix. | The constructor returned 14,689 bytes; replacing the stored runtime with just the returned bytes would drop 256 bytes. This is not a full deployment execution test. |
 | Recipient USDT mapping slot | [TRONSCAN daily balances](https://docs.tronscan.org/en/api/deep-analysis/holder-token-change-balance) and [confirmed Transfer history](https://docs.tronscan.org/en/api/transactions-and-transfers/token-trc20-transfers) for 2026-09-23 UTC. | Prior close 16,102 + earlier transfer 9,200 = 25,302 USDT before; 30,102 after. All 19 events reconcile to the closing 4,596. This is an indexer reconstruction, not an archive storage proof. |
+| Four holder mapping slots | [Confirmed ordered Transfer logs](https://developers.tron.network/reference/eth_getlogs) and two explicit UTC daily closes per address. Twenty contiguous block ranges bracket the day; the sender and three recipients appear at exactly three positions in the block's independent raw receipts. | Parent balances (six-decimal raw units): sender **58,659,506,932,253**; recipients **25,302,000,000**, **7,010,551,448**, and **0**. All 17,547 distinct log positions are pinned; transfers between tracked addresses are counted only once. The former latest sender value (**58,625,957,437,222**) was wrong. |
 
-Inputs and query provenance are in `test/differential/testdata/contract_block{,_inputs,_receiver,_metering}.json`.
+Inputs and query provenance are in `test/differential/testdata/contract_block{,_inputs,_receiver,_metering,_holders}.json`.
+The holder ledger also checks confirmed contract events for the whole UTC day: no Issue,
+Redeem, DestroyedBlackFunds, or Deprecate; a nonempty Transfer query on the target block
+serves as the positive control. A nonempty or incomplete admin-event page rejects this
+Transfer-only reconstruction. This is indexer/log evidence, not a storage Merkle proof. The checked-in
+CSV gzip and raw receipt gzip can be verified without network access.
 Captures are staged under `.cache/` by default; do not overwrite the regression sample with latest state.
 
 ```sh
 make contract-signoff        # offline: block, selected execution, input provenance, capture guards
 make oracle-contract-block  # independent JVM run; writes .cache/contract-signoff/mainnet-metering.json
+# Optional free, read-only network recapture; stages to .cache, not testdata:
+make capture-holder-ledger
+# To recapture a raw receipt companion, add --include-block-receipts to CAPTURE_ARGS
+# for make capture-contract-block; TRONGRID_BASE selects your historical FullNode /wallet.
 ```
 
 ## Explicitly unverified / deferred
@@ -77,22 +90,21 @@ make oracle-contract-block  # independent JVM run; writes .cache/contract-signof
 - The isolated metering check reproduces the dynamic penalty and VM total. Without the
   parent resource snapshot it does **not** sign off 64,284 caller energy, 1 origin energy,
   the full fee/bandwidth bill, or the actual persisted dynamic ContractState.
-- Sender USDT and remaining storage were read at `latest` during the original capture.
-  Missing storage reads can fall through to zero. No complete historical PreState, independent
-  sender post-state, whole-block execution or consensus equivalence is claimed. This sender
-  also transfers later in the same block (indexes 54 and 97): a block-end balance does not
-  by itself give the target's pre-transaction balance.
+- The sender and three recipient token balances now have historical evidence; other contract
+  storage from the original capture is still mixed with latest/missing inputs. Missing
+  storage can fall through to zero. No complete historical PreState, whole-block execution
+  or consensus equivalence is claimed.
 - Next gate: obtain a historical read set / state delta for parent #86495207 plus caller,
   origin and per-contract resource state. Verify reads at that height and in block order. An
   archive capture verifies the height and ID before and after its reads; never substitute
   head state or derive a billing parameter from the receipt under test.
 - To get the precise archive request list, run `go run ./cmd/gotron --contract-replay
   test/differential/testdata/contract_block.json` and inspect `storageReads`. The sample
-  requests seven distinct USDT slots. Four were not supplied: slots 3, 4, 10 (decimal), and
+  requests nine distinct USDT slots. Four were not supplied: slots 3, 4, 10 (decimal), and
   `1f2d7eca1188915f3e7db3aee762640e6188544712b06dcae697e9838476002d`. A supplied slot
-  is not automatically historical; query **all seven**. An anchored prestate that omits an
+  is not automatically historical; query **all nine** for an archive-backed sign-off. An anchored prestate that omits an
   observed slot is rejected. A zero exit on the mixed fixture means its **scoped checks**
-  passed; the report still lists `block:prestate`, the unverified bill and skipped IDs.
+  passed; the report still lists `block:prestate`, three unverified bills and the skipped IDs.
 
 ## Follow-up milestones
 

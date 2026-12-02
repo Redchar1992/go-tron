@@ -3,9 +3,9 @@
 A **Go implementation of a TRON full node**, protocol-compatible with the canonical Java node ([`tronprotocol/java-tron`](https://github.com/tronprotocol/java-tron)) — a client-diversity effort for the TRON network.
 
 > **Status:** block #86495208 has a reproducible **scoped** mainnet sign-off: all 556
-> transactions contribute to its verified root, but only **one of 208 contract transactions**
-> executes in that Manager replay. A separate held-out check uses two other transfers to
-> predict **14,650 base + 49,635 penalty = 64,285 energy** in Go and pinned java-tron.
+> transactions reproduce the block root and match the ordered receipt archive. The Manager replays **three of
+> 208 contract transactions** in block order. Their six token balance writes match an
+> independent historical ledger; Go and pinned java-tron agree on the VM energy for all three.
 > Full historical execution and the payer fee split are **not signed off**; see [scope](SCOPE.md).
 > The first persistence slice is available too: a clean `Node.Stop`
 > flushes applied state and the canonical head, and a subsequent start restores both. Live
@@ -33,7 +33,7 @@ internal/       types, crypto, address, db, state, actuator, tvm, consensus, nod
 test/           differential replay harness + vectors
 ```
 
-## Verified slice: one transaction in a real mainnet contract block
+## Verified slice: three ordered transactions in a real mainnet contract block
 
 The first acceptance slice is kept offline and reproducible:
 
@@ -46,13 +46,14 @@ go run ./cmd/gotron --contract-replay test/differential/testdata/contract_block.
 `test/differential/testdata/contract_block.json` contains the complete transaction list for a
 mainnet block. The test recomputes every transaction Merkle leaf (including modern transaction
 `ret` fields), checks the block id and transaction root, links the block to its captured parent
-header (rehashing it independently), and executes the selected USDT `TriggerSmartContract`
-through `Manager`/TVM. Result, return, event and **base energy** match the confirmed receipt:
-64,285 total minus 49,635 dynamic penalty = **14,650**. The recipient balance is independently
-reconstructed as 25,302 → 30,102 USDT; the VM code is tied to the original deployment, and both
-native TRX balances come from historical parent-height traces. The two storage writes agree with
-java-tron **on the supplied inputs**. Sender token storage, the complete historical read set,
-the penalty calculation and who actually pays still need independent verification.
+header (rehashing it independently), and binds 556 archived receipts to the same transaction
+order. The block contains **201 successful and 7 out-of-energy VM receipts**; those are
+on-chain outcomes, not 208 local executions. The Manager actually executes the shared
+USDT sender's transfers at zero-based indexes **1, 54 and 97**, against one state.
+Results, returns, events and base energy match all three receipts; the six ordered storage
+writes match four independently reconciled historical token balances. Two separate controls
+predict VM totals of **64,285, 64,285 and 130,285** (including dynamic penalties) in both
+Go and pinned java-tron. The full account/resource prestate and payer split remain unverified.
 
 The Java cross-check is intentionally gated because it starts Gradle/JDK tooling:
 

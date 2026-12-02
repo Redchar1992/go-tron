@@ -84,13 +84,17 @@ func requireMainnetReference(t testing.TB, client *OracleClient) {
 }
 
 func contractBlockOracleInput(f *replay.ContractBlockFixture) (World, Tx, replay.Receipt, error) {
+	if len(f.Scope.ContractTxIDs) == 0 {
+		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("no scoped transaction")
+	}
+	return contractBlockOracleInputFor(f, f.Scope.ContractTxIDs[0])
+}
+
+func contractBlockOracleInputFor(f *replay.ContractBlockFixture, target string) (World, Tx, replay.Receipt, error) {
 	if f.PreState == nil {
 		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("contract fixture has no prestate")
 	}
-	if len(f.Scope.ContractTxIDs) != 1 {
-		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("want exactly one scoped contract tx, got %d", len(f.Scope.ContractTxIDs))
-	}
-	target := strings.TrimPrefix(strings.TrimPrefix(f.Scope.ContractTxIDs[0], "0x"), "0X")
+	target = strings.TrimPrefix(strings.TrimPrefix(target, "0x"), "0X")
 	var fixtureTx replay.TxFixture
 	found := false
 	for _, candidate := range f.Block.Transactions {
@@ -163,14 +167,19 @@ func contractBlockOracleInput(f *replay.ContractBlockFixture) (World, Tx, replay
 	}
 	feeLimit := full.GetRawData().GetFeeLimit()
 	tx := Tx{
-		Type:     "TriggerSmartContract",
-		Owner:    hex.EncodeToString(trigger.GetOwnerAddress()),
-		Contract: hex.EncodeToString(trigger.GetContractAddress()),
-		Data:     hex.EncodeToString(trigger.GetData()),
-		FeeLimit: feeLimit,
-		TxID:     target,
+		Type:      "TriggerSmartContract",
+		Owner:     hex.EncodeToString(trigger.GetOwnerAddress()),
+		Contract:  hex.EncodeToString(trigger.GetContractAddress()),
+		CallValue: trigger.GetCallValue(),
+		Data:      hex.EncodeToString(trigger.GetData()),
+		FeeLimit:  feeLimit,
+		TxID:      target,
 	}
-	receipt, ok := receiptForContractID(f.Receipts, target)
+	receipts, _, err := f.ResolvedReceipts()
+	if err != nil {
+		return World{}, Tx{}, replay.Receipt{}, err
+	}
+	receipt, ok := receiptForContractID(receipts, target)
 	if !ok {
 		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("no receipt for scoped tx %s", target)
 	}

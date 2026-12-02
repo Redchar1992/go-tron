@@ -1,0 +1,314 @@
+package differential
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/big"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/Redchar1992/go-tron/internal/address"
+	"github.com/Redchar1992/go-tron/internal/crypto"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/replay"
+)
+
+type ledgerRange struct{ FromBlock, ToBlock, FromCount, ToCount int64 }
+type ledgerAnchor struct {
+	Number, Timestamp int64
+	BlockID           string
+}
+type holderStatement struct{ Address, Hex, Opening, Closing, Source string }
+type ledgerEventCheck struct {
+	Name, Source string
+	Count        *int
+	HasNext      *bool
+	TxIDs        []string
+}
+
+type holderLedger struct {
+	NonTransferChecks             []ledgerEventCheck
+	SchemaVersion, Rows           int
+	RPC, Token, Topic0, CSVSHA256 string
+	DayStart                      int64
+	Anchors                       []ledgerAnchor
+	Holders                       []holderStatement
+	Ranges                        []ledgerRange
+}
+
+func uintAmount(t *testing.T, s string) *big.Int {
+	t.Helper()
+	v, ok := new(big.Int).SetString(s, 10)
+	if !ok || v.Sign() < 0 || v.BitLen() > 256 || v.String() != s {
+		t.Fatalf("invalid decimal uint256 %q", s)
+	}
+	return v
+}
+
+func holderSlot(a address.Address) string {
+	var key [64]byte // mapping(address => uint256) at slot zero
+	copy(key[12:32], a.Hash())
+	return hex.EncodeToString(crypto.Keccak256(key[:]))
+}
+
+type holderTransfer struct {
+	txIndex                int
+	txID, from, to, amount string
+}
+
+// The second source is the full block's TransactionInfo, not the log projection.
+// Use the ordinal across ALL logs, not the index within one transaction.
+func confirmedTransfers(t *testing.T, f *replay.ContractBlockFixture, receipts map[string]replay.Receipt, token address.Address, topic string, holders map[string]string) map[int64]holderTransfer {
+	t.Helper()
+	out := map[int64]holderTransfer{}
+	var pos int64
+	for i, tf := range f.Block.Transactions {
+		for _, l := range receipts[tf.TxID].Logs {
+			at := pos
+			pos++
+			if l.Address != hex.EncodeToString(token.Hash()) || len(l.Topics) == 0 || l.Topics[0] != topic {
+				continue
+			}
+			if len(l.Topics) != 3 || len(l.Topics[1]) != 64 || len(l.Topics[2]) != 64 {
+				t.Fatal("malformed Transfer topics")
+			}
+			from, to := l.Topics[1][24:], l.Topics[2][24:]
+			if holders[from] == "" && holders[to] == "" {
+				continue
+			}
+			amount, ok := new(big.Int).SetString(l.Data, 16)
+			if !ok || len(l.Data) != 64 {
+				t.Fatal("malformed Transfer amount")
+			}
+			tx, err := tf.BuildTx()
+			if err != nil {
+				t.Fatal(err)
+			}
+			es := tx.GetRawData().GetContract()
+			var call core.TriggerSmartContract
+			if len(es) != 1 || es[0].GetType() != core.Transaction_Contract_TriggerSmartContract || es[0].GetParameter().UnmarshalTo(&call) != nil {
+				t.Fatal("not a direct token call")
+			}
+			data := call.GetData()
+			if !bytes.Equal(call.GetContractAddress(), token.Bytes()) || hex.EncodeToString(call.GetOwnerAddress()) != "41"+from || call.GetCallValue() != 0 ||
+				len(data) != 68 || hex.EncodeToString(data[:4]) != "a9059cbb" || !bytes.Equal(data[4:15], make([]byte, 11)) || (data[15] != 0 && data[15] != address.Prefix) || hex.EncodeToString(data[16:36]) != to || hex.EncodeToString(data[36:]) != l.Data {
+				t.Fatalf("signed transaction %d disagrees with Transfer", i)
+			}
+			out[at] = holderTransfer{i, tf.TxID, from, to, amount.String()}
+		}
+	}
+	return out
+}
+
+// Reconstruct both ends of the UTC day, all four parent balances (including
+// known zero), and all six per-tx writes without consulting either VM's output.
+func TestMainnetContractBlockHolderLedger(t *testing.T) {
+	const day = 86400
+	f, err := replay.LoadContractBlock("testdata/contract_block.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("testdata/contract_block_holders.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m holderLedger
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	topic := hex.EncodeToString(crypto.Keccak256([]byte("Transfer(address,address,uint256)")))
+	if m.SchemaVersion != 1 || f.PreState == nil || f.ParentHeader == nil || len(m.Anchors) != 4 || len(m.Holders) != 4 || len(m.Ranges) == 0 || m.Topic0 != topic || m.RPC != "https://api.trongrid.io/jsonrpc" {
+		t.Fatal("missing ledger metadata")
+	}
+	first, p, h, last := m.Anchors[0], m.Anchors[1], m.Anchors[2], m.Anchors[3]
+	if m.DayStart != f.Block.Timestamp/(1000*day)*day || first.Timestamp >= m.DayStart || last.Timestamp < m.DayStart+day || first.Number >= p.Number || last.Number <= h.Number ||
+		p.Number != f.Block.Number-1 || p.BlockID != f.Block.ParentHash || p.Timestamp*1000 != f.ParentHeader.Timestamp ||
+		h.Number != f.Block.Number || h.BlockID != f.Block.BlockID || h.Timestamp*1000 != f.Block.Timestamp {
+		t.Fatal("wrong UTC day or fork anchors")
+	}
+	token, err := address.FromBase58(m.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slots := map[string]string{}
+	bal := map[string]*big.Int{}
+	for _, s := range m.Holders {
+		a, err := address.FromBase58(s.Address)
+		wantSource := fmt.Sprintf("https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=%s&tokenAddress=%s&endTime=%d", s.Address, m.Token, (m.DayStart+day)*1000-1)
+		if err != nil || a.Hex() != s.Hex || s.Source != wantSource {
+			t.Fatalf("invalid holder statement %s", s.Address)
+		}
+		key := hex.EncodeToString(a.Hash())
+		if slots[key] != "" {
+			t.Fatal("duplicate ledger holder")
+		}
+		slots[key], bal[key] = holderSlot(a), uintAmount(t, s.Opening)
+	}
+	next := first.Number
+	for _, r := range m.Ranges {
+		if r.FromBlock != next || r.ToBlock < r.FromBlock || r.FromCount < 0 || r.ToCount < 0 {
+			t.Fatal("incomplete ledger range")
+		}
+		next = r.ToBlock + 1
+	}
+	if next != last.Number+1 {
+		t.Fatal("truncated ledger window")
+	}
+	receipts, cov, err := f.ResolvedReceipts()
+	if err != nil || cov == nil || cov.Transactions != len(f.Block.Transactions) {
+		t.Fatalf("no complete receipt archive: %v", err)
+	}
+	// Confirm four potentially balance-changing/migration events were absent
+	// during the full UTC day. An empty API across all queries proves nothing:
+	// the positive control must match two actual Transfer receipts in this block.
+	events := []string{"Transfer", "DestroyedBlackFunds", "Issue", "Redeem", "Deprecate"}
+	if len(m.NonTransferChecks) != len(events) {
+		t.Fatal("missing non-transfer balance checks")
+	}
+	for i, c := range m.NonTransferChecks {
+		start, end, limit := m.DayStart*1000, (m.DayStart+day)*1000-1, 200
+		if i == 0 {
+			start, end, limit = f.Block.Timestamp, f.Block.Timestamp, 2
+		}
+		wantURL := fmt.Sprintf("https://api.trongrid.io/v1/contracts/%s/events?only_confirmed=true&event_name=%s&min_block_timestamp=%d&max_block_timestamp=%d&limit=%d&order_by=block_timestamp%%2Casc", m.Token, events[i], start, end, limit)
+		if c.Name != events[i] || c.Source != wantURL || c.Count == nil || c.HasNext == nil || c.TxIDs == nil || *c.Count != len(c.TxIDs) {
+			t.Fatalf("missing named event evidence %s", events[i])
+		}
+		if i != 0 {
+			if *c.Count != 0 || *c.HasNext {
+				t.Fatalf("unmodeled %s or incomplete result page", c.Name)
+			}
+			continue
+		}
+		if !slices.Equal(c.TxIDs, []string{f.Block.Transactions[1].TxID, f.Block.Transactions[3].TxID}) {
+			t.Fatal("positive historical event control missing")
+		}
+		for _, id := range c.TxIDs {
+			logs := receipts[id].Logs
+			if len(logs) != 1 || logs[0].Address != hex.EncodeToString(token.Hash()) || len(logs[0].Topics) != 3 || logs[0].Topics[0] != topic {
+				t.Fatal("positive control not confirmed in receipt archive")
+			}
+		}
+	}
+	touches := confirmedTransfers(t, f, receipts, token, topic, slots)
+	file, err := os.Open("testdata/contract_block_holders.csv.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	z, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	digest := sha256.New()
+	rows := csv.NewReader(io.TeeReader(z, digest))
+	head, err := rows.Read()
+	if err != nil || strings.Join(head, ",") != "height,timestampSeconds,blockID,transactionIndex,logIndex,txID,from,to,rawAmount" {
+		t.Fatal("wrong capture schema")
+	}
+	numeric := func(s string) int64 {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 {
+			t.Fatalf("invalid ordinal: %q", s)
+		}
+		return n
+	}
+	hexLen := func(s string, n int) bool {
+		b, e := hex.DecodeString(s)
+		return e == nil && len(b) == n && hex.EncodeToString(b) == s
+	}
+	count, part := 0, 0
+	var prevH, prevTS, prevTx, prevPos int64
+	var prevBlock string
+	rangeCounts := make([][2]int64, len(m.Ranges))
+	var ids []string
+	var indices []int
+	for {
+		row, err := rows.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		count++
+		n, ts, bid, ti, li := numeric(row[0]), numeric(row[1]), row[2], numeric(row[3]), numeric(row[4])
+		from, to := row[6], row[7]
+		amount := uintAmount(t, row[8])
+		if !hexLen(bid, 32) || !strings.HasPrefix(bid, fmt.Sprintf("%016x", n)) || !hexLen(row[5], 32) || !hexLen(from, 20) || !hexLen(to, 20) ||
+			n < first.Number || n > last.Number || ts < first.Timestamp || ts > last.Timestamp || n < prevH || (n == prevH && (li <= prevPos || ti < prevTx || ts != prevTS || bid != prevBlock)) || (n > prevH && ts <= prevTS) {
+			t.Fatalf("wrong block/time/order at row %d", count)
+		}
+		prevH, prevTS, prevBlock, prevTx, prevPos = n, ts, bid, ti, li
+		for n > m.Ranges[part].ToBlock {
+			part++
+		}
+		if slots[from] != "" {
+			rangeCounts[part][0]++
+		}
+		if slots[to] != "" {
+			rangeCounts[part][1]++
+		}
+		if slots[from] == "" && slots[to] == "" {
+			t.Fatal("unrelated Transfer in holder ledger")
+		}
+		if ts < m.DayStart || ts >= m.DayStart+day {
+			continue
+		}
+		if n == h.Number && len(ids) == 0 {
+			for key, slot := range slots {
+				got, known := f.PreState.Accounts[token.Hex()].Storage[slot]
+				if !known || got != fmt.Sprintf("%064x", bal[key]) {
+					t.Fatalf("parent balance %s: got %q, want %d", key, got, bal[key])
+				}
+			}
+		}
+		if v := bal[from]; v != nil {
+			v.Sub(v, amount)
+		}
+		if v := bal[to]; v != nil {
+			v.Add(v, amount)
+		}
+		for _, v := range bal {
+			if v.Sign() < 0 || v.BitLen() > 256 {
+				t.Fatal("uint256 ledger out of range")
+			}
+		}
+		if n == h.Number {
+			want, ok := touches[li]
+			if !ok || bid != h.BlockID || ts != h.Timestamp || want != (holderTransfer{int(ti), row[5], from, to, row[8]}) || bal[from] == nil || bal[to] == nil {
+				t.Fatalf("unmatched confirmed log %d", li)
+			}
+			delete(touches, li)
+			writes := receipts[want.txID].StorageWrites
+			if len(writes) != 1 || len(writes[token.Hex()]) != 2 || writes[token.Hex()][slots[from]] != fmt.Sprintf("%064x", bal[from]) || writes[token.Hex()][slots[to]] != fmt.Sprintf("%064x", bal[to]) {
+				t.Fatalf("transfer %d: expected sender/recipient writes absent or incorrect", ti)
+			}
+			ids, indices = append(ids, want.txID), append(indices, int(ti))
+		}
+	}
+	for i, r := range m.Ranges {
+		if rangeCounts[i] != [2]int64{r.FromCount, r.ToCount} {
+			t.Fatalf("log coverage mismatch at %d", r.FromBlock)
+		}
+	}
+	if len(touches) != 0 || !slices.Equal(indices, []int{1, 54, 97}) || !slices.Equal(ids, f.Scope.ContractTxIDs) || count != m.Rows || fmt.Sprintf("%x", digest.Sum(nil)) != m.CSVSHA256 {
+		t.Fatal("missing, modified or unexpected holder activity")
+	}
+	for _, s := range m.Holders {
+		if bal[s.Hex[2:]].Cmp(uintAmount(t, s.Closing)) != 0 {
+			t.Fatalf("did not reconcile independent close for %s", s.Address)
+		}
+	}
+	t.Logf("%d confirmed log positions; four parent balances and both UTC closes reconcile, checked signed transactions %v and six ordered storage writes", count, indices)
+}

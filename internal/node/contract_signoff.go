@@ -148,8 +148,13 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		})
 	}
 
-	oracle := make(map[string]replay.Receipt, len(f.Receipts))
-	for key, receipt := range f.Receipts {
+	entries, coverage, err := f.ResolvedReceipts()
+	if err != nil {
+		return report, err
+	}
+	report.ReceiptOracle = coverage
+	oracle := make(map[string]replay.Receipt, len(entries))
+	for key, receipt := range entries {
 		id, err := normalizeID(key)
 		if err != nil {
 			return report, fmt.Errorf("node: invalid oracle tx id %q: %w", key, err)

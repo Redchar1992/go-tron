@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "receiptArchiveSHA256": "ed9119f9a3be29ea55a61ef96629ad944c09a4258e67deb22f81aedae86758a6",
   "network": "mainnet",
   "capturedAt": "2026-09-23T10:07:00Z",
   "source": {
@@ -7,11 +8,13 @@
     "blockTag": "mixed",
     "blockNumber": 86495208,
     "blockID": "000000000527cfe8b6a608a53f567089b3792c7124280028ca61273a5c7a4eeb",
-    "note": "Mixed-provenance fixture: runtime bound to deployment transaction; both native balances from parent-height traces; recipient USDT slot reconstructed from historical balances/events. Sender token slot and other storage inputs still originate from latest at initial capture. No complete historical PreState or ChainState.",
+    "note": "Mixed-provenance fixture: deployment-bound runtime and parent native balance traces. The historical token balances of the shared sender and three recipients are reconstructed from confirmed ordered Transfer logs and two independent daily closes per holder. Other storage and raw fee/resource inputs are not fully archived; no complete historical PreState or ChainState.",
     "parentHeaderEndpoint": "https://api.trongrid.io/wallet/getblock",
     "receiptEndpoint": "https://api.trongrid.io/walletsolidity/gettransactioninfobyid",
+    "bulkReceiptEndpoint": "http://13.228.119.63:8090/wallet/gettransactioninfobyblocknum",
     "recipientEvidence": "contract_block_receiver.json",
-    "historicalInputs": "contract_block_inputs.json"
+    "historicalInputs": "contract_block_inputs.json",
+    "holderEvidence": "contract_block_holders.json"
   },
   "parentHeader": {
     "number": 86495207,
@@ -7299,11 +7302,27 @@
       ],
       "storageWrites": {
         "41a614f803b6fd780986a42c78ec9c7f77e6ded13c": {
-          "9394a60b133629284ac9eedff59153fab66f44a29c82ff14810c9c98552d1b88": "00000000000000000000000000000000000000000000000000003550cd43ef26",
+          "9394a60b133629284ac9eedff59153fab66f44a29c82ff14810c9c98552d1b88": "000000000000000000000000000000000000000000000000000035589cf89a1d",
           "c78c94e4fde2a78b6b8aabca75d379f3d629275cddc06ef3d80efcc4077277a3": "0000000000000000000000000000000000000000000000000000000702381180"
         }
       },
       "energyPenaltyTotal": 49635
+    },
+    "1a8e23749b17bedc17dde5a8cc789cb4ce0911a81c7b0e3c64c86244d29ebe6d": {
+      "storageWrites": {
+        "41a614f803b6fd780986a42c78ec9c7f77e6ded13c": {
+          "9394a60b133629284ac9eedff59153fab66f44a29c82ff14810c9c98552d1b88": "00000000000000000000000000000000000000000000000000003558615dd01d",
+          "29e7b4b3ba1e31f914219eec2ff1e966ecdbb65f364383c197916b08b9872695": "00000000000000000000000000000000000000000000000000000001dd775098"
+        }
+      }
+    },
+    "2d4be3621de1794bb741cdb50b4fcad3b7053440ce71b9d3f9a9953ee8fdb377": {
+      "storageWrites": {
+        "41a614f803b6fd780986a42c78ec9c7f77e6ded13c": {
+          "9394a60b133629284ac9eedff59153fab66f44a29c82ff14810c9c98552d1b88": "00000000000000000000000000000000000000000000000000003558487b362a",
+          "d75c437e9182d7f269db574c00dffad443329742ffd13021d05f000e1793ef50": "0000000000000000000000000000000000000000000000000000000018e299f3"
+        }
+      }
     }
   },
   "prestate": {
@@ -7318,8 +7337,10 @@
           "0000000000000000000000000000000000000000000000000000000000000005": "5465746865722055534400000000000000000000000000000000000000000014",
           "0000000000000000000000000000000000000000000000000000000000000006": "5553445400000000000000000000000000000000000000000000000000000008",
           "0000000000000000000000000000000000000000000000000000000000000007": "0000000000000000000000000000000000000000000000000000000000000006",
-          "9394a60b133629284ac9eedff59153fab66f44a29c82ff14810c9c98552d1b88": "00000000000000000000000000000000000000000000000000003551eb5e1f26",
-          "c78c94e4fde2a78b6b8aabca75d379f3d629275cddc06ef3d80efcc4077277a3": "00000000000000000000000000000000000000000000000000000005e41de180"
+          "9394a60b133629284ac9eedff59153fab66f44a29c82ff14810c9c98552d1b88": "00000000000000000000000000000000000000000000000000003559bb12ca1d",
+          "c78c94e4fde2a78b6b8aabca75d379f3d629275cddc06ef3d80efcc4077277a3": "00000000000000000000000000000000000000000000000000000005e41de180",
+          "d75c437e9182d7f269db574c00dffad443329742ffd13021d05f000e1793ef50": "0000000000000000000000000000000000000000000000000000000000000000",
+          "29e7b4b3ba1e31f914219eec2ff1e966ecdbb65f364383c197916b08b9872695": "00000000000000000000000000000000000000000000000000000001a1dc8698"
         },
         "balance": 1087827062696
       }
@@ -7327,7 +7348,9 @@
   },
   "scope": {
     "contractTxIDs": [
-      "8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f3"
+      "8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f3",
+      "1a8e23749b17bedc17dde5a8cc789cb4ce0911a81c7b0e3c64c86244d29ebe6d",
+      "2d4be3621de1794bb741cdb50b4fcad3b7053440ce71b9d3f9a9953ee8fdb377"
     ],
     "compareEnergy": false,
     "compareReturn": true,

@@ -9,23 +9,25 @@ import (
 
 // ContractBlockFixture is the offline, auditable input for the first real-mainnet
 // contract-block sign-off.  Block contains the complete serialized transaction list (so the
-// txTrieRoot and block id are recomputed, never trusted); Receipts carries the oracle values
-// returned by gettransactioninfobyid for the contract transactions selected by Scope.
+// txTrieRoot and block id are recomputed, never trusted). A pinned block-receipt companion
+// provides all VM oracles; Receipts may add historical storage deltas or standalone RPC receipts.
 //
 // PreState can be partial for scoped execution. Full energy comparison also requires
 // parent-anchored account and resource snapshots. A passing comparison is not proof that
 // all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
-	SchemaVersion int                      `json:"schemaVersion"`
-	Network       string                   `json:"network"`
-	CapturedAt    string                   `json:"capturedAt,omitempty"`
-	ParentHeader  *BlockFixture            `json:"parentHeader"` // captured independently; no parent transactions needed
-	Block         BlockFixture             `json:"block"`
-	Receipts      map[string]Receipt       `json:"receipts"`
-	PreState      *PreState                `json:"prestate,omitempty"`
-	DynamicEnergy *DynamicEnergyCheckpoint `json:"dynamicEnergy,omitempty"`
-	ChainState    *ChainState              `json:"chainstate,omitempty"`
-	Scope         ContractBlockScope       `json:"scope"`
+	SchemaVersion        int                      `json:"schemaVersion"`
+	ReceiptArchiveSHA256 string                   `json:"receiptArchiveSHA256,omitempty"`
+	blockInfos           []blockInfo              // loaded only from the pinned companion; never a source of VM state
+	Network              string                   `json:"network"`
+	CapturedAt           string                   `json:"capturedAt,omitempty"`
+	ParentHeader         *BlockFixture            `json:"parentHeader"` // captured independently; no parent transactions needed
+	Block                BlockFixture             `json:"block"`
+	Receipts             map[string]Receipt       `json:"receipts"`
+	PreState             *PreState                `json:"prestate,omitempty"`
+	DynamicEnergy        *DynamicEnergyCheckpoint `json:"dynamicEnergy,omitempty"`
+	ChainState           *ChainState              `json:"chainstate,omitempty"`
+	Scope                ContractBlockScope       `json:"scope"`
 }
 
 // ContractBlockScope controls which execution dimensions are asserted.  Result/return/log
@@ -79,6 +81,7 @@ type ContractBlockReport struct {
 	PreStateAnchorMatched bool                 `json:"preStateAnchorMatched"`
 	StorageReads          []StorageRead        `json:"storageReads,omitempty"`
 	BlockTransactions     int                  `json:"blockTransactions"`
+	ReceiptOracle         *ReceiptCoverage     `json:"receiptOracle,omitempty"`
 	ContractTxs           int                  `json:"contractTxs"`
 	SkippedContractTxIDs  []string             `json:"skippedContractTxIDs,omitempty"` // part of the root, not executed
 	Checked               int                  `json:"checked"`
@@ -113,6 +116,15 @@ func LoadContractBlock(path string) (*ContractBlockFixture, error) {
 	}
 	if f.Receipts == nil {
 		f.Receipts = map[string]Receipt{}
+	}
+	if f.ReceiptArchiveSHA256 != "" {
+		if err := validateBulkOverlays(raw); err != nil {
+			return nil, err
+		}
+		f.blockInfos, err = loadReceiptArchive(path, f.ReceiptArchiveSHA256)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &f, nil
 }

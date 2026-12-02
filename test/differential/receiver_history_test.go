@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/Redchar1992/go-tron/internal/address"
@@ -43,10 +44,10 @@ func TestMainnetContractBlockReceiverHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	const day = 86_400_000
-	if len(f.Scope.ContractTxIDs) != 1 || h.Closing.DayStart != (f.Block.Timestamp/day)*day || h.Opening.DayStart != h.Closing.DayStart-day {
+	const id = "8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f3"
+	if !slices.Contains(f.Scope.ContractTxIDs, id) || h.Closing.DayStart != (f.Block.Timestamp/day)*day || h.Opening.DayStart != h.Closing.DayStart-day {
 		t.Fatal("history is not anchored to the scoped transaction's UTC day")
 	}
-	id := f.Scope.ContractTxIDs[0]
 	r := f.Receipts[id]
 	if r.ContractAddress != token.Hex() || len(r.Logs) != 1 || len(r.Logs[0].Topics) != 3 {
 		t.Fatal("not the expected token/event")

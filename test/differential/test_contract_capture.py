@@ -1,9 +1,16 @@
 """Offline capture guards: fixture identity and evidence, not network availability."""
+import gzip
+import hashlib
+import json
+import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import capture_archive_prestate as archive
 import capture_contract_block as capture
+import capture_holder_ledger as ledger
+from urllib.parse import parse_qs, urlsplit
 
 
 class CaptureTest(unittest.TestCase):
@@ -22,6 +29,22 @@ class CaptureTest(unittest.TestCase):
                 capture.receipt_fixture({**info, **change}, header, tx_id)
         del info["receipt"]["energy_penalty_total"]
         self.assertNotIn("energyPenaltyTotal", capture.receipt_fixture(info, header, tx_id))
+
+    def test_bulk_companion_requires_exact_order_and_preserves_source(self):
+        ids = [hashlib.sha256(bytes([i])).hexdigest() for i in (1, 2)]
+        block = {"blockID": "ab"*32, "block_header": {"raw_data": {"number": 8, "timestamp": 9}},
+                 "transactions": [{"txID": t, "raw_data_hex": f"{i:02x}"} for i, t in enumerate(ids, 1)]}
+        rows = [{"id": t, "blockNumber": 8, "blockTimeStamp": 9, "receipt": {}} for t in ids]
+        with tempfile.TemporaryDirectory() as d:
+            output = Path(d)/"block.json"
+            for bad in (rows[:1], rows[::-1], rows+[rows[0]], [rows[0],rows[0]]):
+                with self.assertRaises(ValueError):
+                    capture.save_bulk_receipts(json.dumps(bad).encode(), block, output)
+            payload = json.dumps(rows).encode()
+            self.assertEqual(capture.save_bulk_receipts(payload, block, output), hashlib.sha256(payload).hexdigest())
+            self.assertEqual(gzip.decompress(output.with_suffix(".receipts.json.gz").read_bytes()), payload)
+            with self.assertRaises(ValueError):
+                capture.save_bulk_receipts(payload+b" ", block, output)
 
     def test_dynamic_inputs_do_not_substitute_receipt_or_implicit_zero(self):
         parent = {"number": 20, "blockID": "ab" * 32}
@@ -52,6 +75,46 @@ class CaptureTest(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             archive.check_anchor("mock", 20, expected)
                     rpc.assert_called_once_with("mock", "eth_getBlockByNumber", ["0x14", False])
+
+    def test_holder_cache_rejects_errors_and_replays_without_network(self):
+        rpc = {"jsonrpc": "2.0", "id": 1, "method": "eth_getLogs", "params": []}
+        with tempfile.TemporaryDirectory() as d:
+            cache = ledger.Cache(Path(d), False)
+            with self.assertRaisesRegex(ValueError, "cache miss"):
+                cache.read(ledger.RPC, rpc)
+            cache.fetch = True
+            for payload in (b'{"id":1,"error":{"code":1}}', b'{"id":1,"result":'):
+                with patch.object(cache, "fetch_bytes", return_value=payload), self.assertRaises(ValueError):
+                    cache.read(ledger.RPC, rpc)
+                self.assertEqual(list(Path(d).iterdir()), [])
+            with patch.object(cache, "fetch_bytes", return_value=b'{"id":1,"result":[]}'):
+                self.assertEqual(cache.read(ledger.RPC, rpc), [])
+            self.assertEqual(ledger.Cache(Path(d), False).read(ledger.RPC, rpc), [])
+
+    def test_holder_ledger_refuses_incomplete_or_nontransfer_activity(self):
+        block = {"number": 20, "timestamp": 60000, "transactions": [{"txID": "aa" * 32}]}
+        row = {"block_number": 20, "block_timestamp": 60000, "event_name": "Transfer",
+               "contract_address": ledger.TOKEN, "transaction_id": "aa" * 32}
+
+        def reply(url):
+            name = parse_qs(urlsplit(url).query)["event_name"][0]
+            rows = [row] if name == "Transfer" else []
+            return {"data": rows, "success": True, "meta": {"page_size": len(rows)}}
+
+        checks = ledger.nontransfer_checks(Mock(read=reply), block, 0)
+        self.assertEqual([c["count"] for c in checks], [1, 0, 0, 0, 0])
+        for name, bad in (
+                ("Transfer", {"data": [], "success": True, "meta": {"page_size": 0}}),
+                ("Transfer", {"data": [{**row, "block_number": 19}], "success": True, "meta": {"page_size": 1}}),
+                ("Transfer", {"data": [{**row, "block_number": 21}], "success": True, "meta": {"page_size": 1}}),
+                ("Issue", {"data": [{}], "success": True, "meta": {"page_size": 1}}),
+                ("Redeem", {"data": [], "success": True, "meta": {"page_size": 0, "fingerprint": "next"}}),
+                ("Deprecate", {"data": [], "success": False, "meta": {"page_size": 0}}),
+                ("DestroyedBlackFunds", {"data": [], "success": True, "meta": {}})):
+            def invalid(url):
+                return bad if parse_qs(urlsplit(url).query)["event_name"] == [name] else reply(url)
+            with self.subTest(name=name, body=bad), self.assertRaises(ValueError):
+                ledger.nontransfer_checks(Mock(read=invalid), block, 0)
 
     def test_archive_does_not_turn_missing_words_into_zero_or_truncate(self):
         for length in (63, 64):

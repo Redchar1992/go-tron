@@ -24,22 +24,28 @@ gateway.  Network capture is deliberately separate from the offline Go test.
 """
 
 import argparse
+import gzip
+import hashlib
 import json
 import os
 import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 
 
 BASE = os.environ.get("TRONGRID_BASE", "https://api.trongrid.io/wallet").rstrip("/")
 DEFAULT_OUTPUT = os.path.join(os.path.dirname(__file__), "..", "..", ".cache", "contract_block.capture.json")
 
 
-def call(endpoint, payload):
-    output = subprocess.check_output([
-        "curl", "-fsS", "--max-time", "60", "-X", "POST", f"{BASE}/{endpoint}",
+def call_bytes(endpoint, payload):
+    return subprocess.check_output([
+        "curl", "-fsS", "--max-time", "60", "--max-filesize", str(32 << 20), "-X", "POST", f"{BASE}/{endpoint}",
         "-H", "Content-Type: application/json", "-d", json.dumps(payload),
     ])
-    response = json.loads(output)
+
+
+def call(endpoint, payload):
+    response = json.loads(call_bytes(endpoint, payload))
     if response.get("Error") or response.get("error"):
         raise RuntimeError(f"{endpoint} failed: {response}")
     return response
@@ -129,6 +135,31 @@ def receipt_fixture(info, header, tx_id):
     }
 
 
+def save_bulk_receipts(payload, block, output):
+    rows = json.loads(payload)
+    txs, header = block["transactions"], header_fixture(block)
+    if not isinstance(rows, list) or len(rows) != len(txs) or not rows:
+        raise ValueError("one ordered receipt per block transaction required")
+    seen = set()
+    for i, (row, tx) in enumerate(zip(rows, txs)):
+        tx_id = hashlib.sha256(bytes.fromhex(tx["raw_data_hex"])).hexdigest()
+        if (not isinstance(row, dict) or row.get("id") != tx_id or tx["txID"] != tx_id or tx_id in seen or
+                row.get("blockNumber") != header["number"] or row.get("blockTimeStamp") != header["timestamp"]
+                or not isinstance(row.get("receipt"), dict)):
+            raise ValueError(f"bulk receipt at index {i} differs from the block")
+        seen.add(tx_id)
+    dest = Path(output).with_suffix(".receipts.json.gz")
+    digest = hashlib.sha256(payload).hexdigest()
+    if dest.exists():
+        with gzip.open(dest, "rb") as source:
+            if hashlib.sha256(source.read((32 << 20) + 1)).hexdigest() != digest:
+                raise ValueError("different receipt companion already exists; choose another --output")
+    else:
+        with dest.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as z:
+            z.write(payload)
+    return digest
+
+
 def load_prestate(path):
     if not path:
         return None
@@ -190,6 +221,8 @@ def main():
     parser.add_argument("--chainstate", help="archive ChainState JSON for the selected block parent")
     parser.add_argument("--dynamic-energy", help="parent-height checkpoint of active TIP-491 globals and all accessed ContractStates")
     parser.add_argument("--compare-vm-energy", action="store_true", help="compare VM total and penalty only (requires --dynamic-energy)")
+    parser.add_argument("--include-block-receipts", action="store_true",
+                        help="also pin the complete gettransactioninfobyblocknum response beside the fixture")
     parser.add_argument("--storage-writes", help="java-tron/state-trace storage delta JSON")
     parser.add_argument("--compare-energy", action="store_true",
                         help="enable energy comparison (requires a matching ChainState)")
@@ -259,6 +292,11 @@ def main():
     if storage_writes is not None:
         fixture["receipts"][tx_id]["storageWrites"] = storage_writes
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
+    if args.include_block_receipts:
+        endpoint = "gettransactioninfobyblocknum"
+        body = call_bytes(endpoint, {"num": header["number"]})
+        fixture["receiptArchiveSHA256"] = save_bulk_receipts(body, block, args.output)
+        fixture["source"]["bulkReceiptEndpoint"] = f"{BASE}/{endpoint}"
     with open(args.output, "w") as destination:
         json.dump(fixture, destination, indent=2)
         destination.write("\n")
