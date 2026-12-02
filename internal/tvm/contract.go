@@ -46,14 +46,14 @@ func create2Address(sender, salt, initCode []byte) []byte {
 }
 
 // CreateContractAddress derives the address of a contract deployed by a top-level
-// CreateSmartContract transaction: sha3omit12(ownerAddress ++ txID). This is the tx-level
+// CreateSmartContract transaction: sha3omit12(txID ++ ownerAddress). This is the tx-level
 // analog of the in-VM CREATE derivation (which uses rootTxID ++ nonce). Exported for the
 // actuator that bridges CreateSmartContract into the TVM.
 //
-// TODO(M3.5c): reconcile the exact preimage against java-tron Wallet.generateContractAddress
-// when real deploy transactions are differentially replayed.
+// java-tron WalletUtil.generateContractAddress hashes the raw-data txID first,
+// followed by the full 21-byte owner (including 0x41).
 func CreateContractAddress(owner, txID []byte) []byte {
-	return sha3omit12(owner, txID)
+	return sha3omit12(txID, owner)
 }
 
 // BlockContext supplies the block-scoped values the environment opcodes read. TRON
