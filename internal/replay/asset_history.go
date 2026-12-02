@@ -71,7 +71,7 @@ type AssetSponsorshipAudit struct {
 	Scope                    string              `json:"scope"`
 }
 
-func checkAssetHeader(h BlockFixture) error {
+func checkEvidenceHeader(h BlockFixture) error {
 	raw, e := h.CapturedHeader()
 	if e != nil {
 		return e
@@ -124,7 +124,7 @@ func (s issuedAsset) issuance(policy WirePolicy, target BlockFixture) (*core.Ass
 	if c.Type != core.Transaction_Contract_AssetIssueContract || c.Parameter.UnmarshalTo(&issue) != nil || issue.TotalSupply <= 0 || issue.PublicLatestFreeNetTime != 0 || len(tx.Ret) != 1 || tx.Ret[0].GetContractRet() != core.Transaction_Result_SUCCESS {
 		return nil, fmt.Errorf("not confirmed fresh asset issuance %s", s.ID)
 	}
-	if e := checkAssetHeader(s.Birth); e != nil {
+	if e := checkEvidenceHeader(s.Birth); e != nil {
 		return nil, e
 	}
 	root, e := hex.DecodeString(s.Birth.TxTrieRoot)
@@ -234,7 +234,7 @@ func (f *ContractBlockFixture) auditAssetSponsorship(b *core.Block, p WirePolicy
 	nodes := []string{"http://13.228.119.63:8091/walletsolidity", "http://18.139.193.235:8091/walletsolidity"}
 	for i, v := range h.SolidViews {
 		for _, a := range []BlockFixture{v.Before, v.After, v.Target} {
-			if e := checkAssetHeader(a); e != nil {
+			if e := checkEvidenceHeader(a); e != nil {
 				return nil, e
 			}
 		}

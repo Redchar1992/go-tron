@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/Redchar1992/go-tron/internal/address"
+	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
@@ -18,19 +19,8 @@ import (
 // but its delegated-out rises, and getFrozenV2BalanceWithDelegated counts both, so
 // TOTAL_ENERGY_WEIGHT does not move on delegate/undelegate (only on freeze/unfreeze).
 //
-// Faithful to java-tron DelegateResourceActuator / UnDelegateResourceActuator for the
-// UNLOCKED path. DEFERRED, each with a note below:
-//   - LOCK (lock=true): time-locked delegation that cannot be recalled before expiry, with a
-//     separate store namespace, MAX_DELEGATE_LOCK_PERIOD, and unLockExpireResource migration.
-//     Rejected here; a from-genesis / no-lock chain never creates locked entries, so the
-//     unLockExpireResource step is a no-op and the unlocked path is exact.
-//   - The undelegate USAGE-transfer (EnergyProcessor.updateUsage + proportional transferUsage
-//     + unDelegateIncrease): a secondary recovery-accounting adjustment of the receiver's and
-//     owner's stored energy_usage. The PRIMARY stake/weight/acquired moves are exact; the
-//     usage rebalance rides the broader resource-usage subsystem and is deferred.
-
-var errLockedDelegateDeferred = errors.New(
-	"actuator: locked resource delegation (lock=true) not implemented")
+// The owner and receiver use the native slot clock for usage and milliseconds for
+// lock expiries. Validation is read-only; execution writes in the caller's session.
 
 // delegatedV2 accessors: V2 energy delegated/acquired live on AccountResource; bandwidth on
 // Account (matching java-tron AccountCapsule).
@@ -75,14 +65,6 @@ func drBalance(d *core.DelegatedResource, res core.ResourceCode) int64 {
 	return d.GetFrozenBalanceForEnergy()
 }
 
-func addDRBalance(d *core.DelegatedResource, res core.ResourceCode, delta int64) {
-	if res == core.ResourceCode_BANDWIDTH {
-		d.FrozenBalanceForBandwidth += delta
-	} else {
-		d.FrozenBalanceForEnergy += delta
-	}
-}
-
 // ---- DelegateResource ----
 
 type delegateResourceActuator struct{}
@@ -96,15 +78,12 @@ func (delegateResourceActuator) unpack(ctx *Context) (*core.DelegateResourceCont
 }
 
 func (a delegateResourceActuator) Validate(ctx *Context) error {
-	if err := requireStake2(ctx, "Delegate resource"); err != nil {
+	if err := requireDelegate(ctx, "Delegate resource"); err != nil {
 		return err
 	}
 	c, err := a.unpack(ctx)
 	if err != nil {
 		return err
-	}
-	if c.GetLock() {
-		return errLockedDelegateDeferred
 	}
 	if _, err := address.FromBytes(c.GetOwnerAddress()); err != nil {
 		return fmt.Errorf("actuator: invalid owner address: %w", err)
@@ -119,10 +98,15 @@ func (a delegateResourceActuator) Validate(ctx *Context) error {
 	if !validV2Resource(c.GetResource()) {
 		return fmt.Errorf("actuator: no support for resource delegate, got %v", c.GetResource())
 	}
-	// The owner must have enough un-delegated FrozenV2 for the resource. (java-tron also
-	// subtracts the frozenV2 already locked as consumed usage; that usage subsystem is
-	// deferred, so this is the frozenV2 amount.)
-	if frozenV2Amount(owner, c.GetResource()) < c.GetBalance() {
+	now, err := ctx.State.Properties.LatestBlockHeaderTimestamp()
+	if err != nil {
+		return err
+	}
+	available, err := delegatable(ctx.State, owner, c.Resource, now)
+	if err != nil {
+		return err
+	}
+	if available < c.Balance {
 		return errors.New("actuator: delegateBalance exceeds the owner's frozenV2 available for delegate")
 	}
 
@@ -136,6 +120,24 @@ func (a delegateResourceActuator) Validate(ctx *Context) error {
 	rc, err := ctx.State.Accounts.Get(receiver)
 	if err != nil {
 		return fmt.Errorf("actuator: receiver account [%x] does not exist", receiver)
+	}
+	if c.Lock {
+		slots, limit, custom, err := delegateSlots(ctx.State, c.LockPeriod)
+		if err != nil {
+			return err
+		}
+		if custom {
+			if slots < 0 || slots > limit {
+				return fmt.Errorf("actuator: delegate lock period %d outside 0..%d", slots, limit)
+			}
+			old, err := delegationRecord(ctx.State, c.OwnerAddress, receiver, true)
+			if err != nil {
+				return err
+			}
+			if old != nil && delegateDuration(slots) < drExpiry(old, c.Resource)-now {
+				return errors.New("actuator: delegate lock period shorter than remaining lock")
+			}
+		}
 	}
 	if rc.GetType() == core.AccountType_Contract {
 		return errors.New("actuator: do not allow delegate resources to contract addresses")
@@ -161,17 +163,30 @@ func (a delegateResourceActuator) Execute(ctx *Context) error {
 	res := c.GetResource()
 	balance := c.GetBalance()
 
-	// Store the (unlocked) V2 delegation entry (expire time 0).
-	dr, err := st.Delegated.GetV2(c.GetOwnerAddress(), receiverAddr, false)
-	if err != nil {
-		dr = &core.DelegatedResource{From: c.GetOwnerAddress(), To: receiverAddr}
-	}
-	addDRBalance(dr, res, balance)
-	if err := st.Delegated.PutV2(dr, false); err != nil {
-		return err
-	}
 	now, err := st.Properties.LatestBlockHeaderTimestamp()
 	if err != nil {
+		return err
+	}
+	var expiry int64
+	if c.Lock {
+		slots, _, _, err := delegateSlots(st, c.LockPeriod)
+		if err != nil {
+			return err
+		}
+		expiry = now + delegateDuration(slots)
+	}
+	if err := unlockExpired(st, c.OwnerAddress, receiverAddr, now); err != nil {
+		return err
+	}
+	dr, err := delegationRecord(st, c.OwnerAddress, receiverAddr, c.Lock)
+	if err != nil {
+		return err
+	}
+	if dr == nil {
+		dr = &core.DelegatedResource{From: c.OwnerAddress, To: receiverAddr}
+	}
+	changeDR(dr, res, balance, expiry)
+	if err = st.Delegated.PutV2(dr, c.Lock); err != nil {
 		return err
 	}
 	if err := st.DelegatedIndex.DelegateV2(c.GetOwnerAddress(), receiverAddr, now); err != nil {
@@ -203,7 +218,7 @@ func (unDelegateResourceActuator) unpack(ctx *Context) (*core.UnDelegateResource
 }
 
 func (a unDelegateResourceActuator) Validate(ctx *Context) error {
-	if err := requireStake2(ctx, "unDelegate resource"); err != nil {
+	if err := requireDelegate(ctx, "unDelegate resource"); err != nil {
 		return err
 	}
 	c, err := a.unpack(ctx)
@@ -216,19 +231,41 @@ func (a unDelegateResourceActuator) Validate(ctx *Context) error {
 	if _, err := address.FromBytes(c.GetReceiverAddress()); err != nil {
 		return fmt.Errorf("actuator: invalid receiverAddress: %w", err)
 	}
+	if bytes.Equal(c.OwnerAddress, c.ReceiverAddress) {
+		return errors.New("actuator: receiverAddress must not equal ownerAddress")
+	}
+	if _, err := ctx.State.Accounts.Get(c.OwnerAddress); err != nil {
+		return fmt.Errorf("actuator: undelegate owner missing: %w", err)
+	}
 	if !validV2Resource(c.GetResource()) {
 		return fmt.Errorf("actuator: no support for resource delegate, got %v", c.GetResource())
 	}
-	if c.GetBalance() <= 0 {
+	if c.Balance <= 0 {
 		return errors.New("actuator: unDelegateBalance must be more than 0 TRX")
 	}
-	dr, err := ctx.State.Delegated.GetV2(c.GetOwnerAddress(), c.GetReceiverAddress(), false)
+	open, err := delegationRecord(ctx.State, c.OwnerAddress, c.ReceiverAddress, false)
 	if err != nil {
+		return err
+	}
+	locked, err := delegationRecord(ctx.State, c.OwnerAddress, c.ReceiverAddress, true)
+	if err != nil {
+		return err
+	}
+	if open == nil && locked == nil {
 		return errors.New("actuator: delegated Resource does not exist")
 	}
-	if drBalance(dr, c.GetResource()) < c.GetBalance() {
-		return fmt.Errorf("actuator: insufficient delegatedFrozenBalance, unDelegateBalance=%d", c.GetBalance())
+	now, err := ctx.State.Properties.LatestBlockHeaderTimestamp()
+	if err != nil {
+		return err
 	}
+	available := drBalance(open, c.Resource)
+	if locked != nil && drExpiry(locked, c.Resource) < now {
+		available += drBalance(locked, c.Resource)
+	}
+	if available < c.Balance {
+		return fmt.Errorf("actuator: insufficient delegatedFrozenBalance, unDelegateBalance=%d", c.Balance)
+	}
+
 	return nil
 }
 
@@ -246,32 +283,45 @@ func (a unDelegateResourceActuator) Execute(ctx *Context) error {
 	balance := c.GetBalance()
 	receiverAddr := c.GetReceiverAddress()
 
-	// Receiver loses the acquired-delegated-in resource. A receiver holding less than the
-	// unDelegate amount (a re-created TVM contract) is zeroed rather than driven negative.
-	// (The proportional energy usage-transfer back to the owner is deferred — see file doc.)
-	if rc, err := st.Accounts.Get(receiverAddr); err == nil {
-		if acquiredDelegatedV2(rc, res) < balance {
-			setAcquiredDelegatedV2(rc, res, 0)
-		} else {
-			addAcquiredDelegatedV2(rc, res, -balance)
+	now, err := st.Properties.LatestBlockHeaderTimestamp()
+	if err != nil {
+		return err
+	}
+	rc, err := st.Accounts.Get(receiverAddr)
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return err
+	}
+	if err == nil {
+		if err := recallAccounts(st, owner, rc, res, balance, now); err != nil {
+			return err
 		}
 		if err := st.Accounts.Put(rc); err != nil {
 			return err
 		}
 	}
-
-	// Reduce the (unlocked) store entry; delete it when both sides are empty.
-	dr, err := st.Delegated.GetV2(c.GetOwnerAddress(), receiverAddr, false)
+	if err := unlockExpired(st, c.OwnerAddress, receiverAddr, now); err != nil {
+		return err
+	}
+	dr, err := delegationRecord(st, c.OwnerAddress, receiverAddr, false)
 	if err != nil {
+		return err
+	}
+	if dr == nil {
 		return errors.New("actuator: delegated Resource does not exist")
 	}
-	addDRBalance(dr, res, -balance)
-	if dr.GetFrozenBalanceForBandwidth() == 0 && dr.GetFrozenBalanceForEnergy() == 0 {
-		if err := st.Delegated.DeleteV2(c.GetOwnerAddress(), receiverAddr, false); err != nil {
+	changeDR(dr, res, -balance, 0)
+	if drEmpty(dr) {
+		if err := st.Delegated.DeleteV2(c.OwnerAddress, receiverAddr, false); err != nil {
 			return err
 		}
-		if err := st.DelegatedIndex.UnDelegateV2(c.GetOwnerAddress(), receiverAddr); err != nil {
+		locked, err := delegationRecord(st, c.OwnerAddress, receiverAddr, true)
+		if err != nil {
 			return err
+		}
+		if locked == nil {
+			if err := st.DelegatedIndex.UnDelegateV2(c.OwnerAddress, receiverAddr); err != nil {
+				return err
+			}
 		}
 	} else if err := st.Delegated.PutV2(dr, false); err != nil {
 		return err

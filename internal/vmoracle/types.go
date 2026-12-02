@@ -18,11 +18,12 @@ import (
 // Request is one NDJSON request accepted by the persistent jtron-oracle process.
 // Method is reserved for control requests such as "ping"; execution requests set World and Tx.
 type Request struct {
-	StorageRow *StorageInput `json:"storageRow,omitempty"`
-	Method     string        `json:"method,omitempty"`
-	Wire       *WireInput    `json:"wire,omitempty"`
-	World      *World        `json:"world,omitempty"`
-	Tx         *Tx           `json:"tx,omitempty"`
+	Delegation *DelegationInput `json:"delegation,omitempty"`
+	StorageRow *StorageInput    `json:"storageRow,omitempty"`
+	Method     string           `json:"method,omitempty"`
+	Wire       *WireInput       `json:"wire,omitempty"`
+	World      *World           `json:"world,omitempty"`
+	Tx         *Tx              `json:"tx,omitempty"`
 }
 
 // StorageInput asks original Storage to resolve a logical slot into a native DB key.

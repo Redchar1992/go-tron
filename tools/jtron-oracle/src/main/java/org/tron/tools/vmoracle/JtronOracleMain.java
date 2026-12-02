@@ -46,6 +46,8 @@ public final class JtronOracleMain {
         }
         if (request != null && "storageRow".equals(request.method)) {
           output.println(gson.toJson(StorageOracle.lookup(request.storageRow)));
+        } else if (request != null && "delegation".equals(request.method)) {
+          output.println(gson.toJson(DelegationOracle.run(request.delegation)));
         } else if (request != null && "bandwidth".equals(request.method)) {
           output.println(gson.toJson(BandwidthOracle.run(request.wire)));
         } else {

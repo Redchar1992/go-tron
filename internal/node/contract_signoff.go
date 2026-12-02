@@ -157,6 +157,10 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 	if err != nil {
 		return report, err
 	}
+	report.DelegationAudit, err = f.AuditDelegations(b)
+	if err != nil {
+		return report, err
+	}
 	oracle := make(map[string]replay.Receipt, len(entries))
 	for key, receipt := range entries {
 		id, err := normalizeID(key)

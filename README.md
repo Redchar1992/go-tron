@@ -127,6 +127,11 @@ go test ./internal/node -run TestNodePersistsAppliedHeadAndStateAcrossRestart -c
 go test ./internal/node -run TestNodeRecoversJournaledBlockAfterUncleanClose -count=1
 ```
 
+The mainnet check also covers the 95 Stake 2.0 grants and 64 recalls in the pinned block:
+Go and the reference JVM compare the raw account, delegation and index writes under controlled
+stocks. Two later solid-node observations independently corroborate five exact block-close
+receiver clocks, not the historical balances or the other clocks. See the [delegation evidence](SCOPE.md#stake-20-delegation-real-receiver-clocks-and-controlled-state-transitions).
+
 ## Incremental slice: live bandwidth and high-frequency transfers
 
 `Manager` defaults to fee accounting for live nodes. It reads `FREE_NET_LIMIT`, `TOTAL_NET_LIMIT`,

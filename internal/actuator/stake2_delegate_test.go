@@ -39,6 +39,9 @@ func TestV2DelegateEnergyLifecycle(t *testing.T) {
 	from, to := addr21(0x51), addr21(0x52)
 	st, _ := newChainState(t, from, 10_000_000, 1_600_000_000_000)
 	enableStake2(t, st)
+	if err := st.Properties.PutInt64([]byte("ALLOW_DELEGATE_RESOURCE"), 1); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Accounts.Put(&core.Account{Address: to, Type: core.AccountType_Normal}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +103,9 @@ func TestV2DelegateValidation(t *testing.T) {
 	from, to := addr21(0x53), addr21(0x54)
 	st, _ := newChainState(t, from, 10_000_000, 1_600_000_000_000)
 	enableStake2(t, st)
+	if err := st.Properties.PutInt64([]byte("ALLOW_DELEGATE_RESOURCE"), 1); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Accounts.Put(&core.Account{Address: to, Type: core.AccountType_Normal}); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +116,6 @@ func TestV2DelegateValidation(t *testing.T) {
 		tx   *core.Transaction
 		want string
 	}{
-		{"lock deferred", delegateTx(t, from, to, 1_000_000, core.ResourceCode_ENERGY, true), "locked resource delegation"},
 		{"self delegate", delegateTx(t, from, from, 1_000_000, core.ResourceCode_ENERGY, false), "same as ownerAddress"},
 		{"over frozenV2", delegateTx(t, from, to, 5_000_000, core.ResourceCode_ENERGY, false), "exceeds the owner's frozenV2"},
 		{"sub-1TRX", delegateTx(t, from, to, 999_999, core.ResourceCode_ENERGY, false), "1 TRX"},
@@ -138,6 +143,9 @@ func TestV2DelegatePowersReceiverVM(t *testing.T) {
 	from, to := addr21(0x56), addr21(0x57)
 	st, d := newChainState(t, from, 2_000_000_000, 1_600_000_000_000)
 	enableStake2(t, st)
+	if err := st.Properties.PutInt64([]byte("ALLOW_DELEGATE_RESOURCE"), 1); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Accounts.Put(&core.Account{Address: to, Balance: 100_000_000, Type: core.AccountType_Normal}); err != nil {
 		t.Fatal(err)
 	}

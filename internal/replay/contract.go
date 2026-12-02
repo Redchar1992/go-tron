@@ -16,22 +16,24 @@ import (
 // parent-anchored account and resource snapshots. A passing comparison is not proof that
 // all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
-	SchemaVersion           int    `json:"schemaVersion"`
-	ReceiptArchiveSHA256    string `json:"receiptArchiveSHA256,omitempty"`
-	BandwidthEvidenceSHA256 string `json:"bandwidthEvidenceSHA256,omitempty"`
-	AssetBandwidthSHA256    string `json:"assetBandwidthSHA256,omitempty"`
-	assetEvidence           *assetHistory
-	wire                    *wireEvidence
-	blockInfos              []blockInfo              // loaded only from the pinned companion; never a source of VM state
-	Network                 string                   `json:"network"`
-	CapturedAt              string                   `json:"capturedAt,omitempty"`
-	ParentHeader            *BlockFixture            `json:"parentHeader"` // captured independently; no parent transactions needed
-	Block                   BlockFixture             `json:"block"`
-	Receipts                map[string]Receipt       `json:"receipts"`
-	PreState                *PreState                `json:"prestate,omitempty"`
-	DynamicEnergy           *DynamicEnergyCheckpoint `json:"dynamicEnergy,omitempty"`
-	ChainState              *ChainState              `json:"chainstate,omitempty"`
-	Scope                   ContractBlockScope       `json:"scope"`
+	DelegationEvidenceSHA256 string `json:"delegationEvidenceSHA256,omitempty"`
+	delegations              *recallHistory
+	SchemaVersion            int    `json:"schemaVersion"`
+	ReceiptArchiveSHA256     string `json:"receiptArchiveSHA256,omitempty"`
+	BandwidthEvidenceSHA256  string `json:"bandwidthEvidenceSHA256,omitempty"`
+	AssetBandwidthSHA256     string `json:"assetBandwidthSHA256,omitempty"`
+	assetEvidence            *assetHistory
+	wire                     *wireEvidence
+	blockInfos               []blockInfo              // loaded only from the pinned companion; never a source of VM state
+	Network                  string                   `json:"network"`
+	CapturedAt               string                   `json:"capturedAt,omitempty"`
+	ParentHeader             *BlockFixture            `json:"parentHeader"` // captured independently; no parent transactions needed
+	Block                    BlockFixture             `json:"block"`
+	Receipts                 map[string]Receipt       `json:"receipts"`
+	PreState                 *PreState                `json:"prestate,omitempty"`
+	DynamicEnergy            *DynamicEnergyCheckpoint `json:"dynamicEnergy,omitempty"`
+	ChainState               *ChainState              `json:"chainstate,omitempty"`
+	Scope                    ContractBlockScope       `json:"scope"`
 }
 
 // ContractBlockScope controls which execution dimensions are asserted.  Result/return/log
@@ -79,6 +81,7 @@ type ContractDivergence struct {
 // can be green while Unverified is non-zero: those are dimensions deliberately deferred by
 // Scope (for example energy before the chainstate fixture exists), not silently passed.
 type ContractBlockReport struct {
+	DelegationAudit       *DelegationAudit     `json:"delegationAudit,omitempty"`
 	BlockNumber           int64                `json:"blockNumber"`
 	BlockID               string               `json:"blockID"`
 	RootMatched           bool                 `json:"rootMatched"`
@@ -147,6 +150,12 @@ func LoadContractBlock(path string) (*ContractBlockFixture, error) {
 		}
 		f.assetEvidence = new(assetHistory)
 		if err = readBoundEvidence(path, ".assets.json.gz", f.AssetBandwidthSHA256, f.assetEvidence); err != nil {
+			return nil, err
+		}
+	}
+	if f.DelegationEvidenceSHA256 != "" {
+		f.delegations = new(recallHistory)
+		if err := readBoundEvidence(path, ".delegation.json.gz", f.DelegationEvidenceSHA256, f.delegations); err != nil {
 			return nil, err
 		}
 	}

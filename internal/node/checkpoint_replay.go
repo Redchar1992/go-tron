@@ -22,6 +22,8 @@ import (
 // CheckpointReport deliberately separates execution, receipt comparisons and post-state.
 // Child comparison covers the actual read/write set, not all untouched chain state.
 type CheckpointReport struct {
+	RecallClocksChecked int `json:"recallClocksChecked,omitempty"`
+	RecallClocksMatched int `json:"recallClocksMatched,omitempty"`
 	replay.ContractBlockReport
 	ParentReadSet        string   `json:"parentReadSet,omitempty"`
 	ReadSetScope         string   `json:"readSetScope,omitempty"`
@@ -171,6 +173,10 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	if e != nil {
 		return r, e
 	}
+	r.DelegationAudit, e = f.AuditDelegations(b)
+	if e != nil {
+		return r, e
+	}
 	if e = checkpoint.ValidateExport(exportDir, parentPath, childPath); e != nil {
 		return r, e
 	}
@@ -276,6 +282,9 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 		if len(r.Divergences) == n {
 			r.BillsMatched++
 		}
+	}
+	if e = compareRecallClocks(r, m.state); e != nil {
+		return r, e
 	}
 	if e = m.db.CommitAllAtomic(nil); e != nil {
 		return r, e

@@ -23,8 +23,8 @@ import (
 // returns matured entries to the spendable balance. Weight delta = floor(new
 // frozenV2+delegated-out) - floor(old) (not V1's per-freeze floor).
 //
-// DEFERRED: V2 resource DELEGATION (DelegateResource/UnDelegateResource, contract types
-// 57/58) + CancelAllUnfreezeV2 (59) — the next slice; TRON_POWER (new-resource-model,
+// V2 resource delegation (57/58) is handled in stake2_delegate.go.
+// DEFERRED here: CancelAllUnfreezeV2 (59); TRON_POWER (new-resource-model,
 // proposal off); MortgageService.withdrawReward on unfreeze (no reward subsystem yet — vote
 // clearing IS applied).
 

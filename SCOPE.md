@@ -89,6 +89,34 @@ The inputs/results are in `.cache/contract-signoff/mainnet-asset-bandwidth.json`
 historical pass still requires authentic parent state. Never feed these controls or later
 asset capsules into that replay as parent inputs.
 
+### Stake 2.0 delegation: real receiver clocks and controlled state transitions
+
+The signed target contains 95 grants and 64 recalls (52 Energy, 12 Bandwidth). Native
+execution moves the principal, ages usage in slots, returns proportional consumed usage to
+the owner, and merges its remaining window. Expiries, in contrast, use milliseconds: a lock
+is still live *at* its deadline. The native delegation table and both index edges are kept
+while either resource is still delegated. Grant validation subtracts consumed own V2 stake;
+it must not persist its admission probe. These transitions affect later VM budgets in the block.
+
+The first later solid node provided identity, creation time and last-consumption timestamps
+for all 57 distinct recall recipients (64 receiver/resource pairs). A second solid node
+corroborated **five** exact Energy clocks and two advanced-clock controls. At indices **20,
+115, 353, 435, 473** the Wallet field is still the target parent's 1,790,157,948,000 ms,
+corresponding to native slot **596,719,316**. Their accounts predate the parent. These fields
+can be checked at block close irrespective of initial usage; the other 59 have advanced and
+do **not** give an exact historical value. Neither Wallet's later decayed usage nor a later
+stake balance is used as a parent input. Strict replay compares these five fields only after
+applying all 556 transactions. Archived observations alone never set that check to passed.
+
+Pinned java-tron and Go independently validate and execute all 159 signed native operations
+against **controlled** raw stocks. 959 state comparisons include both sides of admission,
+expiry, the proportional/global cap, missing or re-created receivers, scaled and unscaled
+windows, and an ordered grant/recall pair (#467/#491). The five *additional* unsigned lock
+probes are not signed mainnet transactions. The local report is
+`.cache/contract-signoff/mainnet-delegation.json`. A real Manager session on controlled
+native parent data also reproduces the five held-out clock fields and rolls back a rejected
+recall. None of these runs adds to the six historical VM matches or supplies the raw parent.
+
 ### Held-out VM metering (not a payer bill or an archive snapshot)
 
 Two **different** signed USDT transfers from the same block calibrate the active
@@ -284,6 +312,7 @@ make capture-resource-history
 make capture-approval-history
 make capture-bandwidth-history
 make capture-asset-bandwidth
+make capture-delegation-clocks
 # To recapture a raw receipt companion, add --include-block-receipts to CAPTURE_ARGS
 # for make capture-contract-block; TRONGRID_BASE selects your historical FullNode /wallet.
 ```
