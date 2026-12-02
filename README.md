@@ -7,7 +7,9 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 > 208 contract transactions** in block order: three USDT transfers and one approval.
 > Six token balance writes and one allowance write match independent historical evidence;
 > Go and pinned java-tron agree on all four VM energy totals. All ten observed storage words are supplied.
-> Full historical execution and the payer fee split are **not signed off**; see [scope](SCOPE.md).
+> All 556 transactions also reconcile to independent native balance operations (107,149,400 SUN
+> in fees). Of those, 527 fee splits are uniquely identifiable and 29 are not. This is **not**
+> full historical execution or proof of who supplied the resource units; see [scope](SCOPE.md).
 > The first persistence slice is available too: a clean `Node.Stop`
 > flushes applied state and the canonical head, and a subsequent start restores both. Live
 > Manager processing now charges account bandwidth (free/staked/recovery/burn) and the native
@@ -106,18 +108,21 @@ go test ./internal/node -run TestNodeRecoversJournaledBlockAfterUncleanClose -co
 
 `Manager` defaults to fee accounting for live nodes. It reads `FREE_NET_LIMIT`, `TOTAL_NET_LIMIT`,
 `TOTAL_NET_WEIGHT`, and `TRANSACTION_FEE` from the property store, decays each account's 24-hour
-free/staked usage, charges serialized transaction bytes, burns uncovered bandwidth at the dynamic
-rate, and applies `CREATE_ACCOUNT_FEE` when a TRX/TRC10 transfer creates a receiver or an
-`AccountCreateContract` materializes an account. Native account-name updates are also applied
+free/staked usage, and charges bandwidth before actuator/VM admission in the same revoking session.
+With the TVM proposal enabled, the billable size includes every signature, excludes committed
+results and reserves 64 result bytes. For ordinary transactions the entire bill must fit one
+source (stake, then free); otherwise all bytes burn at the dynamic rate. A new account uses
+weighted stake or the fixed `CREATE_ACCOUNT_FEE` bandwidth burn, plus the independent
+`CREATE_NEW_ACCOUNT_FEE_IN_SYSTEM_CONTRACT` activation charge. Native account-name updates are also applied
 through the same revoking actuator path. The fee-receipt callback exposes size,
 free/staked usage, net fee, and total native fee. Diagnostic replay explicitly disables this
 path because historical resource windows are not part of the fixture; the separate bandwidth
-oracle remains state-independent.
+audit checks signed inputs, historical prices and native debits without inventing resource stocks.
 
 Acceptance tests:
 
 ```sh
-go test ./internal/node -run 'TestManager(Charges|UsesStaked|RejectsInsufficient)' -count=1
+go test ./internal/node -run 'TestManager(Charges|FallsBackToFullFree|RejectsInsufficient)' -count=1
 go test ./internal/node -run TestManagerChargesAccountCreateContractFee -count=1
 go test ./internal/actuator -run 'Test(TransferAsset|AccountCreate|AccountUpdate)' -count=1
 ```

@@ -16,18 +16,20 @@ import (
 // parent-anchored account and resource snapshots. A passing comparison is not proof that
 // all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
-	SchemaVersion        int                      `json:"schemaVersion"`
-	ReceiptArchiveSHA256 string                   `json:"receiptArchiveSHA256,omitempty"`
-	blockInfos           []blockInfo              // loaded only from the pinned companion; never a source of VM state
-	Network              string                   `json:"network"`
-	CapturedAt           string                   `json:"capturedAt,omitempty"`
-	ParentHeader         *BlockFixture            `json:"parentHeader"` // captured independently; no parent transactions needed
-	Block                BlockFixture             `json:"block"`
-	Receipts             map[string]Receipt       `json:"receipts"`
-	PreState             *PreState                `json:"prestate,omitempty"`
-	DynamicEnergy        *DynamicEnergyCheckpoint `json:"dynamicEnergy,omitempty"`
-	ChainState           *ChainState              `json:"chainstate,omitempty"`
-	Scope                ContractBlockScope       `json:"scope"`
+	SchemaVersion           int    `json:"schemaVersion"`
+	ReceiptArchiveSHA256    string `json:"receiptArchiveSHA256,omitempty"`
+	BandwidthEvidenceSHA256 string `json:"bandwidthEvidenceSHA256,omitempty"`
+	wire                    *wireEvidence
+	blockInfos              []blockInfo              // loaded only from the pinned companion; never a source of VM state
+	Network                 string                   `json:"network"`
+	CapturedAt              string                   `json:"capturedAt,omitempty"`
+	ParentHeader            *BlockFixture            `json:"parentHeader"` // captured independently; no parent transactions needed
+	Block                   BlockFixture             `json:"block"`
+	Receipts                map[string]Receipt       `json:"receipts"`
+	PreState                *PreState                `json:"prestate,omitempty"`
+	DynamicEnergy           *DynamicEnergyCheckpoint `json:"dynamicEnergy,omitempty"`
+	ChainState              *ChainState              `json:"chainstate,omitempty"`
+	Scope                   ContractBlockScope       `json:"scope"`
 }
 
 // ContractBlockScope controls which execution dimensions are asserted.  Result/return/log
@@ -82,6 +84,7 @@ type ContractBlockReport struct {
 	StorageReads          []StorageRead        `json:"storageReads,omitempty"`
 	BlockTransactions     int                  `json:"blockTransactions"`
 	ReceiptOracle         *ReceiptCoverage     `json:"receiptOracle,omitempty"`
+	BandwidthAudit        *BandwidthAudit      `json:"bandwidthAudit,omitempty"`
 	ContractTxs           int                  `json:"contractTxs"`
 	SkippedContractTxIDs  []string             `json:"skippedContractTxIDs,omitempty"` // part of the root, not executed
 	Checked               int                  `json:"checked"`
@@ -122,6 +125,15 @@ func LoadContractBlock(path string) (*ContractBlockFixture, error) {
 			return nil, err
 		}
 		f.blockInfos, err = loadReceiptArchive(path, f.ReceiptArchiveSHA256)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if f.BandwidthEvidenceSHA256 != "" {
+		if len(f.blockInfos) == 0 {
+			return nil, fmt.Errorf("replay: bandwidth evidence requires the raw receipt archive")
+		}
+		f.wire, err = readWireEvidence(path, f.BandwidthEvidenceSHA256)
 		if err != nil {
 			return nil, err
 		}

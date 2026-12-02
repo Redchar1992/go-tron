@@ -6,20 +6,20 @@ import (
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
-func TestPlanConsumesFreeThenBurns(t *testing.T) {
+func TestPlanBurnsWholeWhenFreePoolIsShort(t *testing.T) {
 	p := DefaultParams()
 	a := &core.Account{Address: []byte{0x41, 1}}
 	c := Plan(6_000, a, 1_000, p)
-	if c.FreeNetUsed != 5_000 || c.NetUsed != 0 || c.NetFee != 10_000 {
-		t.Fatalf("charge = %+v, want free=5000 net=0 fee=10000", c)
+	if c.FreeNetUsed != 0 || c.NetUsed != 0 || c.NetFee != 60_000 {
+		t.Fatalf("charge = %+v, want free=0 net=0 fee=60000", c)
 	}
 	ApplyWithParams(a, c, 1_000, p)
-	if a.GetFreeNetUsage() != 5_000 || a.GetNetUsage() != 0 || a.GetLatestConsumeFreeTime() != 1_000 {
+	if a.GetFreeNetUsage() != 0 || a.GetNetUsage() != 0 || a.GetLatestConsumeFreeTime() != 0 {
 		t.Fatalf("account usage = free %d/net %d/time %d", a.GetFreeNetUsage(), a.GetNetUsage(), a.GetLatestConsumeFreeTime())
 	}
 }
 
-func TestPlanUsesStakedBandwidthAfterFreeWindow(t *testing.T) {
+func TestPlanDoesNotPoolStakeWithFree(t *testing.T) {
 	p := DefaultParams()
 	p.TotalNetLimit = 100
 	p.TotalNetWeight = 1
@@ -28,8 +28,8 @@ func TestPlanUsesStakedBandwidthAfterFreeWindow(t *testing.T) {
 		Frozen:  []*core.Account_Frozen{{FrozenBalance: 1_000_000}},
 	}
 	c := Plan(5_100, a, 10, p)
-	if c.FreeNetUsed != 5_000 || c.NetUsed != 100 || c.NetFee != 0 {
-		t.Fatalf("charge = %+v, want free=5000 net=100 fee=0", c)
+	if c.FreeNetUsed != 0 || c.NetUsed != 0 || c.NetFee != 51_000 {
+		t.Fatalf("charge = %+v, want full 51000 SUN burn", c)
 	}
 }
 

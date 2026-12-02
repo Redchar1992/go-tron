@@ -44,7 +44,11 @@ public final class JtronOracleMain {
           output.println(gson.toJson(pong));
           continue;
         }
-        output.println(gson.toJson(OracleExecutor.execute(request)));
+        if (request != null && "bandwidth".equals(request.method)) {
+          output.println(gson.toJson(BandwidthOracle.run(request.wire)));
+        } else {
+          output.println(gson.toJson(OracleExecutor.execute(request)));
+        }
       } catch (Throwable error) {
         Map<String, String> failure = new LinkedHashMap<>();
         failure.put("error", error.getClass().getSimpleName() + ": " + safeMessage(error));

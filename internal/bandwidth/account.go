@@ -127,49 +127,31 @@ func StakedLimit(a *core.Account, p Params) int64 {
 }
 
 // Plan computes a charge without mutating the account. Apply the returned charge after
-// the transaction actuator succeeds, inside the same revoking session.
+// planning and before actuator admission, inside the same revoking session.
 func Plan(size int, a *core.Account, now int64, p Params) Charge {
 	if size < 0 {
 		size = 0
 	}
-	if p.FreeNetLimit <= 0 {
-		p.FreeNetLimit = DefaultFreeNetLimit
-	}
 	if p.WindowSize <= 0 {
 		p.WindowSize = DefaultWindowSize
 	}
-	if p.TransactionFee <= 0 {
-		p.TransactionFee = Rate
+	free := max(0, p.FreeNetLimit-Recover(a.GetFreeNetUsage(), a.GetLatestConsumeFreeTime(), now, p.WindowSize))
+	net := max(0, StakedLimit(a, p)-Recover(a.GetNetUsage(), a.GetLatestConsumeTime(), now, p.WindowSize))
+	c := Charge{Size: size, FreeRemaining: free, NetRemaining: net}
+	n := int64(size)
+	// java-tron tries each source for the ENTIRE transaction. A failed attempt
+	// does not consume that pool or reduce the size presented to the next one.
+	switch {
+	case a != nil && n <= net:
+		c.NetUsed = n
+		c.NetRemaining -= n
+	case a != nil && n <= free:
+		c.FreeNetUsed = n
+		c.FreeRemaining -= n
+	default:
+		c.NetFee = n * p.TransactionFee
 	}
-	if a == nil {
-		return Charge{Size: size, NetFee: int64(size) * p.TransactionFee}
-	}
-	freeUsed := Recover(a.GetFreeNetUsage(), a.GetLatestConsumeFreeTime(), now, p.WindowSize)
-	netUsed := Recover(a.GetNetUsage(), a.GetLatestConsumeTime(), now, p.WindowSize)
-	freeLimit := p.FreeNetLimit
-	if freeUsed > freeLimit {
-		freeUsed = freeLimit
-	}
-	netLimit := StakedLimit(a, p)
-	if netUsed > netLimit {
-		netUsed = netLimit
-	}
-
-	// java-tron's BandwidthProcessor consumes delegated/staked bandwidth first, then
-	// the account's free allowance, and burns only the remainder.
-	remaining := int64(size)
-	netTake := min(remaining, max(0, netLimit-netUsed))
-	remaining -= netTake
-	freeTake := min(remaining, max(0, freeLimit-freeUsed))
-	remaining -= freeTake
-	return Charge{
-		Size:          size,
-		FreeNetUsed:   freeTake,
-		NetUsed:       netTake,
-		NetFee:        remaining * p.TransactionFee,
-		FreeRemaining: freeLimit - freeUsed - freeTake,
-		NetRemaining:  netLimit - netUsed - netTake,
-	}
+	return c
 }
 
 // PlanCreateAccount models BandwidthProcessor's special path for a transaction that
@@ -201,21 +183,7 @@ func PlanCreateAccount(size int, a *core.Account, now int64, p Params) (c Charge
 // TRX; the caller applies Charge.NetFee and any contract-specific fee atomically with its
 // own state writes.
 func Apply(a *core.Account, c Charge, now int64) {
-	if a == nil {
-		return
-	}
-	freeUsed := Recover(a.GetFreeNetUsage(), a.GetLatestConsumeFreeTime(), now, DefaultWindowSize)
-	netUsed := Recover(a.GetNetUsage(), a.GetLatestConsumeTime(), now, DefaultWindowSize)
-	// The plan's recovery window is normally the default network window. Callers that use
-	// a historical/custom window should use ApplyWithParams instead.
-	a.FreeNetUsage = freeUsed + c.FreeNetUsed
-	a.NetUsage = netUsed + c.NetUsed
-	if c.FreeNetUsed > 0 {
-		a.LatestConsumeFreeTime = now
-	}
-	if c.NetUsed > 0 {
-		a.LatestConsumeTime = now
-	}
+	ApplyWithParams(a, c, now, DefaultParams())
 }
 
 // ApplyWithParams is Apply with an explicit recovery window for historical/dynamic state.
@@ -226,24 +194,14 @@ func ApplyWithParams(a *core.Account, c Charge, now int64, p Params) {
 	if p.WindowSize <= 0 {
 		p.WindowSize = DefaultWindowSize
 	}
-	freeUsed := Recover(a.GetFreeNetUsage(), a.GetLatestConsumeFreeTime(), now, p.WindowSize)
-	netUsed := Recover(a.GetNetUsage(), a.GetLatestConsumeTime(), now, p.WindowSize)
-	if p.FreeNetLimit <= 0 {
-		p.FreeNetLimit = DefaultFreeNetLimit
-	}
-	if freeUsed > p.FreeNetLimit {
-		freeUsed = p.FreeNetLimit
-	}
-	netLimit := StakedLimit(a, p)
-	if netUsed > netLimit {
-		netUsed = netLimit
-	}
-	a.FreeNetUsage = freeUsed + c.FreeNetUsed
-	a.NetUsage = netUsed + c.NetUsed
+	// A rejected source keeps both its old usage and its matching timestamp;
+	// changing just the usage would apply the same recovery a second time.
 	if c.FreeNetUsed > 0 {
+		a.FreeNetUsage = Recover(a.GetFreeNetUsage(), a.GetLatestConsumeFreeTime(), now, p.WindowSize) + c.FreeNetUsed
 		a.LatestConsumeFreeTime = now
 	}
 	if c.NetUsed > 0 {
+		a.NetUsage = Recover(a.GetNetUsage(), a.GetLatestConsumeTime(), now, p.WindowSize) + c.NetUsed
 		a.LatestConsumeTime = now
 	}
 }

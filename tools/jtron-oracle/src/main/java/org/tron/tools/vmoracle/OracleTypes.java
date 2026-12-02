@@ -12,6 +12,7 @@ final class OracleTypes {
 
   static final class Request {
     String method;
+    BandwidthOracle.Input wire;
     World world;
     Tx tx;
   }

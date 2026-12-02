@@ -404,11 +404,15 @@ func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
 
 	m.db.BuildSession()
 	defer m.db.Revoke()
-	var plan *transactionFeePlan
 	if m.feeAccounting {
-		plan, err = m.planTransactionFee(tx)
+		plan, err := m.planTransactionFee(tx)
 		if err != nil {
 			return nil, fmt.Errorf("manager: transaction fee plan: %w", err)
+		}
+		if plan != nil {
+			if _, err := m.chargeTransactionFee(plan); err != nil {
+				return nil, fmt.Errorf("manager: transaction fee charge: %w", err)
+			}
 		}
 	}
 	hdr := head.Block.GetBlockHeader().GetRawData()
@@ -424,11 +428,6 @@ func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
 	}
 	if res.Unhandled > 0 && !m.lenient {
 		return nil, fmt.Errorf("manager: transaction contains %d unsupported contract(s)", res.Unhandled)
-	}
-	if plan != nil {
-		if _, err := m.chargeTransactionFee(plan); err != nil {
-			return nil, fmt.Errorf("manager: transaction fee charge: %w", err)
-		}
 	}
 	// The defer above revokes the dry-run state. Re-lock only after all expensive validation
 	// so duplicate submissions do not hold the pool mutex while executing TVM.
@@ -975,12 +974,19 @@ func (m *Manager) processBlock(b *core.Block) error {
 				return fmt.Errorf("manager: block %d tx %d provision: %w", block.Number(b), i, err)
 			}
 		}
-		var feePlan *transactionFeePlan
 		if m.feeAccounting {
-			var err error
-			feePlan, err = m.planTransactionFee(tx)
+			plan, err := m.planTransactionFee(tx)
 			if err != nil {
 				return fmt.Errorf("manager: block %d tx %d fee plan: %w", block.Number(b), i, err)
+			}
+			// Bandwidth and native surcharges precede VM admission. The enclosing
+			// block session rolls back the debit if subsequent validation fails.
+			if plan != nil {
+				charge, err := m.chargeTransactionFee(plan)
+				if err != nil {
+					return fmt.Errorf("manager: block %d tx %d fee charge: %w", block.Number(b), i, err)
+				}
+				feeReceipts = append(feeReceipts, charge)
 			}
 		}
 		res, err := actuator.Apply(m.state, tx, blk)
@@ -992,13 +998,6 @@ func (m *Manager) processBlock(b *core.Block) error {
 				block.Number(b), i, res.Unhandled)
 		}
 		receipts = append(receipts, res.Receipts...)
-		if feePlan != nil {
-			receipt, err := m.chargeTransactionFee(feePlan)
-			if err != nil {
-				return fmt.Errorf("manager: block %d tx %d fee charge: %w", block.Number(b), i, err)
-			}
-			feeReceipts = append(feeReceipts, receipt)
-		}
 	}
 	// Block reward: credit the producing witness's per-block pay into the current cycle's reward
 	// pool (java-tron Manager.payReward(block), run after the block's txs and before maintenance).
@@ -1074,7 +1073,11 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 		}
 		return nil, fmt.Errorf("fee payer %x: %w", owner, err)
 	}
-	size, err := bandwidth.Size(tx)
+	enabled, _, err := m.state.Properties.GetInt64([]byte("ALLOW_CREATION_OF_CONTRACTS"))
+	if err != nil {
+		return nil, err
+	}
+	size, err := bandwidth.BillableSize(tx, enabled == 1)
 	if err != nil {
 		return nil, fmt.Errorf("serialize transaction: %w", err)
 	}
@@ -1112,24 +1115,28 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 		now:    now,
 		params: params,
 	}
+	creates := accountCreateTarget(tx) != nil
 	if target := transferTarget(tx); len(target) > 0 {
 		has, err := m.state.Accounts.Has(target)
 		if err != nil {
 			return nil, err
 		}
-		if !has {
-			var covered bool
-			plan.charge, covered = bandwidth.PlanCreateAccount(size, acct, now, params)
-			if !covered {
-				plan.accountFee, err = m.state.Properties.CreateAccountFee()
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
+		creates = !has
 	}
-	if accountCreateTarget(tx) != nil {
-		plan.accountFee, err = m.state.Properties.CreateAccountFee()
+	if creates {
+		rate, err := m.state.Properties.CreateAccountBandwidthRate()
+		if err != nil {
+			return nil, err
+		}
+		fixed, err := m.state.Properties.CreateAccountFee()
+		if err != nil {
+			return nil, err
+		}
+		plan.charge, err = bandwidth.ActivationCharge(size, rate, fixed, acct, now, params)
+		if err != nil {
+			return nil, err
+		}
+		plan.accountFee, err = m.state.Properties.CreateAccountSystemFee()
 		if err != nil {
 			return nil, err
 		}

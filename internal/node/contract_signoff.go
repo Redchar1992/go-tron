@@ -153,6 +153,10 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		return report, err
 	}
 	report.ReceiptOracle = coverage
+	report.BandwidthAudit, _, _, err = f.AuditBandwidth(b)
+	if err != nil {
+		return report, err
+	}
 	oracle := make(map[string]replay.Receipt, len(entries))
 	for key, receipt := range entries {
 		id, err := normalizeID(key)

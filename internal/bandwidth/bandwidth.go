@@ -2,26 +2,14 @@
 // consensus quantity that determines whether a tx consumes free/staked bandwidth points
 // or burns TRX.
 //
-// Verified against java-tron (consumer/BandwidthProcessor) and reconciled with on-chain
-// receipts (gettransactioninfobyid) at mainnet block ~3,000,000:
-//
-//   - The charged size is the FULL serialized Transaction size in bytes — the same bytes
-//     hashed for the Merkle leaf (block.TxMerkleHash). No constant overhead is added on
-//     this path (an empirically-220-byte tx is charged exactly 220).
-//   - If the owner has enough free/staked bandwidth, the receipt reports
-//     net_usage == Size and net_fee == 0 (covered).
-//   - Otherwise the tx burns net_fee == Size * Rate sun, with Rate = TRANSACTION_FEE =
-//     10 sun/byte (DynamicProperties default), and net_usage == 0 (burned).
-//
-// Hence the state-independent invariant the replay harness checks against the chain:
-// Size == net_usage  (covered)  OR  Size*Rate == net_fee  (burned).
-//
-// Account-level limits, the 24h recovery window, and native account-creation charging are
-// implemented in account.go. Still deferred are multi-signature/account-type-specific
-// surcharges, asset-public-bandwidth pools, and VM energy (the latter lives in resource).
+// Before the TVM proposal the full transaction was billed. After activation,
+// BandwidthProcessor removes committed results and reserves 64 bytes per ordinary
+// contract. An account activation has distinct bandwidth and system fees.
 package bandwidth
 
 import (
+	"fmt"
+
 	"google.golang.org/protobuf/proto"
 
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
@@ -31,8 +19,7 @@ import (
 // covered by free/staked points (DynamicPropertiesStore default).
 const Rate int64 = 10
 
-// Size returns the full serialized size of a transaction in bytes — the bandwidth the
-// network charges for it.
+// Size returns the full serialized size of a transaction in bytes — including the block-committed results (legacy pricing).
 func Size(tx *core.Transaction) (int, error) {
 	b, err := proto.Marshal(tx)
 	if err != nil {
@@ -45,4 +32,22 @@ func Size(tx *core.Transaction) (int, error) {
 // bandwidth is not covered by free/staked points.
 func BurnFee(size int) int64 {
 	return int64(size) * Rate
+}
+
+// BillableSize follows BandwidthProcessor.consume for the one-contract transactions
+// supported by Manager. The result reservation applies to native and TVM calls, even
+// before a block producer attaches ret. Never alter the signed block body.
+func BillableSize(tx *core.Transaction, supportVM bool) (int, error) {
+	if len(tx.GetRawData().GetContract()) != 1 || tx.RawData.Contract[0] == nil {
+		return 0, fmt.Errorf("bandwidth: expected one contract")
+	}
+	if tx.RawData.Contract[0].Type == core.Transaction_Contract_ShieldedTransferContract {
+		return 0, nil
+	}
+	if !supportVM {
+		return Size(tx)
+	}
+	body := proto.Clone(tx).(*core.Transaction)
+	body.Ret = nil
+	return proto.Size(body) + 64, nil
 }

@@ -42,9 +42,9 @@ func TestManagerChargesBandwidthAfterFreeAllowance(t *testing.T) {
 	if err := m.PushBlock(b); err != nil {
 		t.Fatal(err)
 	}
-	wantFee := int64(size-5_000) * bandwidth.Rate
-	if got.Size != size || got.FreeNetUsage != 5_000 || got.NetUsage != 0 || got.NetFee != wantFee || got.Fee != wantFee {
-		t.Fatalf("fee receipt = %+v, want size=%d free=5000 fee=%d", got, size, wantFee)
+	wantFee := int64(size) * bandwidth.Rate
+	if got.Size != size || got.FreeNetUsage != 0 || got.NetUsage != 0 || got.NetFee != wantFee || got.Fee != wantFee {
+		t.Fatalf("fee receipt = %+v, want size=%d free=0 fee=%d", got, size, wantFee)
 	}
 	if gotBal := bal(t, m, addrA); gotBal != 2_000_000-100-wantFee {
 		t.Fatalf("sender balance = %d, want %d", gotBal, 2_000_000-100-wantFee)
@@ -53,6 +53,10 @@ func TestManagerChargesBandwidthAfterFreeAllowance(t *testing.T) {
 
 func TestManagerChargesAccountCreationFee(t *testing.T) {
 	m, gid := feeManager(t, 2_000_000)
+	// The post-proposal-67 system surcharge is separate from activation bandwidth.
+	if err := m.State().Properties.PutInt64([]byte("CREATE_NEW_ACCOUNT_FEE_IN_SYSTEM_CONTRACT"), 1_000_000); err != nil {
+		t.Fatal(err)
+	}
 	var got bandwidth.Receipt
 	m.SetFeeReceiptSink(func(_ int64, rs []bandwidth.Receipt) {
 		if len(rs) == 1 {
@@ -63,11 +67,11 @@ func TestManagerChargesAccountCreationFee(t *testing.T) {
 	if err := m.PushBlock(b); err != nil {
 		t.Fatal(err)
 	}
-	if got.AccountCreationFee != 1_000_000 || got.NetFee != 0 || got.Fee != 1_000_000 {
-		t.Fatalf("fee receipt = %+v, want one-million account fee", got)
+	if got.AccountCreationFee != 1_000_000 || got.NetFee != 100_000 || got.Fee != 1_100_000 {
+		t.Fatalf("fee receipt = %+v, want system 1M + bandwidth 100k", got)
 	}
-	if gotBal := bal(t, m, addrA); gotBal != 999_900 {
-		t.Fatalf("sender balance = %d, want 999900", gotBal)
+	if gotBal := bal(t, m, addrA); gotBal != 899_900 {
+		t.Fatalf("sender balance = %d, want 899900", gotBal)
 	}
 	if gotBal := bal(t, m, addrC); gotBal != 100 {
 		t.Fatalf("new receiver balance = %d, want 100", gotBal)
@@ -76,6 +80,10 @@ func TestManagerChargesAccountCreationFee(t *testing.T) {
 
 func TestManagerChargesAccountCreateContractFee(t *testing.T) {
 	m, gid := feeManager(t, 2_000_000)
+	// The post-proposal-67 system surcharge is separate from activation bandwidth.
+	if err := m.State().Properties.PutInt64([]byte("CREATE_NEW_ACCOUNT_FEE_IN_SYSTEM_CONTRACT"), 1_000_000); err != nil {
+		t.Fatal(err)
+	}
 	var got bandwidth.Receipt
 	m.SetFeeReceiptSink(func(_ int64, rs []bandwidth.Receipt) {
 		if len(rs) == 1 {
@@ -94,11 +102,11 @@ func TestManagerChargesAccountCreateContractFee(t *testing.T) {
 	if err := m.PushBlock(mkBlock(t, 1, gid, 1000, tx)); err != nil {
 		t.Fatal(err)
 	}
-	if got.AccountCreationFee != 1_000_000 || got.NetFee != 0 || got.Fee != 1_000_000 {
-		t.Fatalf("fee receipt = %+v, want one-million account-create fee", got)
+	if got.AccountCreationFee != 1_000_000 || got.NetFee != 100_000 || got.Fee != 1_100_000 {
+		t.Fatalf("fee receipt = %+v, want system 1M + bandwidth 100k", got)
 	}
-	if gotBal := bal(t, m, addrA); gotBal != 1_000_000 {
-		t.Fatalf("creator balance = %d, want 1000000", gotBal)
+	if gotBal := bal(t, m, addrA); gotBal != 900_000 {
+		t.Fatalf("creator balance = %d, want 900000", gotBal)
 	}
 	created, err := m.State().Accounts.Get(addrC)
 	if err != nil || created.GetCreateTime() != 1000 {
@@ -141,7 +149,7 @@ func TestManagerProcessesHighFrequencyTRC10Transfer(t *testing.T) {
 	}
 }
 
-func TestManagerUsesStakedBandwidthAfterFreeUsage(t *testing.T) {
+func TestManagerFallsBackToFullFreeBandwidth(t *testing.T) {
 	m, gid := feeManager(t, 2_000_000)
 	if err := m.State().Accounts.Put(&core.Account{
 		Address: addrB,
@@ -166,8 +174,8 @@ func TestManagerUsesStakedBandwidthAfterFreeUsage(t *testing.T) {
 	if err := m.PushBlock(mkBlock(t, 1, gid, 1000, transfer(t, addrA, addrB, 100))); err != nil {
 		t.Fatal(err)
 	}
-	if got.NetUsage <= 0 || got.NetFee != 0 || got.FreeNetUsage <= 0 {
-		t.Fatalf("fee receipt = %+v, want staked-then-free coverage", got)
+	if got.NetUsage != 0 || got.NetFee != 0 || got.FreeNetUsage != int64(got.Size) {
+		t.Fatalf("fee receipt = %+v, want full free coverage with no stake consumed", got)
 	}
 }
 

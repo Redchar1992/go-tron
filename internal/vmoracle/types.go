@@ -18,9 +18,20 @@ import (
 // Request is one NDJSON request accepted by the persistent jtron-oracle process.
 // Method is reserved for control requests such as "ping"; execution requests set World and Tx.
 type Request struct {
-	Method string `json:"method,omitempty"`
-	World  *World `json:"world,omitempty"`
-	Tx     *Tx    `json:"tx,omitempty"`
+	Method string     `json:"method,omitempty"`
+	Wire   *WireInput `json:"wire,omitempty"`
+	World  *World     `json:"world,omitempty"`
+	Tx     *Tx        `json:"tx,omitempty"`
+}
+
+// WireInput purposely excludes target receipts and claimed historical stocks.
+type WireInput struct {
+	Signed      string `json:"signed"`
+	Creates     bool   `json:"creates"`
+	SupportVM   bool   `json:"supportVM"`
+	BytePrice   int64  `json:"bytePrice"`
+	CreatePrice int64  `json:"createPrice"`
+	CreateRate  int64  `json:"createRate"`
 }
 
 // World is the fully-specified pre-state + config one execution runs against — the go-tron

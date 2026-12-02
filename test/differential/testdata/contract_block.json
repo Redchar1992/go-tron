@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "bandwidthEvidenceSHA256": "bbc02c82e7031bd07934b9388cd8c8925b23bd30e829adcdbc99519a8f30d276",
   "receiptArchiveSHA256": "ed9119f9a3be29ea55a61ef96629ad944c09a4258e67deb22f81aedae86758a6",
   "network": "mainnet",
   "capturedAt": "2026-09-23T10:07:00Z",
@@ -13,6 +14,7 @@
     "receiptEndpoint": "https://api.trongrid.io/walletsolidity/gettransactioninfobyid",
     "bulkReceiptEndpoint": "http://13.228.119.63:8090/wallet/gettransactioninfobyblocknum",
     "recipientEvidence": "contract_block_receiver.json",
+    "bandwidthEvidence": "contract_block.bandwidth.json.gz",
     "historicalInputs": "contract_block_inputs.json",
     "holderEvidence": "contract_block_holders.json",
     "administrativeEvidence": "contract_block_history.json.gz",

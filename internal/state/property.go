@@ -81,8 +81,9 @@ const DefaultFreeNetLimit int64 = 5_000
 // DefaultTransactionFee is the bandwidth burn rate in sun per uncovered byte.
 const DefaultTransactionFee int64 = 10
 
-// DefaultCreateAccountFee is charged when a native transfer creates a new account.
-const DefaultCreateAccountFee int64 = 1_000_000
+// DefaultCreateAccountFee is the fixed bandwidth burn for an uncovered activation.
+// It is distinct from CREATE_NEW_ACCOUNT_FEE_IN_SYSTEM_CONTRACT.
+const DefaultCreateAccountFee int64 = 100_000
 
 // PutInt64 stores v under key as an 8-byte big-endian value (java-tron ByteArray.fromLong).
 func (s *PropertyStore) PutInt64(key []byte, v int64) error {

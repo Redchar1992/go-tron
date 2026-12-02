@@ -23,7 +23,38 @@ This ledger describes the first verifiable milestone only. It is intentionally n
   ledger and one allowance write matches signed intent and history since activation.
   Omitting the first transfer breaks the next two post-balances but not the independent approval.
 - The report lists the **204 other VM transactions** as skipped, not matched. The 348 native
-  transactions contribute to the root and receipt identity checks, not the local execution check.
+  transactions contribute to the root and receipt identity checks and the independent fee audit
+  below, not the local execution check.
+
+### Whole-block bandwidth and native fees (556 transactions, not 556 state transitions)
+
+Two FullNodes return the same [block balance trace](https://developers.tron.network/reference/getblockbalance)
+at the target hash, including 186 nonempty transaction traces. The SHA-256-pinned companion
+also contains contiguous proposals 1–107 and the creation time of proposal 108 as a cutoff.
+Only historically approved parameters apply. Nine recipient activations are identified from
+signed native transfer amounts and ordered balance changes, then checked against both nodes'
+immutable recipient creation times (parent time, not target time). No fee receipt is used to
+select a budget, activation or resource source.
+
+| From the target receipt archive | Compared with separate evidence |
+|---|---|
+| 494 covered / 62 bandwidth burns | 168,838 billable bytes; 148,076 covered units and 20,092,000 SUN reported burned |
+| 9 receiver activations / 7 multisignature transactions | 9,000,000 / 7,000,000 SUN respectively; the fixed activation bandwidth burn is separate |
+| 71,057,400 SUN reported energy burn | All components reconcile to **107,149,400 SUN** total native fees |
+
+For **527** transactions the signed inputs and ordered native debits uniquely identify the
+split. For **29**, a single debit equal to the byte price times size can equally be a bandwidth
+burn or an energy burn with covered bandwidth. The receipt selects one; the trace **does
+not**. The JSON report retains all 29 IDs. For example, #5 has one debit of 345,000 SUN,
+whereas #231 has two ordered debits of 345,000 and 900 SUN. Empty traces contribute zero
+net fee; they do not establish whether stake, free or TRC10 issuer bandwidth was consumed.
+
+`make oracle-contract-block` additionally sends all original signed transactions to the
+pinned java-tron `BandwidthProcessor.consume`. Go and Java each run **two controlled
+budgets per transaction** (sufficient stake; no stake/free/issuer pool with sufficient
+liquid TRX). The 1,112 results compare billable units, activation pricing and debits; neither
+budget purports to reproduce the historical payer. See `.cache/contract-signoff/mainnet-bandwidth.json`.
+This does not expand Manager's four executed calls.
 
 ### Held-out VM metering (not a payer bill or an archive snapshot)
 
@@ -184,6 +215,7 @@ make capture-holder-ledger
 make capture-contract-history
 make capture-resource-history
 make capture-approval-history
+make capture-bandwidth-history
 # To recapture a raw receipt companion, add --include-block-receipts to CAPTURE_ARGS
 # for make capture-contract-block; TRONGRID_BASE selects your historical FullNode /wallet.
 ```
@@ -192,7 +224,8 @@ make capture-approval-history
 
 - The isolated metering check reproduces the dynamic penalty and VM total. Without the
   parent resource snapshot it does **not** sign off 64,284 caller energy, 1 origin energy,
-  the full fee/bandwidth bill, or the actual persisted dynamic ContractState.
+  the historical resource sources/recovery, or the actual persisted dynamic ContractState.
+  The whole-block independent native-fee check above does not supply these missing states.
 - All ten USDT storage words read by the four selected calls are explicitly supplied:
   four holder balances, one packed owner/paused word, four administrative words and one allowance. This historical
   reconstruction does not substitute for raw storage at the parent, execution of the 204

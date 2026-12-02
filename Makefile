@@ -3,7 +3,7 @@ COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 PKG     := github.com/Redchar1992/go-tron/internal/version
 LDFLAGS := -X $(PKG).Version=$(VERSION) -X $(PKG).GitCommit=$(COMMIT)
 
-.PHONY: build run test vet fmt fmtcheck tidy clean oracle-ping oracle-corpus oracle-mainnet oracle-mainnet-live oracle-contract-block capture-mainnet-corpus capture-mainnet-live capture-contract-block capture-archive-prestate capture-holder-ledger capture-contract-history capture-resource-history capture-approval-history contract-signoff
+.PHONY: build run test vet fmt fmtcheck tidy clean oracle-ping oracle-corpus oracle-mainnet oracle-mainnet-live oracle-contract-block capture-mainnet-corpus capture-mainnet-live capture-contract-block capture-archive-prestate capture-holder-ledger capture-contract-history capture-resource-history capture-approval-history capture-bandwidth-history contract-signoff
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/gotron ./cmd/gotron
@@ -44,9 +44,10 @@ oracle-mainnet-live:
 METERING_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-metering.json
 HISTORY_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-history.json
 FAULT_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-faults.json
+BANDWIDTH_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-bandwidth.json
 CLOCK_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-clock.json
 oracle-contract-block:
-	@GOTRON_CLOCK_REPORT="$(CLOCK_REPORT)" GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
+	@GOTRON_BANDWIDTH_REPORT="$(BANDWIDTH_REPORT)" GOTRON_CLOCK_REPORT="$(CLOCK_REPORT)" GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
 
 capture-mainnet-corpus:
 	@python3 test/differential/capture_contract_corpus.py
@@ -58,6 +59,9 @@ capture-contract-block:
 	@python3 test/differential/capture_contract_block.py $(CAPTURE_ARGS)
 
 # Opt-in only; the ordinary acceptance suite is completely offline.
+capture-bandwidth-history:
+	@python3 -B test/differential/capture_bandwidth_history.py --fetch $(CAPTURE_ARGS)
+
 capture-approval-history:
 	@python3 -B test/differential/capture_approval_history.py --fetch $(CAPTURE_ARGS)
 
@@ -75,4 +79,4 @@ capture-archive-prestate:
 
 contract-signoff:
 	@python3 -B -m unittest discover -s test/differential -p 'test_contract_capture.py'
-	@go test ./test/differential ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
+	@go test ./test/differential ./internal/replay ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
