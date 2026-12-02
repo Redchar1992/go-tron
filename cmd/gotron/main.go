@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -20,19 +21,42 @@ import (
 
 func main() {
 	var (
-		showVersion = flag.Bool("version", false, "print version and exit")
-		configPath  = flag.String("c", "", "path to config file (JSON; defaults used if empty)")
-		witness     = flag.Bool("witness", false, "run as a Super Representative (block producer)")
-		solidity    = flag.Bool("solidity", false, "run as a solidity (confirmed-state) node")
-		p2pDisable  = flag.Bool("p2p-disable", false, "disable P2P networking (isolated API/diagnostics)")
-		replayPath  = flag.String("replay", "", "differential-replay a captured-block fixture and exit (diagnostic)")
-		logLevel    = flag.String("log-level", "info", "log level: debug|info|warn|error")
+		showVersion  = flag.Bool("version", false, "print version and exit")
+		configPath   = flag.String("c", "", "path to config file (JSON; defaults used if empty)")
+		witness      = flag.Bool("witness", false, "run as a Super Representative (block producer)")
+		solidity     = flag.Bool("solidity", false, "run as a solidity (confirmed-state) node")
+		p2pDisable   = flag.Bool("p2p-disable", false, "disable P2P networking (isolated API/diagnostics)")
+		replayPath   = flag.String("replay", "", "differential-replay a captured-block fixture and exit (diagnostic)")
+		contractPath = flag.String("contract-replay", "", "replay a contract fixture offline and print a scoped JSON report, including skipped transactions and storage reads")
+		logLevel     = flag.String("log-level", "info", "log level: debug|info|warn|error")
 	)
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Println("gotron", version.String())
 		return
+	}
+
+	if *contractPath != "" {
+		if *replayPath != "" || *witness || *solidity {
+			fmt.Fprintln(os.Stderr, "--contract-replay cannot be combined with --replay, --witness or --solidity")
+			os.Exit(2)
+		}
+		report, err := node.SignoffContractBlockFile(*contractPath)
+		if report != nil {
+			if outErr := json.NewEncoder(os.Stdout).Encode(report); outErr != nil {
+				fmt.Fprintln(os.Stderr, outErr)
+				os.Exit(1)
+			}
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if report.Checked == 0 || report.Matched != report.Checked || len(report.Divergences) > 0 {
+			os.Exit(1)
+		}
+		return // A success is for the explicitly scoped dimensions only.
 	}
 
 	log := newLogger(*logLevel)

@@ -51,10 +51,11 @@ capture-mainnet-live:
 	@python3 test/differential/capture_mainnet_live_calls.py
 
 capture-contract-block:
-	@python3 test/differential/capture_contract_block.py
+	@python3 test/differential/capture_contract_block.py $(CAPTURE_ARGS)
 
 capture-archive-prestate:
 	@python3 test/differential/capture_archive_prestate.py
 
 contract-signoff:
-	@go test ./test/differential -run TestMainnetContractBlockSignoff -count=1
+	@python3 -B -m unittest discover -s test/differential -p 'test_contract_capture.py'
+	@go test ./test/differential -run '^TestMainnetContractBlock' -count=1 -v

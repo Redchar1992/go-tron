@@ -134,6 +134,24 @@ func (bf BlockFixture) Build() (*core.Block, error) {
 	if err != nil {
 		return nil, err
 	}
+	header, err := bf.buildHeader(root)
+	if err != nil {
+		return nil, err
+	}
+	return &core.Block{BlockHeader: header, Transactions: txs}, nil
+}
+
+// CapturedHeader reconstructs a header without pretending to verify its block body.
+// It is used for the parent checkpoint only; the target must always go through Build.
+func (bf BlockFixture) CapturedHeader() (*core.BlockHeader, error) {
+	root, err := decodeHex(bf.TxTrieRoot)
+	if err != nil || len(root) != block.HashLen {
+		return nil, fmt.Errorf("replay: block %d invalid captured txTrieRoot %q", bf.Number, bf.TxTrieRoot)
+	}
+	return bf.buildHeader(root)
+}
+
+func (bf BlockFixture) buildHeader(root []byte) (*core.BlockHeader, error) {
 	parent, err := decodeHex(bf.ParentHash)
 	if err != nil {
 		return nil, fmt.Errorf("replay: block %d parentHash: %w", bf.Number, err)
@@ -146,19 +164,16 @@ func (bf BlockFixture) Build() (*core.Block, error) {
 	if err != nil {
 		return nil, fmt.Errorf("replay: block %d accountStateRoot: %w", bf.Number, err)
 	}
-	return &core.Block{
-		BlockHeader: &core.BlockHeader{RawData: &core.BlockHeaderRaw{
-			Timestamp:        bf.Timestamp,
-			Number:           bf.Number,
-			ParentHash:       parent,
-			TxTrieRoot:       root,
-			WitnessAddress:   witness,
-			WitnessId:        bf.WitnessID,
-			Version:          bf.Version,
-			AccountStateRoot: asr,
-		}},
-		Transactions: txs,
-	}, nil
+	return &core.BlockHeader{RawData: &core.BlockHeaderRaw{
+		Timestamp:        bf.Timestamp,
+		Number:           bf.Number,
+		ParentHash:       parent,
+		TxTrieRoot:       root,
+		WitnessAddress:   witness,
+		WitnessId:        bf.WitnessID,
+		Version:          bf.Version,
+		AccountStateRoot: asr,
+	}}, nil
 }
 
 // Check asserts the reconstructed block's recomputed txTrieRoot and block id equal the

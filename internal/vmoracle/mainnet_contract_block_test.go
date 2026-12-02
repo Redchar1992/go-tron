@@ -50,6 +50,13 @@ func TestJavaOracleMainnetContractBlock(t *testing.T) {
 		t.Fatalf("mainnet contract diverged between Go and java-tron: %+v\ngo=%+v\njava=%+v",
 			differences, goResult, javaResult)
 	}
+	base, err := receipt.BaseEnergy()
+	if err != nil || !f.Scope.CompareBaseEnergy {
+		t.Fatalf("missing on-chain base energy comparison: %v", err)
+	}
+	if javaResult.EnergyUsed != base || goResult.EnergyUsed != base {
+		t.Fatalf("base energy: java=%d Go=%d chain(total - penalty)=%d", javaResult.EnergyUsed, goResult.EnergyUsed, base)
+	}
 	if goResult.StorageWrites == nil || len(goResult.StorageWrites) == 0 {
 		t.Fatal("mainnet contract oracle produced no storage delta")
 	}
@@ -57,8 +64,7 @@ func TestJavaOracleMainnetContractBlock(t *testing.T) {
 		t.Fatalf("storage delta does not match pinned fixture oracle: got=%v want=%v",
 			goResult.StorageWrites, receipt.StorageWrites)
 	}
-	t.Logf("java-tron and Go agree on mainnet contract result, energy, storage, and logs; storage slots=%d",
-		storageSlotCount(goResult.StorageWrites))
+	t.Logf("java-tron and Go agree on captured execution; on-chain base energy=%d, storage slots=%d (full energy bill not asserted)", base, storageSlotCount(goResult.StorageWrites))
 }
 
 func contractBlockOracleInput(f *replay.ContractBlockFixture) (World, Tx, replay.Receipt, error) {

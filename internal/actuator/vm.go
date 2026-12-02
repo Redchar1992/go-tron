@@ -25,6 +25,7 @@ type Receipt struct {
 	// TxID identifies the transaction that produced this receipt. It lets an offline
 	// mainnet fixture match receipts by identity instead of relying on positional order.
 	TxID            []byte
+	BaseEnergy      int64 // TVM execution cost before a dynamic penalty or any billing split
 	Energy          resource.Receipt
 	ContractAddress []byte // 21-byte 0x41 address (deployed addr for CreateSmartContract)
 	Return          []byte
@@ -259,6 +260,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	}
 	ctx.Receipt = &Receipt{
 		TxID:            append([]byte(nil), ctx.TxID...),
+		BaseEnergy:      int64(res.EnergyUsed),
 		Energy:          bill,
 		ContractAddress: contractAddr,
 		Return:          res.Return,

@@ -25,8 +25,8 @@ func SignoffContractBlockFile(path string) (*replay.ContractBlockReport, error) 
 }
 
 // SignoffContractBlock runs a contract-block fixture through the real Manager/actuator path.
-// The fixture's complete transaction list is always replayed; Scope.ContractTxIDs narrows the
-// receipt assertions to transactions for which historical state was captured.
+// Every transaction contributes to the block root. With a nonempty scope only the selected
+// transactions execute; preceding transactions are not a substitute for historical state.
 func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlockReport, error) {
 	if f == nil {
 		return nil, fmt.Errorf("node: nil contract block fixture")
@@ -36,46 +36,68 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		return nil, err
 	}
 	report := &replay.ContractBlockReport{
-		BlockNumber: f.Block.Number,
-		BlockID:     f.Block.BlockID,
+		BlockNumber:       f.Block.Number,
+		BlockID:           f.Block.BlockID,
+		BlockTransactions: len(b.Transactions),
 	}
 	if err := f.Block.Check(b); err != nil {
 		return report, err
 	}
 	report.RootMatched = true
-	if f.PreState != nil && f.PreState.Number != 0 && f.PreState.Number != f.Block.Number-1 {
-		return report, fmt.Errorf("node: prestate height %d does not match block parent %d", f.PreState.Number, f.Block.Number-1)
+	if f.ParentHeader == nil || f.Block.Number <= 0 || f.ParentHeader.Number != f.Block.Number-1 {
+		return report, fmt.Errorf("node: block %d requires its immediate predecessor header", f.Block.Number)
 	}
-	if f.ChainState != nil && f.ChainState.Number != 0 && f.ChainState.Number != f.Block.Number-1 {
-		return report, fmt.Errorf("node: chainstate height %d does not match block parent %d", f.ChainState.Number, f.Block.Number-1)
+	header, err := f.ParentHeader.CapturedHeader()
+	if err != nil {
+		return report, err
 	}
-
-	parent, err := hex.DecodeString(f.Block.ParentHash)
-	if err != nil || len(parent) != block.HashLen {
-		return report, fmt.Errorf("node: block %d invalid parent hash %q", f.Block.Number, f.Block.ParentHash)
+	root := &core.Block{BlockHeader: header}
+	parentID, err := block.ID(root)
+	if err != nil {
+		return report, err
 	}
-	// A synthetic snapshot carries the target block's predecessor timestamp, while StartAt
-	// uses the captured parent id as its trusted identity.  No unverified parent header bytes
-	// are invented and the first PushBlock still validates the target block in full.
-	root := &core.Block{BlockHeader: &core.BlockHeader{RawData: &core.BlockHeaderRaw{
-		Number:         f.Block.Number - 1,
-		Timestamp:      f.Block.Timestamp - 3_000,
-		WitnessAddress: mustDecodeHex(f.Block.WitnessAddress),
-		Version:        f.Block.Version,
-	}}}
+	if hex.EncodeToString(parentID) != f.ParentHeader.BlockID || !bytes.Equal(parentID, block.ParentHash(b)) {
+		return report, fmt.Errorf("node: recomputed parent id %x does not match captured parent %s and child parentHash %s", parentID, f.ParentHeader.BlockID, f.Block.ParentHash)
+	}
+	checkAnchor := func(name string, number int64, id string) error {
+		normalized, err := normalizeID(id)
+		if err != nil || number != f.ParentHeader.Number || normalized != f.ParentHeader.BlockID {
+			return fmt.Errorf("node: %s anchor (%d, %q) does not match parent (%d, %s)", name, number, id, f.ParentHeader.Number, f.ParentHeader.BlockID)
+		}
+		return nil
+	}
+	if f.Scope.CompareEnergy && (f.PreState == nil || f.PreState.BlockID == "" || len(f.PreState.Accounts) == 0 || f.ChainState == nil || len(f.ChainState.Accounts) == 0) {
+		return report, fmt.Errorf("node: full energy comparison requires parent-anchored account and resource snapshots")
+	}
+	if p := f.PreState; p != nil && (p.Number != 0 || p.BlockID != "") {
+		if err := checkAnchor("prestate", p.Number, p.BlockID); err != nil {
+			return report, err
+		}
+		report.PreStateAnchorMatched = true
+	} else {
+		markUnverified(report, "block", "prestate")
+	}
+	if c := f.ChainState; c != nil {
+		if err := checkAnchor("chainstate", c.Number, c.BlockID); err != nil {
+			return report, err
+		}
+	}
 
 	m := NewManager(db.NewDatabase(db.NewMemKV()), 0)
 	// A mid-chain fixture does not contain the entire account state. Provisioning only fills
 	// native transaction prerequisites; VM reads still use the optional historical provider.
 	m.EnableReplayProvisioning()
-	if f.PreState != nil {
-		provider, err := replay.NewMapProvider(f.PreState)
-		if err != nil {
-			return report, err
-		}
-		m.SetStateProvider(provider)
+	ps := f.PreState
+	if ps == nil {
+		ps = &replay.PreState{}
 	}
-	if err := m.StartAt(root, parent); err != nil {
+	provider, err := replay.NewMapProvider(ps)
+	if err != nil {
+		return report, err
+	}
+	inputs := replay.RecordInputs(provider)
+	m.SetStateProvider(inputs)
+	if err := m.Start(root); err != nil {
 		return report, err
 	}
 	if f.ChainState != nil {
@@ -89,6 +111,9 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		if err != nil {
 			return report, fmt.Errorf("node: invalid scoped contract tx id %q: %w", id, err)
 		}
+		if selected[normalized] {
+			return report, fmt.Errorf("node: duplicate scoped contract tx %s", normalized)
+		}
 		selected[normalized] = true
 	}
 	if len(selected) > 0 {
@@ -97,6 +122,17 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		})
 	}
 
+	oracle := make(map[string]replay.Receipt, len(f.Receipts))
+	for key, receipt := range f.Receipts {
+		id, err := normalizeID(key)
+		if err != nil {
+			return report, fmt.Errorf("node: invalid oracle tx id %q: %w", key, err)
+		}
+		if _, exists := oracle[id]; exists {
+			return report, fmt.Errorf("node: duplicate oracle receipt for %s", id)
+		}
+		oracle[id] = receipt
+	}
 	actual := make(map[string][]*actuator.Receipt)
 	m.SetReceiptSink(func(_ int64, receipts []*actuator.Receipt) {
 		for _, receipt := range receipts {
@@ -110,17 +146,19 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 	if err := m.PushBlock(b); err != nil {
 		return report, fmt.Errorf("node: replay contract block %d: %w", f.Block.Number, err)
 	}
-	report.ParentLinked = bytes.Equal(block.ParentHash(b), parent)
+	report.ParentLinked = true // PushBlock succeeded against the independently hashed parent
+	report.StorageReads = inputs.StorageReads()
+	if report.PreStateAnchorMatched {
+		for _, read := range report.StorageReads {
+			if !read.Provided {
+				return report, fmt.Errorf("node: anchored prestate missing required slot %s:%s (see storageReads)", read.Address, read.Slot)
+			}
+		}
+	}
 
-	for _, tf := range f.Block.Transactions {
-		tx, err := tf.BuildTx()
-		if err != nil {
-			return report, err
-		}
-		if !hasVMContract(tx) {
-			continue
-		}
-		report.ContractTxs++
+	seen := make(map[string]bool, len(selected))
+	for i, tf := range f.Block.Transactions {
+		tx := b.Transactions[i]
 		id, err := normalizeID(tf.TxID)
 		if err != nil {
 			return report, fmt.Errorf("node: block %d invalid tx id %q: %w", f.Block.Number, tf.TxID, err)
@@ -129,14 +167,21 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		if id != computedID {
 			return report, fmt.Errorf("node: block %d tx id mismatch: fixture %s computed %s", f.Block.Number, id, computedID)
 		}
-		if len(selected) > 0 && !selected[id] {
+		if !hasVMContract(tx) {
 			continue
 		}
-		want, ok := receiptForID(f.Receipts, id)
-		if !ok {
-			report.Unverified++
-			report.UnverifiedFields = appendUnique(report.UnverifiedFields, id+":receipt")
+		report.ContractTxs++
+		if len(selected) > 0 && !selected[id] {
+			report.SkippedContractTxIDs = append(report.SkippedContractTxIDs, id)
 			continue
+		}
+		if seen[id] {
+			return report, fmt.Errorf("node: repeated contract transaction %s in block", id)
+		}
+		seen[id] = true
+		want, ok := oracle[id]
+		if !ok {
+			return report, fmt.Errorf("node: missing oracle receipt for contract tx %s", id)
 		}
 		gotList := actual[id]
 		if len(gotList) == 0 {
@@ -145,22 +190,23 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 			})
 			continue
 		}
-		// A TRON transaction normally has one contract. Compare the first VM receipt for
-		// the common case; additional receipts are currently represented as unverified so
-		// a multi-contract transaction cannot be silently accepted.
 		if len(gotList) > 1 {
-			report.Unverified++
-			report.UnverifiedFields = appendUnique(report.UnverifiedFields, id+":multiple-contracts")
+			return report, fmt.Errorf("node: tx %s has multiple receipts; one oracle cannot sign off all contracts", id)
 		}
 		before := len(report.Divergences)
-		compareReceipt(report, id, gotList[0], want, f.Scope)
+		if err := compareReceipt(report, id, gotList[0], want, f.Scope); err != nil {
+			return report, err
+		}
 		if len(report.Divergences) == before {
 			report.Matched++
 		}
 		report.Checked++
 	}
-	if len(selected) > 0 && report.Checked == 0 {
-		return report, fmt.Errorf("node: scoped contract txs were not found in block %d", f.Block.Number)
+	if len(seen) == 0 {
+		return report, fmt.Errorf("node: no in-scope contract transactions in block %d", f.Block.Number)
+	}
+	if len(selected) > 0 && report.Checked != len(selected) {
+		return report, fmt.Errorf("node: checked %d of %d scoped contract transactions in block %d", report.Checked, len(selected), f.Block.Number)
 	}
 	return report, nil
 }
@@ -184,21 +230,6 @@ func replayIDHex(id string) string {
 	return id
 }
 
-func mustDecodeHex(s string) []byte {
-	b, _ := hex.DecodeString(s)
-	return b
-}
-
-func receiptForID(receipts map[string]replay.Receipt, id string) (replay.Receipt, bool) {
-	for key, receipt := range receipts {
-		normalized, err := normalizeID(key)
-		if err == nil && normalized == id {
-			return receipt, true
-		}
-	}
-	return replay.Receipt{}, false
-}
-
 func hasVMContract(tx *core.Transaction) bool {
 	for _, c := range tx.GetRawData().GetContract() {
 		if c.GetType() == core.Transaction_Contract_CreateSmartContract ||
@@ -210,16 +241,16 @@ func hasVMContract(tx *core.Transaction) bool {
 }
 
 func compareReceipt(report *replay.ContractBlockReport, id string, got *actuator.Receipt,
-	want replay.Receipt, scope replay.ContractBlockScope) {
+	want replay.Receipt, scope replay.ContractBlockScope) error {
 	if want.Result == "" {
-		markUnverified(report, id, "result")
+		return fmt.Errorf("node: tx %s missing oracle result", id)
 	} else if got.Result != want.Result {
 		addDivergence(report, id, "result", got.Result, want.Result)
 	}
 	if !scope.CompareReturn {
 		markUnverified(report, id, "return")
-	} else if len(want.ContractResult) == 0 {
-		markUnverified(report, id, "return")
+	} else if len(want.ContractResult) != 1 {
+		return fmt.Errorf("node: tx %s requires exactly one oracle return", id)
 	} else {
 		gotReturn := normalizeHex(hex.EncodeToString(got.Return))
 		wantReturn := normalizeHex(want.ContractResult[0])
@@ -236,7 +267,7 @@ func compareReceipt(report *replay.ContractBlockReport, id string, got *actuator
 	if !scope.CompareLogs {
 		markUnverified(report, id, "logs")
 	} else if want.Logs == nil {
-		markUnverified(report, id, "logs")
+		return fmt.Errorf("node: tx %s missing oracle logs (use an empty list for no logs)", id)
 	} else {
 		gotLogs := make([]replay.ReceiptLog, 0, len(got.Logs))
 		for _, log := range got.Logs {
@@ -258,24 +289,34 @@ func compareReceipt(report *replay.ContractBlockReport, id string, got *actuator
 	}
 	if scope.CompareStorage {
 		if want.StorageWrites == nil {
-			report.Unverified++
-			report.UnverifiedFields = appendUnique(report.UnverifiedFields, id+":storage")
+			return fmt.Errorf("node: tx %s missing oracle storage writes", id)
 		} else if !equalStorage(got.StorageWrites, want.StorageWrites) {
 			addDivergence(report, id, "storageWrites", fmt.Sprintf("%v", got.StorageWrites), fmt.Sprintf("%v", want.StorageWrites))
 		}
 	} else {
 		markUnverified(report, id, "storage")
 	}
-	if scope.CompareEnergy {
-		if want.EnergyUsageTotal == 0 {
-			report.Unverified++
-			report.UnverifiedFields = appendUnique(report.UnverifiedFields, id+":energy")
-		} else {
-			compareEnergy(report, id, got, want)
+	if scope.CompareBaseEnergy {
+		wantBase, err := want.BaseEnergy()
+		if err != nil {
+			return fmt.Errorf("node: tx %s base energy: %w", id, err)
 		}
+		report.BaseEnergyChecks = append(report.BaseEnergyChecks, replay.BaseEnergyCheck{
+			TxID: id, VM: got.BaseEnergy, ReceiptTotal: want.EnergyUsageTotal, ReceiptPenalty: *want.EnergyPenaltyTotal,
+		})
+		if got.BaseEnergy != wantBase {
+			addDivergence(report, id, "baseEnergy", fmt.Sprint(got.BaseEnergy), fmt.Sprint(wantBase))
+		}
+	}
+	if scope.CompareEnergy {
+		if want.EnergyUsageTotal == 0 && want.EnergyPenaltyTotal == nil {
+			return fmt.Errorf("node: tx %s missing explicit energy evidence", id)
+		}
+		compareEnergy(report, id, got, want)
 	} else {
 		markUnverified(report, id, "energy")
 	}
+	return nil
 }
 
 func compareEnergy(report *replay.ContractBlockReport, id string, got *actuator.Receipt, want replay.Receipt) {
@@ -342,7 +383,7 @@ func equalStorage(a, b map[string]map[string]string) bool {
 			return false
 		}
 		for slot, value := range slots {
-			if normalizeHex(value) != normalizeHex(other[slot]) {
+			if expected, exists := other[slot]; !exists || normalizeHex(value) != normalizeHex(expected) {
 				return false
 			}
 		}

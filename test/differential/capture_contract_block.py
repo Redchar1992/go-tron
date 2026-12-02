@@ -15,7 +15,7 @@ not expected to pass until the archive snapshot is supplied.
 Examples::
 
     python3 test/differential/capture_contract_block.py --block 86495208 \
-      --tx-id 8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f \
+      --tx-id 8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f3 \
       --prestate /path/to/prestate.json --storage-writes /path/to/storage.json \
       --chainstate /path/to/chainstate.json --compare-energy
 
@@ -31,13 +31,12 @@ from datetime import datetime, timezone
 
 
 BASE = os.environ.get("TRONGRID_BASE", "https://api.trongrid.io/wallet").rstrip("/")
-TESTDATA = os.path.join(os.path.dirname(__file__), "testdata")
-DEFAULT_OUTPUT = os.path.join(TESTDATA, "contract_block.json")
+DEFAULT_OUTPUT = os.path.join(os.path.dirname(__file__), "..", "..", ".cache", "contract_block.capture.json")
 
 
 def call(endpoint, payload):
     output = subprocess.check_output([
-        "curl", "-sS", "--max-time", "60", "-X", "POST", f"{BASE}/{endpoint}",
+        "curl", "-fsS", "--max-time", "60", "-X", "POST", f"{BASE}/{endpoint}",
         "-H", "Content-Type: application/json", "-d", json.dumps(payload),
     ])
     response = json.loads(output)
@@ -59,7 +58,7 @@ def tx_fixture(tx):
     }
 
 
-def block_fixture(block):
+def header_fixture(block):
     header = block["block_header"]["raw_data"]
     return {
         "number": header.get("number", 0),
@@ -71,8 +70,11 @@ def block_fixture(block):
         "witnessId": header.get("witness_id", 0),
         "version": header.get("version", 0),
         "accountStateRoot": header.get("accountStateRoot", ""),
-        "transactions": [tx_fixture(tx) for tx in block.get("transactions", [])],
     }
+
+
+def block_fixture(block):
+    return {**header_fixture(block), "transactions": [tx_fixture(tx) for tx in block["transactions"]]}
 
 
 def is_contract(tx):
@@ -85,6 +87,8 @@ def select_transaction(block, tx_id):
     if tx_id:
         for tx in transactions:
             if tx.get("txID", "").lower() == tx_id.lower():
+                if not is_contract(tx):
+                    raise ValueError(f"{tx_id} is not a TVM transaction")
                 return tx
         raise RuntimeError(f"transaction {tx_id} is not in block {block['blockID']}")
     for tx in transactions:
@@ -94,8 +98,13 @@ def select_transaction(block, tx_id):
     raise RuntimeError("block has no successful Create/TriggerSmartContract transaction")
 
 
-def receipt_fixture(info):
+def receipt_fixture(info, header, tx_id):
+    if (info.get("id") != tx_id or info.get("blockNumber") != header["number"] or
+            info.get("blockTimeStamp") != header["timestamp"]):
+        raise ValueError("missing receipt or wrong transaction/block identity")
     receipt = info.get("receipt", {})
+    if not receipt.get("result"):
+        raise ValueError("missing VM execution result in transaction receipt")
     logs = []
     for log in info.get("log", []):
         logs.append({
@@ -111,7 +120,9 @@ def receipt_fixture(info):
         "energyFee": receipt.get("energy_fee", 0),
         "originEnergyUsage": receipt.get("origin_energy_usage", 0),
         "energyUsageTotal": receipt.get("energy_usage_total", 0),
-        "result": info.get("result", ""),
+        **({"energyPenaltyTotal": receipt["energy_penalty_total"]}
+           if "energy_penalty_total" in receipt and "energy_usage_total" in receipt else {}),
+        "result": receipt["result"],
         "contractResult": info.get("contractResult", []),
         "contractAddress": info.get("contract_address", ""),
         "logs": logs,
@@ -161,18 +172,37 @@ def main():
     parser.add_argument("--storage-writes", help="java-tron/state-trace storage delta JSON")
     parser.add_argument("--compare-energy", action="store_true",
                         help="enable energy comparison (requires a matching ChainState)")
-    parser.add_argument("--output", default=DEFAULT_OUTPUT, help="fixture output path")
+    parser.add_argument("--compare-base-energy", action="store_true",
+                        help="compare VM energy to on-chain total minus its explicitly captured penalty")
+    parser.add_argument("--output", default=DEFAULT_OUTPUT, help="fixture output (default: staging file under .cache)")
     args = parser.parse_args()
 
     block = call("getnowblock", {}) if args.block is None else call("getblockbynum", {"num": args.block})
     selected = select_transaction(block, args.tx_id)
     tx_id = selected["txID"]
+    header = header_fixture(block)
+    if args.block is not None and header["number"] != args.block:
+        raise ValueError("wrong block returned")
+    parent = header_fixture(call("getblock", {"id_or_num": str(header["number"] - 1), "detail": False}))
+    if parent["number"] != header["number"] - 1 or parent["blockID"] != header["parentHash"]:
+        raise ValueError("parent/target mismatch")
     info = call("gettransactioninfobyid", {"value": tx_id})
+    receipt = receipt_fixture(info, header, tx_id)
+    if args.compare_base_energy and ("energyPenaltyTotal" not in receipt or
+            not 0 <= receipt["energyPenaltyTotal"] <= receipt["energyUsageTotal"]):
+        raise ValueError("missing or invalid dynamic penalty/total for base energy comparison")
     prestate = load_prestate(args.prestate)
     chainstate = load_json_object(args.chainstate, "chainstate") if args.chainstate else None
     storage_writes = load_storage_writes(args.storage_writes, tx_id) if args.storage_writes else None
-    if args.compare_energy and chainstate is None:
-        raise ValueError("--compare-energy requires --chainstate")
+    if args.compare_energy and (not prestate or not prestate["accounts"] or not chainstate or
+                                not chainstate.get("accounts")):
+        raise ValueError("--compare-energy requires non-empty account and resource snapshots")
+    for name, state in (("prestate", prestate), ("chainstate", chainstate)):
+        if state is None:
+            continue
+        if name == "chainstate" or args.compare_energy or "number" in state or "blockID" in state:
+            if state.get("number") != parent["number"] or state.get("blockID", "").lower().removeprefix("0x") != parent["blockID"]:
+                raise ValueError(f"{name} does not identify the requested parent block")
     fixture = {
         "schemaVersion": 1,
         "network": "mainnet",
@@ -184,13 +214,15 @@ def main():
             "selectedTxID": tx_id,
             "note": "ret entries are preserved for canonical txTrieRoot; execution requires historical PreState",
         },
+        "parentHeader": parent,
         "block": block_fixture(block),
-        "receipts": {tx_id: receipt_fixture(info)},
+        "receipts": {tx_id: receipt},
         "scope": {
             "contractTxIDs": [tx_id],
-            "compareEnergy": False,
+            "compareBaseEnergy": args.compare_base_energy,
+            "compareEnergy": args.compare_energy,
             "compareReturn": bool(info.get("contractResult")),
-            "compareLogs": bool(info.get("log")),
+            "compareLogs": True,  # protobuf JSON omits a known-empty list of logs
             "compareStorage": storage_writes is not None,
         },
     }
@@ -200,7 +232,6 @@ def main():
         fixture["chainstate"] = chainstate
     if storage_writes is not None:
         fixture["receipts"][tx_id]["storageWrites"] = storage_writes
-    fixture["scope"]["compareEnergy"] = args.compare_energy
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "w") as destination:
         json.dump(fixture, destination, indent=2)

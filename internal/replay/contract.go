@@ -12,14 +12,14 @@ import (
 // txTrieRoot and block id are recomputed, never trusted); Receipts carries the oracle values
 // returned by gettransactioninfobyid for the contract transactions selected by Scope.
 //
-// PreState and ChainState are optional.  A fixture without them can still sign off block
-// roots and receipt metadata, while a fixture with both enables execution/energy replay from
-// a mid-chain snapshot.  Keeping these explicit prevents an empty local state from being
-// mistaken for historical equivalence.
+// PreState can be partial for scoped execution. Full energy comparison also requires
+// parent-anchored account and resource snapshots. A passing comparison is not proof that
+// all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
 	SchemaVersion int                `json:"schemaVersion"`
 	Network       string             `json:"network"`
 	CapturedAt    string             `json:"capturedAt,omitempty"`
+	ParentHeader  *BlockFixture      `json:"parentHeader"` // captured independently; no parent transactions needed
 	Block         BlockFixture       `json:"block"`
 	Receipts      map[string]Receipt `json:"receipts"`
 	PreState      *PreState          `json:"prestate,omitempty"`
@@ -32,11 +32,21 @@ type ContractBlockFixture struct {
 // and is therefore opt-in until ChainState has been captured. StorageWrites likewise needs a
 // state-delta/archive capture because TronGrid does not include storage diffs in receipts.
 type ContractBlockScope struct {
-	ContractTxIDs  []string `json:"contractTxIDs,omitempty"`
-	CompareEnergy  bool     `json:"compareEnergy"`
-	CompareReturn  bool     `json:"compareReturn"`
-	CompareLogs    bool     `json:"compareLogs"`
-	CompareStorage bool     `json:"compareStorage"`
+	ContractTxIDs     []string `json:"contractTxIDs,omitempty"`
+	CompareBaseEnergy bool     `json:"compareBaseEnergy,omitempty"` // VM cost excluding the dynamic penalty; not a bill
+	CompareEnergy     bool     `json:"compareEnergy"`
+	CompareReturn     bool     `json:"compareReturn"`
+	CompareLogs       bool     `json:"compareLogs"`
+	CompareStorage    bool     `json:"compareStorage"`
+}
+
+// BaseEnergyCheck keeps the independent VM measurement and both on-chain
+// operands in the report even when the comparison passes.
+type BaseEnergyCheck struct {
+	TxID           string `json:"txID"`
+	VM             int64  `json:"vm"`
+	ReceiptTotal   int64  `json:"receiptTotal"`
+	ReceiptPenalty int64  `json:"receiptPenalty"`
 }
 
 // ContractDivergence is a field-level mismatch in a selected contract transaction.
@@ -51,16 +61,21 @@ type ContractDivergence struct {
 // can be green while Unverified is non-zero: those are dimensions deliberately deferred by
 // Scope (for example energy before the chainstate fixture exists), not silently passed.
 type ContractBlockReport struct {
-	BlockNumber      int64                `json:"blockNumber"`
-	BlockID          string               `json:"blockID"`
-	RootMatched      bool                 `json:"rootMatched"`
-	ParentLinked     bool                 `json:"parentLinked"`
-	ContractTxs      int                  `json:"contractTxs"`
-	Checked          int                  `json:"checked"`
-	Matched          int                  `json:"matched"`
-	Unverified       int                  `json:"unverified"`
-	UnverifiedFields []string             `json:"unverifiedFields,omitempty"`
-	Divergences      []ContractDivergence `json:"divergences,omitempty"`
+	BlockNumber           int64                `json:"blockNumber"`
+	BlockID               string               `json:"blockID"`
+	RootMatched           bool                 `json:"rootMatched"`
+	ParentLinked          bool                 `json:"parentLinked"`
+	PreStateAnchorMatched bool                 `json:"preStateAnchorMatched"`
+	StorageReads          []StorageRead        `json:"storageReads,omitempty"`
+	BlockTransactions     int                  `json:"blockTransactions"`
+	ContractTxs           int                  `json:"contractTxs"`
+	SkippedContractTxIDs  []string             `json:"skippedContractTxIDs,omitempty"` // part of the root, not executed
+	Checked               int                  `json:"checked"`
+	Matched               int                  `json:"matched"`
+	Unverified            int                  `json:"unverified"`
+	UnverifiedFields      []string             `json:"unverifiedFields,omitempty"`
+	Divergences           []ContractDivergence `json:"divergences,omitempty"`
+	BaseEnergyChecks      []BaseEnergyCheck    `json:"baseEnergyChecks,omitempty"`
 }
 
 // LoadContractBlock reads a signed-off contract-block fixture.  Validation that depends on

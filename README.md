@@ -2,9 +2,10 @@
 
 A **Go implementation of a TRON full node**, protocol-compatible with the canonical Java node ([`tronprotocol/java-tron`](https://github.com/tronprotocol/java-tron)) — a client-diversity effort for the TRON network.
 
-> **Status:** milestone 1 is signed off: a complete real-mainnet contract block is reconstructed,
-> root/parent-linked, and one captured contract receipt/log/storage delta is differentially
-> signed off offline. The first persistence slice is now delivered too: a clean `Node.Stop`
+> **Status:** block #86495208 has a reproducible **scoped** mainnet sign-off: all 556
+> transactions contribute to its verified root, but only **one of 208 contract transactions**
+> executes. The full historical execution and energy bill are **not signed off**.
+> The first persistence slice is available too: a clean `Node.Stop`
 > flushes applied state and the canonical head, and a subsequent start restores both. Live
 > Manager processing now charges account bandwidth (free/staked/recovery/burn) and the native
 > TRX/TRC10 transfer paths, with receipt callbacks. This is **not yet a usable full node**;
@@ -30,23 +31,26 @@ internal/       types, crypto, address, db, state, actuator, tvm, consensus, nod
 test/           differential replay harness + vectors
 ```
 
-## Verified milestone: real mainnet contract block
+## Verified slice: one transaction in a real mainnet contract block
 
 The first acceptance slice is kept offline and reproducible:
 
 ```sh
 make contract-signoff
-# or: go test ./test/differential -run TestMainnetContractBlockSignoff -count=1
+# Machine-readable report for this or another fixture; no network or node services:
+go run ./cmd/gotron --contract-replay test/differential/testdata/contract_block.json
 ```
 
 `test/differential/testdata/contract_block.json` contains the complete transaction list for a
 mainnet block. The test recomputes every transaction Merkle leaf (including modern transaction
 `ret` fields), checks the block id and transaction root, links the block to its captured parent
-identity, and executes the selected USDT `TriggerSmartContract` through `Manager`/TVM. The
-captured execution result and event log match the on-chain transaction-info oracle. The storage
-delta also matches the pinned java-tron replay oracle over the captured state. Energy comparison
-is still reported as deferred because it requires an archive resource/state snapshot; it is not
-silently treated as verified.
+header (rehashing it independently), and executes the selected USDT `TriggerSmartContract`
+through `Manager`/TVM. Result, return, event and **base energy** match the confirmed receipt:
+64,285 total minus 49,635 dynamic penalty = **14,650**. The recipient balance is independently
+reconstructed as 25,302 → 30,102 USDT; the VM code is tied to the original deployment, and both
+native TRX balances come from historical parent-height traces. The two storage writes agree with
+java-tron **on the supplied inputs**. Sender token storage, the complete historical read set,
+the penalty calculation and who actually pays still need independent verification.
 
 The Java cross-check is intentionally gated because it starts Gradle/JDK tooling:
 

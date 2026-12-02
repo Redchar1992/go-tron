@@ -18,6 +18,7 @@ import (
 // real-block energy sign-off.
 type ChainState struct {
 	Number       int64                      `json:"number"`
+	BlockID      string                     `json:"blockID,omitempty"` // historical fork identity for contract sign-off
 	DynamicProps DynamicProps               `json:"dynamicProps"`
 	Accounts     map[string]AccountResource `json:"accounts"` // hex 41-address -> resource state
 }

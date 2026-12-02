@@ -22,8 +22,7 @@ func signoffAddr(last byte) []byte {
 
 // TestSignoffContractBlock exercises the same path used by the first real-mainnet fixture:
 // recompute the target block roots, seed a mid-chain provider, execute through Manager, then
-// compare a captured receipt by tx id.  It also proves a synthetic snapshot cannot forge the
-// target parent linkage because StartAt is given the real parent hash.
+// compare a captured receipt by tx id, and reject fabricated parent or snapshot identities.
 func TestSignoffContractBlock(t *testing.T) {
 	owner, contract, witness := signoffAddr(1), signoffAddr(2), signoffAddr(3)
 	param, err := anypb.New(&core.TriggerSmartContract{
@@ -43,7 +42,14 @@ func TestSignoffContractBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	txID := hex.EncodeToString(actuator.TxID(tx))
-	root := bytes32(0xa1)
+	parent := &core.Block{BlockHeader: &core.BlockHeader{RawData: &core.BlockHeaderRaw{
+		Number: 99, Timestamp: 1_699_999_997_000, WitnessAddress: witness,
+		Version: 23, TxTrieRoot: block.ZeroHash(), ParentHash: bytes32(0xa1),
+	}}}
+	root, err := block.ID(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
 	b := &core.Block{BlockHeader: &core.BlockHeader{RawData: &core.BlockHeaderRaw{
 		Number: 100, Timestamp: 1_700_000_000_000, ParentHash: root,
 		WitnessAddress: witness, Version: 23,
@@ -61,6 +67,11 @@ func TestSignoffContractBlock(t *testing.T) {
 	f := &replay.ContractBlockFixture{
 		SchemaVersion: 1,
 		Network:       "mainnet",
+		ParentHeader: &replay.BlockFixture{
+			Number: 99, BlockID: hex.EncodeToString(root), Timestamp: parent.BlockHeader.RawData.Timestamp,
+			ParentHash: hex.EncodeToString(parent.BlockHeader.RawData.ParentHash),
+			TxTrieRoot: hex.EncodeToString(block.ZeroHash()), WitnessAddress: hex.EncodeToString(witness), Version: 23,
+		},
 		Block: replay.BlockFixture{
 			Number: b.BlockHeader.RawData.Number, BlockID: hex.EncodeToString(bid),
 			Timestamp: b.BlockHeader.RawData.Timestamp, ParentHash: hex.EncodeToString(root),
@@ -81,6 +92,73 @@ func TestSignoffContractBlock(t *testing.T) {
 	}
 	if !report.RootMatched || !report.ParentLinked || report.Checked != 1 || report.Matched != 1 || len(report.Divergences) != 0 {
 		t.Fatalf("unexpected sign-off report: %+v", report)
+	}
+	t.Run("anchored storage requires known reads including zero", func(t *testing.T) {
+		x := *f
+		addr := hex.EncodeToString(contract)
+		x.PreState = &replay.PreState{Number: 99, BlockID: f.ParentHeader.BlockID, Accounts: map[string]replay.PreAccount{
+			hex.EncodeToString(owner): f.PreState.Accounts[hex.EncodeToString(owner)],
+			addr:                      {Code: "60005400"}, // SLOAD(0); STOP
+		}}
+		report, err := SignoffContractBlock(&x)
+		if err == nil || report == nil || len(report.StorageReads) != 1 || report.StorageReads[0].Provided {
+			t.Fatalf("accepted or omitted unknown slot: report=%+v err=%v", report, err)
+		}
+		slot := hex.EncodeToString(block.ZeroHash())
+		x.PreState.Accounts[addr] = replay.PreAccount{Code: "60005400", Storage: map[string]string{slot: slot}}
+		report, err = SignoffContractBlock(&x)
+		if err != nil || !report.PreStateAnchorMatched || len(report.StorageReads) != 1 ||
+			report.StorageReads[0] != (replay.StorageRead{Address: addr, Slot: slot, Provided: true}) {
+			t.Fatalf("lost explicit zero storage evidence: report=%+v err=%v", report, err)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		change func(*replay.ContractBlockFixture)
+	}{
+		{"missing parent header", func(x *replay.ContractBlockFixture) { x.ParentHeader = nil }},
+		{"parent header bytes", func(x *replay.ContractBlockFixture) { x.ParentHeader.Timestamp++ }},
+		{"older parent", func(x *replay.ContractBlockFixture) { x.ParentHeader.Number-- }},
+		{"too recent parent", func(x *replay.ContractBlockFixture) { x.ParentHeader.Number++ }},
+		{"different valid parent", func(x *replay.ContractBlockFixture) {
+			p := proto.Clone(parent).(*core.Block)
+			p.BlockHeader.RawData.Timestamp++
+			hash, err := block.ID(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x.ParentHeader.Timestamp++
+			x.ParentHeader.BlockID = hex.EncodeToString(hash)
+		}},
+		{"snapshot on other fork", func(x *replay.ContractBlockFixture) {
+			x.PreState.Number = 99
+			x.PreState.BlockID = hex.EncodeToString(bytes32(0xbb))
+		}},
+		{"full energy without historical resources", func(x *replay.ContractBlockFixture) { x.Scope.CompareEnergy = true }},
+		{"duplicate oracle alias", func(x *replay.ContractBlockFixture) {
+			x.Receipts = map[string]replay.Receipt{txID: f.Receipts[txID], "0x" + txID: f.Receipts[txID]}
+		}},
+		{"missing oracle for all-VM scope", func(x *replay.ContractBlockFixture) { x.Scope.ContractTxIDs = nil; x.Receipts = nil }},
+		{"missing requested storage", func(x *replay.ContractBlockFixture) { x.Scope.CompareStorage = true }},
+		{"missing requested logs", func(x *replay.ContractBlockFixture) { x.Scope.CompareLogs = true }},
+		{"missing requested return", func(x *replay.ContractBlockFixture) { x.Scope.CompareReturn = true }},
+		{"missing requested penalty", func(x *replay.ContractBlockFixture) { x.Scope.CompareBaseEnergy = true }},
+		{"partial scope not found", func(x *replay.ContractBlockFixture) {
+			x.Scope.ContractTxIDs = []string{txID, hex.EncodeToString(bytes32(0xcc))}
+		}},
+		{"duplicate scoped ID", func(x *replay.ContractBlockFixture) { x.Scope.ContractTxIDs = []string{txID, "0x" + txID} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := *f
+			h := *f.ParentHeader
+			ps := *f.PreState
+			x.ParentHeader = &h
+			x.PreState = &ps
+			tc.change(&x)
+			if _, err := SignoffContractBlock(&x); err == nil {
+				t.Fatal("accepted invalid sign-off")
+			}
+		})
 	}
 }
 

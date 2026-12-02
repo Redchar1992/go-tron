@@ -29,17 +29,21 @@ latest-state response is historical evidence.
 import argparse
 import json
 import os
+import re
 import subprocess
+from urllib.parse import urlsplit
 from datetime import datetime, timezone
 
 
 def rpc_call(endpoint, method, params):
     request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    raw = subprocess.check_output([
-        "curl", "-sS", "--max-time", "60", "-X", "POST", endpoint,
+    result = subprocess.run([
+        "curl", "-fsS", "--max-time", "60", "-X", "POST", endpoint,
         "-H", "Content-Type: application/json", "-d", json.dumps(request),
-    ])
-    response = json.loads(raw)
+    ], stdout=subprocess.PIPE)
+    if result.returncode:
+        raise RuntimeError(f"{method}: curl exited with status {result.returncode}")
+    response = json.loads(result.stdout)
     if response.get("error"):
         raise RuntimeError(f"{method} failed: {response['error']}")
     if "result" not in response:
@@ -49,7 +53,7 @@ def rpc_call(endpoint, method, params):
 
 def normalize_address(value):
     value = value.removeprefix("0x").removeprefix("0X").lower()
-    if len(value) != 42 or not value.startswith("41"):
+    if not re.fullmatch(r"41[0-9a-f]{40}", value):
         raise ValueError(f"TRON address must be 21-byte 41-prefixed hex: {value}")
     return value
 
@@ -59,20 +63,26 @@ def evm_address(address):
 
 
 def word(value):
-    value = value.removeprefix("0x").removeprefix("0X").lower()
-    if len(value) > 64:
-        value = value[-64:]
-    return value.zfill(64)
+    if not isinstance(value, str) or not re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{1,64}", value):
+        raise ValueError(f"missing or invalid 256-bit storage word: {value!r}")
+    return value.removeprefix("0x").removeprefix("0X").lower().zfill(64)
 
 
 def quantity(value, description):
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not re.fullmatch(r"0[xX][0-9a-fA-F]+", value):
         raise ValueError(f"{description} is not a JSON-RPC quantity: {value!r}")
-    value = value.removeprefix("0x").removeprefix("0X")
-    try:
-        return int(value or "0", 16)
-    except ValueError as error:
-        raise ValueError(f"{description} is not hexadecimal: {value!r}") from error
+    return int(value, 16)
+
+
+def check_anchor(endpoint, number, expected_id):
+    expected_id = expected_id.removeprefix("0x").removeprefix("0X").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_id):
+        raise ValueError("expected a 32-byte canonical block id")
+    header = rpc_call(endpoint, "eth_getBlockByNumber", [hex(number), False])
+    if (not isinstance(header, dict) or quantity(header.get("number"), "block number") != number
+            or header.get("hash", "").lower() != "0x" + expected_id):
+        raise ValueError(f"archive does not report the expected block at height {number}")
+    return expected_id
 
 
 def parse_slot(value):
@@ -97,6 +107,7 @@ def main():
 
     if args.block < 0:
         parser.error("--block must be non-negative")
+    block_id = check_anchor(args.rpc, args.block, args.block_id)
     tag = hex(args.block)
     addresses = [normalize_address(value) for value in args.address]
     slots = {}
@@ -111,7 +122,10 @@ def main():
         evm = evm_address(address)
         balance = quantity(rpc_call(args.rpc, "eth_getBalance", [evm, tag]),
                            f"balance for {address}")
-        code = rpc_call(args.rpc, "eth_getCode", [evm, tag]).removeprefix("0x").lower()
+        code = rpc_call(args.rpc, "eth_getCode", [evm, tag])
+        if not isinstance(code, str) or not re.fullmatch(r"0x(?:[0-9a-fA-F]{2})*", code):
+            raise ValueError(f"missing or invalid bytecode for {address}")
+        code = code[2:].lower()
         storage = {}
         for slot in sorted(set(slots.get(address, []))):
             value = rpc_call(args.rpc, "eth_getStorageAt", [evm, "0x" + slot, tag])
@@ -121,11 +135,13 @@ def main():
             storage[slot] = value
         accounts[address] = {"balance": balance, "code": code, "storage": storage}
 
+    # Detect a change of canonical fork while the number-tagged calls were in flight.
+    check_anchor(args.rpc, args.block, block_id)
     fixture = {
         "number": args.block,
-        "blockID": args.block_id.removeprefix("0x").removeprefix("0X").lower(),
+        "blockID": block_id,
         "capturedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-        "source": {"endpoint": args.rpc, "blockTag": tag,
+        "source": {"host": urlsplit(args.rpc).hostname, "blockTag": tag,
                    "note": "historical archive JSON-RPC; storage slots explicitly requested"},
         "accounts": accounts,
     }
