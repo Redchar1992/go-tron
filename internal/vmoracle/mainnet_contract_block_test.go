@@ -12,6 +12,7 @@ import (
 
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
+	"github.com/Redchar1992/go-tron/internal/resource"
 )
 
 // TestJavaOracleMainnetContractBlock is the independent state-delta check for the first
@@ -39,9 +40,7 @@ func TestJavaOracleMainnetContractBlock(t *testing.T) {
 		t.Fatalf("start java oracle: %v", err)
 	}
 	defer func() { _ = client.Close() }()
-	if _, err := client.Ping(); err != nil {
-		t.Fatal(err)
-	}
+	requireMainnetReference(t, client)
 	javaResult, err := client.Execute(world, tx)
 	if err != nil {
 		t.Fatalf("java contract execution: %v", err)
@@ -51,11 +50,14 @@ func TestJavaOracleMainnetContractBlock(t *testing.T) {
 			differences, goResult, javaResult)
 	}
 	base, err := receipt.BaseEnergy()
-	if err != nil || !f.Scope.CompareBaseEnergy {
+	if err != nil || !(f.Scope.CompareBaseEnergy || f.Scope.CompareVMEnergy || f.Scope.CompareEnergy) {
 		t.Fatalf("missing on-chain base energy comparison: %v", err)
 	}
-	if javaResult.EnergyUsed != base || goResult.EnergyUsed != base {
-		t.Fatalf("base energy: java=%d Go=%d chain(total - penalty)=%d", javaResult.EnergyUsed, goResult.EnergyUsed, base)
+	if javaResult.EnergyUsed-javaResult.EnergyPenaltyTotal != base || goResult.EnergyUsed-goResult.EnergyPenaltyTotal != base {
+		t.Fatalf("base energy: java=%d Go=%d chain(total - penalty)=%d", javaResult.EnergyUsed-javaResult.EnergyPenaltyTotal, goResult.EnergyUsed-goResult.EnergyPenaltyTotal, base)
+	}
+	if (f.Scope.CompareVMEnergy || f.Scope.CompareEnergy) && (javaResult.EnergyUsed != receipt.EnergyUsageTotal || javaResult.EnergyPenaltyTotal != *receipt.EnergyPenaltyTotal) {
+		t.Fatalf("raw checkpoint VM energy: computed total=%d penalty=%d; chain=%d/%d", javaResult.EnergyUsed, javaResult.EnergyPenaltyTotal, receipt.EnergyUsageTotal, *receipt.EnergyPenaltyTotal)
 	}
 	if goResult.StorageWrites == nil || len(goResult.StorageWrites) == 0 {
 		t.Fatal("mainnet contract oracle produced no storage delta")
@@ -65,6 +67,20 @@ func TestJavaOracleMainnetContractBlock(t *testing.T) {
 			goResult.StorageWrites, receipt.StorageWrites)
 	}
 	t.Logf("java-tron and Go agree on captured execution; on-chain base energy=%d, storage slots=%d (full energy bill not asserted)", base, storageSlotCount(goResult.StorageWrites))
+}
+
+const mainnetOracleRevision = "a79693e4508c05650cc474f23e7f97451d2861ec"
+
+// Do not sign off against a constant version label or a locally patched VM.
+func requireMainnetReference(t testing.TB, client *OracleClient) {
+	t.Helper()
+	pong, err := client.Ping()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pong["javaTronRevision"]; got != mainnetOracleRevision {
+		t.Fatalf("mainnet oracle revision %q; require clean %s", got, mainnetOracleRevision)
+	}
 }
 
 func contractBlockOracleInput(f *replay.ContractBlockFixture) (World, Tx, replay.Receipt, error) {
@@ -121,6 +137,19 @@ func contractBlockOracleInput(f *replay.ContractBlockFixture) (World, Tx, replay
 		},
 		Accounts: accounts,
 	}
+	if checkpoint := f.DynamicEnergy; checkpoint != nil {
+		if err := checkpoint.Validate(); err != nil {
+			return World{}, Tx{}, replay.Receipt{}, err
+		}
+		if f.ParentHeader == nil || checkpoint.Number != f.ParentHeader.Number || !strings.EqualFold(strings.TrimPrefix(checkpoint.BlockID, "0x"), f.ParentHeader.BlockID) {
+			return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("dynamic energy checkpoint is not at the captured parent")
+		}
+		if _, ok := checkpoint.Contracts[hex.EncodeToString(trigger.GetContractAddress())]; !ok {
+			return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("dynamic energy checkpoint missing the triggered contract")
+		}
+		world.DynamicEnergy = checkpoint.Params
+		world.ContractEnergy = checkpoint.Contracts
+	}
 	if f.ChainState != nil {
 		world.DynamicProps.TotalEnergyWeight = f.ChainState.DynamicProps.TotalEnergyWeight
 		world.DynamicProps.TotalEnergyCurrentLimit = f.ChainState.DynamicProps.TotalEnergyCurrentLimit
@@ -146,6 +175,32 @@ func contractBlockOracleInput(f *replay.ContractBlockFixture) (World, Tx, replay
 		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("no receipt for scoped tx %s", target)
 	}
 	return world, tx, receipt, nil
+}
+
+// A subsequent archive fixture must not silently take the old base-only oracle path.
+func TestContractBlockOracleConsumesDynamicCheckpoint(t *testing.T) {
+	f, err := replay.LoadContractBlock(filepath.Join(repoRoot(t), "test", "differential", "testdata", "contract_block.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tx, _, err := contractBlockOracleInput(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.DynamicEnergy = &replay.DynamicEnergyCheckpoint{Number: f.ParentHeader.Number, BlockID: f.ParentHeader.BlockID,
+		Params: &resource.DynamicEnergyParams{CurrentCycle: 17}, Contracts: map[string]resource.ContractEnergyState{tx.Contract: {EnergyFactor: 10000, UpdateCycle: 17}}}
+	w, tx, _, err := contractBlockOracleInput(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Execute(w, tx)
+	if err != nil || got.EnergyPenaltyTotal != 14650 || got.EnergyUsed != 29300 {
+		t.Fatalf("checkpoint not used: result=%+v err=%v", got, err)
+	}
+	f.DynamicEnergy.Number--
+	if _, _, _, err := contractBlockOracleInput(f); err == nil {
+		t.Fatal("accepted checkpoint from a different height")
+	}
 }
 
 func receiptForContractID(receipts map[string]replay.Receipt, target string) (replay.Receipt, bool) {

@@ -21,6 +21,14 @@ func Diff(a, b Execution) []Divergence {
 	add("return", a.Return, b.Return)
 	add("energyUsed", itoa(a.EnergyUsed), itoa(b.EnergyUsed))
 	add("energyFee", itoa(a.EnergyFee), itoa(b.EnergyFee))
+	add("energyPenaltyTotal", itoa(a.EnergyPenaltyTotal), itoa(b.EnergyPenaltyTotal))
+	for _, address := range sortedUnion(keys(a.ContractEnergy), keys(b.ContractEnergy)) {
+		av, aok := a.ContractEnergy[address]
+		bv, bok := b.ContractEnergy[address]
+		if av != bv || aok != bok {
+			d = append(d, Divergence{Field: "contractEnergy[" + address + "]", A: fmt.Sprintf("%+v present=%t", av, aok), B: fmt.Sprintf("%+v present=%t", bv, bok), Kind: "mismatch"})
+		}
+	}
 	add("originEnergyUsage", itoa(a.OriginEnergyUsage), itoa(b.OriginEnergyUsage))
 	add("createdAddress", a.CreatedAddress, b.CreatedAddress)
 	add("faultPc", itoa(int64(a.FaultPC)), itoa(int64(b.FaultPC)))

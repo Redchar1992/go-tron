@@ -10,6 +10,8 @@
 // makes Diff a string comparison.
 package vmoracle
 
+import "github.com/Redchar1992/go-tron/internal/resource"
+
 // Request is one NDJSON request accepted by the persistent jtron-oracle process.
 // Method is reserved for control requests such as "ping"; execution requests set World and Tx.
 type Request struct {
@@ -24,10 +26,12 @@ type Request struct {
 type World struct {
 	// Version is the block header version; the executor resolves the TVM fork gates from it
 	// (tvm.VMConfigForVersion). Proposal-gated flags default off (see M3.5d).
-	Version      int32              `json:"version"`
-	DynamicProps DynamicProps       `json:"dynamicProps"`
-	Block        Block              `json:"block"`
-	Accounts     map[string]Account `json:"accounts"` // hex 41-address -> account
+	Version        int32                                   `json:"version"`
+	DynamicProps   DynamicProps                            `json:"dynamicProps"`
+	Block          Block                                   `json:"block"`
+	Accounts       map[string]Account                      `json:"accounts"` // hex 41-address -> account
+	DynamicEnergy  *resource.DynamicEnergyParams           `json:"dynamicEnergy,omitempty"`
+	ContractEnergy map[string]resource.ContractEnergyState `json:"contractEnergy,omitempty"`
 }
 
 // DynamicProps carries the network-global resource params the energy path reads (java-tron
@@ -75,17 +79,19 @@ type Execution struct {
 	// ILLEGAL_OPERATION | BAD_JUMP_DESTINATION | STACK_TOO_SMALL | STACK_TOO_LARGE |
 	// STATE_CHANGE_IN_STATIC | FAULT. The exact code set will be reconciled to java-tron's
 	// program-result enum when the Java oracle is wired; VMError carries the raw go-tron error.
-	Result            string                       `json:"result"`
-	VMError           string                       `json:"vmError,omitempty"`
-	Return            string                       `json:"return"` // hex
-	EnergyUsed        int64                        `json:"energyUsed"`
-	EnergyFee         int64                        `json:"energyFee"`
-	OriginEnergyUsage int64                        `json:"originEnergyUsage"`
-	FaultPC           int                          `json:"faultPc,omitempty"`
-	FaultOp           string                       `json:"faultOp,omitempty"`
-	StorageWrites     map[string]map[string]string `json:"storageWrites"` // 41-addr -> slot -> value (net delta)
-	Logs              []LogEntry                   `json:"logs"`
-	CreatedAddress    string                       `json:"createdAddress,omitempty"` // hex 41-address (Create success)
+	Result             string                                  `json:"result"`
+	VMError            string                                  `json:"vmError,omitempty"`
+	Return             string                                  `json:"return"` // hex
+	EnergyUsed         int64                                   `json:"energyUsed"`
+	EnergyPenaltyTotal int64                                   `json:"energyPenaltyTotal,omitempty"`
+	ContractEnergy     map[string]resource.ContractEnergyState `json:"contractEnergy,omitempty"` // committed updates only
+	EnergyFee          int64                                   `json:"energyFee"`
+	OriginEnergyUsage  int64                                   `json:"originEnergyUsage"`
+	FaultPC            int                                     `json:"faultPc,omitempty"`
+	FaultOp            string                                  `json:"faultOp,omitempty"`
+	StorageWrites      map[string]map[string]string            `json:"storageWrites"` // 41-addr -> slot -> value (net delta)
+	Logs               []LogEntry                              `json:"logs"`
+	CreatedAddress     string                                  `json:"createdAddress,omitempty"` // hex 41-address (Create success)
 }
 
 // LogEntry is one emitted event.

@@ -36,6 +36,7 @@ public final class JtronOracleMain {
         if (request != null && "ping".equals(request.method)) {
           Map<String, String> pong = new LinkedHashMap<>();
           pong.put("status", "ok");
+          pong.put("javaTronRevision", System.getProperty("javaTronRevision", "unknown"));
           pong.put("javaVersion", System.getProperty("java.version"));
           pong.put("javaTronVersion", JAVA_TRON_VERSION);
           output.println(gson.toJson(pong));

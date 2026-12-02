@@ -26,6 +26,13 @@ final class OracleExecutor {
   static OracleTypes.Execution execute(OracleTypes.Request request) throws Exception {
     validate(request);
     configureForks(request.world.version);
+    OracleTypes.DynamicEnergy dynamic = request.world.dynamicEnergy;
+    if (dynamic != null) {
+      VMConfig.initAllowDynamicEnergy(1);
+      VMConfig.initDynamicEnergyThreshold(dynamic.threshold);
+      VMConfig.initDynamicEnergyIncreaseFactor(dynamic.increaseFactor);
+      VMConfig.initDynamicEnergyMaxFactor(dynamic.maxFactor);
+    }
 
     byte[] owner = decodeAddress(request.tx.owner, "owner");
     byte[] contract = decodeAddress(request.tx.contract, "contract");
@@ -77,10 +84,15 @@ final class OracleExecutor {
     execution.vmError = result.getException() == null ? "" : safeMessage(result.getException());
     execution.returnData = Hex.toHexString(result.getHReturn());
     execution.energyUsed = result.getEnergyUsed();
+    execution.energyPenaltyTotal = result.getEnergyPenaltyTotal();
+    if (dynamic != null && !failed(result)) {
+      execution.contractEnergy = repository.energyUpdates();
+    }
     execution.energyFee = Math.max(0L, result.getEnergyUsed() - stakedEnergy) * energyPrice;
     execution.originEnergyUsage = 0L;
-    execution.faultPc = result.getException() == null && !result.isRevert() ? -1 : program.getPC();
-    execution.faultOp = result.getException() == null && !result.isRevert()
+    // REVERT is a normal halting instruction. Its PC may already be past the code.
+    execution.faultPc = result.getException() == null ? -1 : program.getPC();
+    execution.faultOp = result.getException() == null
         ? "" : String.format("%02x", program.getCurrentOpIntValue());
     execution.storageWrites = failed(result)
         ? Collections.emptyMap() : repository.netStorageWrites();

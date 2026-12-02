@@ -70,6 +70,8 @@ type interpreter struct {
 	table    *[256]*operation
 	dests    []bool // valid JUMPDEST bitmap for the current code
 	readOnly bool   // STATICCALL context: state-mutating ops fault
+	penalty  uint64
+	usage    map[string]uint64 // successful children only; discarded on revert/fault
 }
 
 // scope is the mutable per-frame execution state.
@@ -89,6 +91,12 @@ type scope struct {
 // energy (java-tron semantics), except REVERT which refunds the remainder.
 func (in *interpreter) runFrame(sc *scope) *Result {
 	in.dests = analyzeJumpDests(sc.contract.Code)
+	var factor, ownUsage uint64
+	if in.evm.energyFactor != nil {
+		// java-tron Program.getContextAddress, not the bytecode owner. In
+		// particular DELEGATECALL/CALLCODE retain their caller's factor.
+		factor = in.evm.energyFactor(sc.contract.Self)
+	}
 
 	for !sc.stop && sc.pc < len(sc.contract.Code) {
 		op := OpCode(sc.contract.Code[sc.pc])
@@ -107,8 +115,14 @@ func (in *interpreter) runFrame(sc *scope) *Result {
 		if err != nil {
 			return in.fail(sc, err)
 		}
-		if err := in.meter.spend(cost); err != nil {
+		if in.evm.traceBase != nil {
+			in.evm.traceBase(in.evm.depth, sc.pc, op, cost)
+		}
+		if err := in.chargeOpcode(cost, factor); err != nil {
 			return in.fail(sc, err)
+		}
+		if in.evm.energyFactor != nil {
+			ownUsage += cost
 		}
 		if err := o.exec(in, sc); err != nil {
 			return in.fail(sc, err)
@@ -119,16 +133,22 @@ func (in *interpreter) runFrame(sc *scope) *Result {
 	}
 	// Normal end (STOP / RETURN / REVERT / running off the code end). REVERT does not
 	// burn the remaining energy; it is reported via Reverted.
-	return &Result{Return: sc.ret, Reverted: sc.reverted, EnergyUsed: in.meter.used, FaultPC: -1}
+	res := &Result{Return: sc.ret, Reverted: sc.reverted, EnergyUsed: in.meter.used, EnergyPenalty: in.penalty, FaultPC: -1}
+	if in.evm.energyFactor != nil && !sc.reverted {
+		in.addUsage(string(sc.contract.Self), ownUsage)
+		res.ContractUsage = in.usage
+	}
+	return res
 }
 
 // fail builds a Result for a VM exception: all energy is consumed.
 func (in *interpreter) fail(sc *scope, err error) *Result {
 	return &Result{
-		EnergyUsed: in.meter.limit,
-		Err:        err,
-		FaultPC:    sc.pc,
-		FaultOp:    byte(sc.contract.Code[sc.pc]),
+		EnergyUsed:    in.meter.limit,
+		EnergyPenalty: in.penalty,
+		Err:           err,
+		FaultPC:       sc.pc,
+		FaultOp:       byte(sc.contract.Code[sc.pc]),
 	}
 }
 

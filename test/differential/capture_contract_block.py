@@ -163,12 +163,33 @@ def load_storage_writes(path, tx_id):
     return value
 
 
+def check_dynamic_inputs(checkpoint, parent, receipt, compare_vm, compare_bill):
+    penalty = receipt.get("energyPenaltyTotal")
+    if checkpoint is None:
+        if compare_vm or (compare_bill and penalty is not None and penalty > 0):
+            raise ValueError("dynamic energy comparison requires a parent checkpoint")
+        return
+    if checkpoint.get("number") != parent["number"] or checkpoint.get("blockID", "").lower().removeprefix("0x") != parent["blockID"]:
+        raise ValueError("dynamic energy checkpoint does not identify the requested parent")
+    if (compare_vm or compare_bill) and (penalty is None or not 0 <= penalty <= receipt["energyUsageTotal"]):
+        raise ValueError("dynamic energy comparison requires an explicit valid receipt penalty")
+    params, contracts = checkpoint.get("params"), checkpoint.get("contracts")
+    if not isinstance(params, dict) or any(type(params.get(k)) is not int for k in ("currentCycle", "threshold", "increaseFactor", "maxFactor")):
+        raise ValueError("dynamic energy checkpoint missing numeric governance parameters")
+    if not isinstance(contracts, dict) or not contracts or any(
+            not isinstance(st, dict) or any(type(st.get(k)) is not int for k in ("energyUsage", "energyFactor", "updateCycle"))
+            for st in contracts.values()):
+        raise ValueError("dynamic energy checkpoint missing explicit contract states")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--block", type=int, help="mainnet block number (default: latest)")
     parser.add_argument("--tx-id", help="selected contract transaction id")
     parser.add_argument("--prestate", help="archive PreState JSON for the selected contract")
     parser.add_argument("--chainstate", help="archive ChainState JSON for the selected block parent")
+    parser.add_argument("--dynamic-energy", help="parent-height checkpoint of active TIP-491 globals and all accessed ContractStates")
+    parser.add_argument("--compare-vm-energy", action="store_true", help="compare VM total and penalty only (requires --dynamic-energy)")
     parser.add_argument("--storage-writes", help="java-tron/state-trace storage delta JSON")
     parser.add_argument("--compare-energy", action="store_true",
                         help="enable energy comparison (requires a matching ChainState)")
@@ -188,9 +209,11 @@ def main():
         raise ValueError("parent/target mismatch")
     info = call("gettransactioninfobyid", {"value": tx_id})
     receipt = receipt_fixture(info, header, tx_id)
-    if args.compare_base_energy and ("energyPenaltyTotal" not in receipt or
+    if (args.compare_base_energy or args.compare_vm_energy) and ("energyPenaltyTotal" not in receipt or
             not 0 <= receipt["energyPenaltyTotal"] <= receipt["energyUsageTotal"]):
         raise ValueError("missing or invalid dynamic penalty/total for base energy comparison")
+    dynamic_energy = load_json_object(args.dynamic_energy, "dynamic energy") if args.dynamic_energy else None
+    check_dynamic_inputs(dynamic_energy, parent, receipt, args.compare_vm_energy, args.compare_energy)
     prestate = load_prestate(args.prestate)
     chainstate = load_json_object(args.chainstate, "chainstate") if args.chainstate else None
     storage_writes = load_storage_writes(args.storage_writes, tx_id) if args.storage_writes else None
@@ -200,7 +223,7 @@ def main():
     for name, state in (("prestate", prestate), ("chainstate", chainstate)):
         if state is None:
             continue
-        if name == "chainstate" or args.compare_energy or "number" in state or "blockID" in state:
+        if name != "prestate" or args.compare_energy or "number" in state or "blockID" in state:
             if state.get("number") != parent["number"] or state.get("blockID", "").lower().removeprefix("0x") != parent["blockID"]:
                 raise ValueError(f"{name} does not identify the requested parent block")
     fixture = {
@@ -221,6 +244,7 @@ def main():
             "contractTxIDs": [tx_id],
             "compareBaseEnergy": args.compare_base_energy,
             "compareEnergy": args.compare_energy,
+            "compareVMEnergy": args.compare_vm_energy,
             "compareReturn": bool(info.get("contractResult")),
             "compareLogs": True,  # protobuf JSON omits a known-empty list of logs
             "compareStorage": storage_writes is not None,
@@ -228,6 +252,8 @@ def main():
     }
     if prestate is not None:
         fixture["prestate"] = prestate
+    if dynamic_energy is not None:
+        fixture["dynamicEnergy"] = dynamic_energy
     if chainstate is not None:
         fixture["chainstate"] = chainstate
     if storage_writes is not None:

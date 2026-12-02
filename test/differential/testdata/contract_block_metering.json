@@ -1,0 +1,239 @@
+{
+  "description": "Independent direct USDT Transfer controls. Amounts are raw 6-decimal units. No target receipt or historical ContractState is used to obtain the effective factor. Confirmed successful Transfer rows are projected without deduplicating logs.",
+  "blockNumber": 86495208,
+  "blockID": "000000000527cfe8b6a608a53f567089b3792c7124280028ca61273a5c7a4eeb",
+  "token": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+  "controls": [
+    {
+      "index": 3,
+      "txID": "f8cf76ff44aa6605bbf06c3f8318fa0551bb51de822069cf794e0ca3ede0bd11",
+      "source": "https://apilist.tronscanapi.com/api/transaction-info?hash=f8cf76ff44aa6605bbf06c3f8318fa0551bb51de822069cf794e0ca3ede0bd11",
+      "sender": "TG1pNWJTkHXU2k7N7bqeoUbHmi1Q8bfdBG",
+      "receiver": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE",
+      "amount": 404500000,
+      "result": "SUCCESS",
+      "energyUsageTotal": 64285,
+      "energyPenaltyTotal": 49635,
+      "history": {
+        "method": "positiveLowerBound",
+        "start": 1790156151000,
+        "end": 1790157951000,
+        "limit": 50,
+        "eventsURL": "https://apilist.tronscanapi.com/api/token_trc20/transfers?contract_address=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&relatedAddress=TSmjbCPTMB5261jEGExfMLL3oRyixQExQE&start_timestamp=1790156151000&end_timestamp=1790157951000&limit=50&confirm=0",
+        "events": [
+          {
+            "block": 86494627,
+            "timestamp": 1790156208000,
+            "txID": "de6d0af8687b6a4efcd97937a83392fa3872ca2c345c88a0af38c01364ad4807",
+            "amount": 148403897,
+            "from": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE",
+            "to": "TW8DbNWzje7eupWxqePvrh4gwZse829TBd"
+          },
+          {
+            "block": 86494723,
+            "timestamp": 1790156496000,
+            "txID": "8170034487a7fd47bbfe0add982e3ced08e0aa6302535922d8db342ea01e9680",
+            "amount": 733333333333,
+            "from": "TBEZczH6BeiGU41ApgtHq8oVQ2ryEcWTrR",
+            "to": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE"
+          },
+          {
+            "block": 86495006,
+            "timestamp": 1790157345000,
+            "txID": "60afd3030ba18686e168aea0063cb2f57e439fe4679e44c2a3965724be97f91c",
+            "amount": 666666666667,
+            "from": "TATu34PFUE2vpnnNTt1HH8jc8DJX2ceA9G",
+            "to": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE"
+          },
+          {
+            "block": 86495025,
+            "timestamp": 1790157402000,
+            "txID": "aa8f3d3d2aa3df661ed11d0ccbc2c6b0821c0780b09837fdb1f46cde43f975ef",
+            "amount": 491600000,
+            "from": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE",
+            "to": "TXgMFYLXyF4EFpmZR6CtEFyEM3xhpTtNL4"
+          },
+          {
+            "block": 86495025,
+            "timestamp": 1790157402000,
+            "txID": "b36e8895babf276e803225b29bbff9aedc742fed80b2f252d47aff925d950f2a",
+            "amount": 11114158,
+            "from": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE",
+            "to": "TLbWytePg5oD7L1vrUWf5VQ2jRMSyvFgRs"
+          },
+          {
+            "block": 86495032,
+            "timestamp": 1790157423000,
+            "txID": "ae7176898ae4c6deb267bcce604d86016d8afdf772923de18a8cdf429d478681",
+            "amount": 133333333333,
+            "from": "TATu34PFUE2vpnnNTt1HH8jc8DJX2ceA9G",
+            "to": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE"
+          },
+          {
+            "block": 86495045,
+            "timestamp": 1790157462000,
+            "txID": "185068620a992920232aa7a45b5167fb7cdce29aa13f5bb29a2457d05217092e",
+            "amount": 1480741111,
+            "from": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE",
+            "to": "TS7nubCwVdgqWeBgd7xf2Ns7ZtUJk8ESMf"
+          },
+          {
+            "block": 86495066,
+            "timestamp": 1790157525000,
+            "txID": "096b81b2552c9e9fa4132414ad1e3ec08bc7eea9da6d3a563ddab6cafa5c5179",
+            "amount": 299999990000,
+            "from": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE",
+            "to": "THYxC1neTa7sLHijcpVB6j7qWtFzyKszBd"
+          },
+          {
+            "block": 86495066,
+            "timestamp": 1790157525000,
+            "txID": "96248c6a090dc136eaec5b7a6ffbfa3bea8795e40856121b23771f9fdc4ddae0",
+            "amount": 37150000,
+            "from": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE",
+            "to": "TEqPzKzyB5HRjCBeFLPWC9aAaVB6xAp53Q"
+          },
+          {
+            "block": 86495087,
+            "timestamp": 1790157588000,
+            "txID": "48057262a636833f241c23926f076a067a1b55c60842092e8da5e2d3f075371c",
+            "amount": 313000000,
+            "from": "TQb7gqAWr1UYWE5sLYKTXi3mTpzisLNBrJ",
+            "to": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE"
+          },
+          {
+            "block": 86495126,
+            "timestamp": 1790157705000,
+            "txID": "003adb58461c8668abc4a305474fb1312e2cd904f2cf13d4fc6eb825a5e24a37",
+            "amount": 105862307,
+            "from": "TR9hyvL8YWqedK2xZ3UTcYJ5kBpJVbNifz",
+            "to": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE"
+          },
+          {
+            "block": 86495167,
+            "timestamp": 1790157828000,
+            "txID": "6bb402d6133bbc4005e3d4a6da076c0c6a470bafcf5dd0d8613ca9bb6a0c3d29",
+            "amount": 8500000,
+            "from": "TD4eVfpKmSWPBkedMk1XWNpo1hca1NPdoV",
+            "to": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE"
+          },
+          {
+            "block": 86495208,
+            "timestamp": 1790157951000,
+            "txID": "f8cf76ff44aa6605bbf06c3f8318fa0551bb51de822069cf794e0ca3ede0bd11",
+            "amount": 404500000,
+            "from": "TG1pNWJTkHXU2k7N7bqeoUbHmi1Q8bfdBG",
+            "to": "TSmjbCPTMB5261jEGExfMLL3oRyixQExQE"
+          }
+        ],
+        "emptyNextPage": "https://apilist.tronscanapi.com/api/token_trc20/transfers?contract_address=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&relatedAddress=TSmjbCPTMB5261jEGExfMLL3oRyixQExQE&start_timestamp=1790156151000&end_timestamp=1790157951000&limit=50&confirm=0&start=50",
+        "nextPageCount": 0
+      }
+    },
+    {
+      "index": 4,
+      "txID": "0fb94452e3a12ac98a2b3f19ae6769b926acbddadfdef3a2cada71d5ab5a8650",
+      "source": "https://apilist.tronscanapi.com/api/transaction-info?hash=0fb94452e3a12ac98a2b3f19ae6769b926acbddadfdef3a2cada71d5ab5a8650",
+      "sender": "TJDENsfBJs4RFETt1X1W8wMDc8M5XnJhCe",
+      "receiver": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ",
+      "amount": 66080000,
+      "result": "SUCCESS",
+      "energyUsageTotal": 130285,
+      "energyPenaltyTotal": 100635,
+      "history": {
+        "method": "reverseFromClose",
+        "start": 1790121600000,
+        "end": 1790207999999,
+        "limit": 50,
+        "eventsURL": "https://apilist.tronscanapi.com/api/token_trc20/transfers?contract_address=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&relatedAddress=TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ&start_timestamp=1790121600000&end_timestamp=1790207999999&limit=50&confirm=0",
+        "closeDay": 1790121600000,
+        "closing": 0,
+        "dailyURL": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+        "events": [
+          {
+            "block": 86495208,
+            "timestamp": 1790157951000,
+            "txID": "0fb94452e3a12ac98a2b3f19ae6769b926acbddadfdef3a2cada71d5ab5a8650",
+            "amount": 66080000,
+            "from": "TJDENsfBJs4RFETt1X1W8wMDc8M5XnJhCe",
+            "to": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ"
+          },
+          {
+            "block": 86495296,
+            "timestamp": 1790158215000,
+            "txID": "97621b87c498838764a33c120b7c37bc75ab76916aa32a37d84e971df3966410",
+            "amount": 66080000,
+            "from": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ",
+            "to": "TUsxhanb5MoUqPxagykm2rFDpKyJmCz3My"
+          },
+          {
+            "block": 86495479,
+            "timestamp": 1790158764000,
+            "txID": "4c1041266ed1cf71b9213192593c4b347f2bcac00765d9f16473f8b550483492",
+            "amount": 98500000,
+            "from": "TJqwA7SoZnERE4zW5uDEiPkbz4B66h9TFj",
+            "to": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ"
+          },
+          {
+            "block": 86495596,
+            "timestamp": 1790159115000,
+            "txID": "e38cfd0d6ff0e8ed72b4d03088756ecb2941179d619e02b18ffc4241695fd592",
+            "amount": 98500000,
+            "from": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ",
+            "to": "TC2orfXrTeyh63TrF1PpMGGYDeVNu2Zj64"
+          },
+          {
+            "block": 86503223,
+            "timestamp": 1790182002000,
+            "txID": "229315fc33ec91e85be0d41822c8f6f0c19400fbe17b972728cc2bbb38513464",
+            "amount": 297000000,
+            "from": "TJDENsfBJs4RFETt1X1W8wMDc8M5XnJhCe",
+            "to": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ"
+          },
+          {
+            "block": 86503591,
+            "timestamp": 1790183106000,
+            "txID": "3790781ee8248df853ef6749e70a670177bf363455facddd10b934a1caedb7df",
+            "amount": 446260000,
+            "from": "TJ5usJLLwjwn7Pw3TPbdzreG7dvgKzfQ5y",
+            "to": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ"
+          },
+          {
+            "block": 86503996,
+            "timestamp": 1790184321000,
+            "txID": "1f99463ce2e281f9c72a292c36e64d9072cbe8b79ebeb8ef94ceef70ef739d91",
+            "amount": 665650000,
+            "from": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ",
+            "to": "TH4tW2WLRvJtAqh9z3Bg989AF5RnG2AEGk"
+          },
+          {
+            "block": 86504069,
+            "timestamp": 1790184540000,
+            "txID": "2e73768241e91ba661d9b258f33bbb4946e285419e0fb5acd5ff5eb52b85b2f1",
+            "amount": 77610000,
+            "from": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ",
+            "to": "TD5mrARKmUEoafUbhiUvYv5uriFoJA1Svc"
+          },
+          {
+            "block": 86504071,
+            "timestamp": 1790184546000,
+            "txID": "fcb8079b8ce71961d22c5b25ce98cbb5b84a24a93287a00d5eadab5f22d0480f",
+            "amount": 446260000,
+            "from": "TJDENsfBJs4RFETt1X1W8wMDc8M5XnJhCe",
+            "to": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ"
+          },
+          {
+            "block": 86504136,
+            "timestamp": 1790184741000,
+            "txID": "b88ec576f0dbe21b643ebe04b2b217e37cb776fd9b3223de10c438ce872dfef9",
+            "amount": 446260000,
+            "from": "TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ",
+            "to": "TQ6gnU9MMfiksxF91cf5vbprBsPLUMWSMY"
+          }
+        ],
+        "emptyNextPage": "https://apilist.tronscanapi.com/api/token_trc20/transfers?contract_address=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&relatedAddress=TABX5LWHCNizsE5RBLXLobgu2Jew6LPyvQ&start_timestamp=1790121600000&end_timestamp=1790207999999&limit=50&confirm=0&start=50",
+        "nextPageCount": 0
+      }
+    }
+  ]
+}

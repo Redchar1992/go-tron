@@ -4,7 +4,9 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 
 > **Status:** block #86495208 has a reproducible **scoped** mainnet sign-off: all 556
 > transactions contribute to its verified root, but only **one of 208 contract transactions**
-> executes. The full historical execution and energy bill are **not signed off**.
+> executes in that Manager replay. A separate held-out check uses two other transfers to
+> predict **14,650 base + 49,635 penalty = 64,285 energy** in Go and pinned java-tron.
+> Full historical execution and the payer fee split are **not signed off**; see [scope](SCOPE.md).
 > The first persistence slice is available too: a clean `Node.Stop`
 > flushes applied state and the canonical head, and a subsequent start restores both. Live
 > Manager processing now charges account bandwidth (free/staked/recovery/burn) and the native

@@ -5,7 +5,10 @@ fully specified in-memory world through java-tron's real `Program` and `VM`, the
 same normalized `Execution` JSON as `internal/vmoracle`.
 
 The source lives in go-tron, while the Gradle init script compiles it as an additional
-java-tron `framework` source directory. This keeps the pinned java-tron checkout unmodified.
+isolated Gradle source set in java-tron's `framework` project. This keeps its source unmodified.
+The oracle stubs the supplied chain cycle, not the dynamic-energy arithmetic: the pinned VM
+and ContractStateCapsule compute charges and committed usage. The mainnet gate verifies the
+actual Git revision (`a79693e4508c05650cc474f23e7f97451d2861ec`) and rejects a dirty checkout.
 
 ## Requirements
 

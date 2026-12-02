@@ -1,21 +1,29 @@
 gradle.afterProject { project ->
     if (project.path == ':framework') {
-        def oracleRoot = new File(project.rootProject.projectDir.parentFile, 'go-tron/tools/jtron-oracle')
-        project.sourceSets.main.java.srcDir(new File(oracleRoot, 'src/main/java'))
+        // Compile the oracle from the requesting checkout, not a hardcoded sibling.
+        // Isolate its fixture-only Mockito dependency from java-tron's main classes.
+        def oracleRoot = project.file(project.providers.gradleProperty('jtronOracleRoot').get())
+        def oracle = project.sourceSets.create('jtronOracle') {
+            java.srcDir(new File(oracleRoot, 'src/main/java'))
+            compileClasspath += project.sourceSets.main.output + project.sourceSets.main.runtimeClasspath
+            runtimeClasspath += project.sourceSets.main.output + project.sourceSets.main.runtimeClasspath
+        }
+        project.dependencies.add(oracle.implementationConfigurationName,
+                'org.mockito:mockito-inline:4.11.0')
 
         project.tasks.register('writeJtronOracleClasspath') {
-            dependsOn project.tasks.named('classes')
+            dependsOn project.tasks.named(oracle.classesTaskName)
             doLast {
                 def output = project.providers.gradleProperty('oracleClasspathFile').get()
-                def moduleOutputs = project.rootProject.subprojects.collectMany { candidate ->
+                def modules = project.rootProject.subprojects.collectMany { candidate ->
                     if (!candidate.plugins.hasPlugin('java')) {
                         return []
                     }
                     return candidate.sourceSets.main.output.classesDirs.files +
                         [candidate.sourceSets.main.output.resourcesDir]
                 }
-                project.file(output).text = (moduleOutputs +
-                    project.sourceSets.main.runtimeClasspath.files).collect { it.absolutePath }.join(File.pathSeparator)
+                project.file(output).text = (oracle.output.classesDirs.files + modules +
+                    oracle.runtimeClasspath.files).collect { it.absolutePath }.unique().join(File.pathSeparator)
             }
         }
     }

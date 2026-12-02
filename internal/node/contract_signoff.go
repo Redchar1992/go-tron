@@ -83,6 +83,18 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		}
 	}
 
+	if f.Scope.CompareVMEnergy && f.DynamicEnergy == nil {
+		return report, fmt.Errorf("node: VM total/penalty comparison requires a parent-anchored dynamic energy checkpoint")
+	}
+	if c := f.DynamicEnergy; c != nil {
+		if err := checkAnchor("dynamic energy", c.Number, c.BlockID); err != nil {
+			return report, err
+		}
+		if err := c.Validate(); err != nil {
+			return report, err
+		}
+	}
+
 	m := NewManager(db.NewDatabase(db.NewMemKV()), 0)
 	// A mid-chain fixture does not contain the entire account state. Provisioning only fills
 	// native transaction prerequisites; VM reads still use the optional historical provider.
@@ -103,6 +115,20 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 	if f.ChainState != nil {
 		if err := m.SeedChainState(f.ChainState); err != nil {
 			return report, err
+		}
+	}
+	if c := f.DynamicEnergy; c != nil {
+		if err := m.state.Properties.SaveDynamicEnergy(*c.Params); err != nil {
+			return report, err
+		}
+		for key, st := range c.Contracts {
+			addr, err := hex.DecodeString(key)
+			if err != nil {
+				return report, err
+			}
+			if err := m.state.Contracts.PutEnergyState(addr, st); err != nil {
+				return report, err
+			}
 		}
 	}
 	selected := make(map[string]bool, len(f.Scope.ContractTxIDs))
@@ -182,6 +208,14 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		want, ok := oracle[id]
 		if !ok {
 			return report, fmt.Errorf("node: missing oracle receipt for contract tx %s", id)
+		}
+		if f.Scope.CompareEnergy {
+			if f.DynamicEnergy != nil && want.EnergyPenaltyTotal == nil {
+				return report, fmt.Errorf("node: tx %s missing penalty in active dynamic energy bill", id)
+			}
+			if f.DynamicEnergy == nil && want.EnergyPenaltyTotal != nil && *want.EnergyPenaltyTotal > 0 {
+				return report, fmt.Errorf("node: tx %s billed a dynamic penalty; missing parent dynamic energy checkpoint", id)
+			}
 		}
 		gotList := actual[id]
 		if len(gotList) == 0 {
@@ -306,6 +340,19 @@ func compareReceipt(report *replay.ContractBlockReport, id string, got *actuator
 		})
 		if got.BaseEnergy != wantBase {
 			addDivergence(report, id, "baseEnergy", fmt.Sprint(got.BaseEnergy), fmt.Sprint(wantBase))
+		}
+	}
+	if scope.CompareVMEnergy || (scope.CompareEnergy && want.EnergyPenaltyTotal != nil) {
+		if _, err := want.BaseEnergy(); err != nil {
+			return fmt.Errorf("node: tx %s: %w", id, err)
+		}
+		gotTotal, gotPenalty := got.Energy.EnergyUsageTotal, got.Energy.EnergyPenaltyTotal
+		report.VMEnergyChecks = append(report.VMEnergyChecks, replay.VMEnergyCheck{TxID: id, Total: gotTotal, Penalty: gotPenalty, ReceiptTotal: want.EnergyUsageTotal, ReceiptPenalty: *want.EnergyPenaltyTotal})
+		if gotPenalty != *want.EnergyPenaltyTotal {
+			addDivergence(report, id, "energyPenaltyTotal", fmt.Sprint(gotPenalty), fmt.Sprint(*want.EnergyPenaltyTotal))
+		}
+		if !scope.CompareEnergy && gotTotal != want.EnergyUsageTotal {
+			addDivergence(report, id, "energyUsageTotal", fmt.Sprint(gotTotal), fmt.Sprint(want.EnergyUsageTotal))
 		}
 	}
 	if scope.CompareEnergy {

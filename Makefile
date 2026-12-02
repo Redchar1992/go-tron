@@ -41,8 +41,9 @@ oracle-mainnet:
 oracle-mainnet-live:
 	@JTRON_ORACLE_INTEGRATION=1 go test -run 'TestJavaOracleMainnetLiveFixture' -count=1 ./internal/vmoracle
 
+METERING_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-metering.json
 oracle-contract-block:
-	@JTRON_ORACLE_INTEGRATION=1 go test -run 'TestJavaOracleMainnetContractBlock' -count=1 ./internal/vmoracle
+	@GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
 
 capture-mainnet-corpus:
 	@python3 test/differential/capture_contract_corpus.py
@@ -58,4 +59,4 @@ capture-archive-prestate:
 
 contract-signoff:
 	@python3 -B -m unittest discover -s test/differential -p 'test_contract_capture.py'
-	@go test ./test/differential -run '^TestMainnetContractBlock' -count=1 -v
+	@go test ./test/differential ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v

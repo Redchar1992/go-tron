@@ -204,8 +204,8 @@ func (s *vmStateDB) GetCodeHash(addr []byte) [32]byte {
 // GetCodeSize returns the byte length of the account code.
 func (s *vmStateDB) GetCodeSize(addr []byte) int { return len(s.load(addr).code) }
 
-// GetStorage returns the value at (addr, key) and whether the slot has ever been written,
-// falling through to StorageStore on first lookup.
+// GetStorage reports row presence for SSTORE pricing. A transaction-local zero
+// row is present until commit; a checkpoint zero is known evidence of absence.
 func (s *vmStateDB) GetStorage(addr []byte, key [32]byte) ([32]byte, bool) {
 	a := s.load(addr)
 	if v, ok := a.storage[key]; ok {
@@ -216,14 +216,20 @@ func (s *vmStateDB) GetStorage(addr []byte, key [32]byte) ([32]byte, bool) {
 	}
 	a.loadedSlot[key] = true
 	if v, present, err := s.st.Storage.Get(addr, key); err == nil && present {
-		a.storage[key] = v
 		a.originalStorage[key] = v
+		if v == ([32]byte{}) {
+			return v, false
+		} // local tombstone masks the historical provider
+		a.storage[key] = v
 		return v, true
 	}
 	if s.provider != nil {
 		if v, ok := s.provider.Storage(addr, key); ok {
-			a.storage[key] = v
 			a.originalStorage[key] = v
+			if v == ([32]byte{}) {
+				return v, false
+			} // supplied, but no committed row
+			a.storage[key] = v
 			return v, true
 		}
 	}
@@ -317,7 +323,16 @@ func (s *vmStateDB) Flush() error {
 			}
 		}
 		for slot := range a.dirtySlot {
-			if err := s.st.Storage.Put(addr, slot, a.storage[slot]); err != nil {
+			value := a.storage[slot]
+			// A replay overlay needs a tombstone so a cleared slot cannot fall
+			// through to a nonzero parent. A normal node deletes it on commit.
+			if value == ([32]byte{}) && s.provider == nil {
+				if err := s.st.Storage.Delete(addr, slot); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := s.st.Storage.Put(addr, slot, value); err != nil {
 				return err
 			}
 		}

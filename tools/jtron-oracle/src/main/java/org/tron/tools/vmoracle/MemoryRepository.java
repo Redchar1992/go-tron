@@ -10,11 +10,15 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import org.bouncycastle.util.encoders.Hex;
+import org.mockito.Mockito;
 import org.tron.common.runtime.vm.DataWord;
 import org.tron.core.capsule.AccountCapsule;
 import org.tron.core.capsule.ContractCapsule;
+import org.tron.core.capsule.ContractStateCapsule;
+import org.tron.core.store.DynamicPropertiesStore;
 import org.tron.core.vm.repository.Repository;
 import org.tron.protos.Protocol.AccountType;
+import org.tron.protos.contract.SmartContractOuterClass.ContractState;
 import org.tron.protos.contract.SmartContractOuterClass.SmartContract;
 
 /** Isolated repository implementing the subset exercised by the TVM through a dynamic proxy. */
@@ -28,6 +32,9 @@ final class MemoryRepository implements InvocationHandler {
   private Map<String, Map<String, DataWord>> inputStorage = new LinkedHashMap<>();
   private MemoryRepository parent;
   private Repository proxy;
+  private DynamicPropertiesStore properties;
+  private Map<String, ContractState> energyStates = new LinkedHashMap<>();
+  private Set<String> touchedEnergy = new LinkedHashSet<>();
   private long totalEnergyWeight;
   private long totalEnergyCurrentLimit;
 
@@ -38,9 +45,33 @@ final class MemoryRepository implements InvocationHandler {
     if (world.accounts != null) {
       world.accounts.forEach((addressHex, account) -> repository.seed(addressHex, account));
     }
+    if (world.dynamicEnergy != null) {
+      // Only the chain's cycle counter is a stub. VM.play, ContractStateCapsule's
+      // factor transition and ProgramResult's charge/merge are the pinned java-tron code.
+      repository.properties = Mockito.mock(DynamicPropertiesStore.class);
+      Mockito.when(repository.properties.getCurrentCycleNumber()).thenReturn(world.dynamicEnergy.currentCycle);
+      if (world.contractEnergy != null) {
+        world.contractEnergy.forEach((key, value) -> repository.energyStates.put(key,
+            ContractState.newBuilder().setEnergyUsage(value.energyUsage)
+                .setEnergyFactor(value.energyFactor).setUpdateCycle(value.updateCycle).build()));
+      }
+    }
     repository.inputStorage = copyStorage(repository.storage);
     repository.proxy();
     return repository;
+  }
+
+  Map<String, OracleTypes.ContractEnergy> energyUpdates() {
+    Map<String, OracleTypes.ContractEnergy> updates = new LinkedHashMap<>();
+    for (String address : touchedEnergy) {
+      ContractState s = energyStates.get(address);
+      OracleTypes.ContractEnergy out = new OracleTypes.ContractEnergy();
+      out.energyUsage = s.getEnergyUsage();
+      out.energyFactor = s.getEnergyFactor();
+      out.updateCycle = s.getUpdateCycle();
+      updates.put(address, out);
+    }
+    return updates;
   }
 
   Repository proxy() {
@@ -72,6 +103,16 @@ final class MemoryRepository implements InvocationHandler {
   public Object invoke(Object ignored, Method method, Object[] arguments) {
     Object[] args = arguments == null ? new Object[0] : arguments;
     switch (method.getName()) {
+      case "getDynamicPropertiesStore":
+        return properties;
+      case "getContractState":
+        ContractState energy = energyStates.get(hex((byte[]) args[0]));
+        return energy == null ? null : new ContractStateCapsule(energy);
+      case "updateContractState":
+        String context = hex((byte[]) args[0]);
+        energyStates.put(context, ((ContractStateCapsule) args[1]).getInstance());
+        touchedEnergy.add(context);
+        return null;
       case "getBalance":
         return balance((byte[]) args[0]);
       case "addBalance":
@@ -164,9 +205,15 @@ final class MemoryRepository implements InvocationHandler {
       contracts.put(addressHex, new ContractCapsule(smartContract));
     }
     if (input.storage != null) {
-      input.storage.forEach((slot, value) -> storage
-          .computeIfAbsent(addressHex, ignored -> new LinkedHashMap<>())
-          .put(wordHex(slot), new DataWord(Hex.decode(value))));
+      input.storage.forEach((slot, value) -> {
+        DataWord word = new DataWord(Hex.decode(value));
+        // The checkpoint is a committed world: Storage.commit deletes zero rows.
+        // Do not do this in putStorage: a zero can be present within one VM execution.
+        if (!word.isZero()) {
+          storage.computeIfAbsent(addressHex, ignored -> new LinkedHashMap<>())
+              .put(wordHex(slot), word);
+        }
+      });
     }
   }
 
@@ -211,6 +258,9 @@ final class MemoryRepository implements InvocationHandler {
 
   private MemoryRepository child() {
     MemoryRepository child = new MemoryRepository();
+    child.properties = properties;
+    child.energyStates = new LinkedHashMap<>(energyStates);
+    child.touchedEnergy = new LinkedHashSet<>(touchedEnergy);
     child.accounts = copyAccounts(accounts);
     child.codes = copyCodes(codes);
     child.contracts = new LinkedHashMap<>(contracts);
@@ -227,6 +277,8 @@ final class MemoryRepository implements InvocationHandler {
     if (parent == null) {
       return;
     }
+    parent.energyStates = new LinkedHashMap<>(energyStates);
+    parent.touchedEnergy = new LinkedHashSet<>(touchedEnergy);
     parent.accounts = copyAccounts(accounts);
     parent.codes = copyCodes(codes);
     parent.contracts = new LinkedHashMap<>(contracts);

@@ -86,7 +86,11 @@ func loadWorld(mem *tvm.MemStateDB, w World) (map[string]map[[32]byte][32]byte, 
 				if err != nil {
 					return nil, fmt.Errorf("account %q value %q: %w", addrHex, valHex, err)
 				}
-				mem.SetStorage(addr, slot, val)
+				// java-tron Storage.commit deletes zero rows. A known zero in a
+				// checkpoint is not a present row for the first SSTORE.
+				if val != ([32]byte{}) {
+					mem.SetStorage(addr, slot, val)
+				}
 				sm[slot] = val
 			}
 			input[string(addr)] = sm

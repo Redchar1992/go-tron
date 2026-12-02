@@ -16,15 +16,16 @@ import (
 // parent-anchored account and resource snapshots. A passing comparison is not proof that
 // all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
-	SchemaVersion int                `json:"schemaVersion"`
-	Network       string             `json:"network"`
-	CapturedAt    string             `json:"capturedAt,omitempty"`
-	ParentHeader  *BlockFixture      `json:"parentHeader"` // captured independently; no parent transactions needed
-	Block         BlockFixture       `json:"block"`
-	Receipts      map[string]Receipt `json:"receipts"`
-	PreState      *PreState          `json:"prestate,omitempty"`
-	ChainState    *ChainState        `json:"chainstate,omitempty"`
-	Scope         ContractBlockScope `json:"scope"`
+	SchemaVersion int                      `json:"schemaVersion"`
+	Network       string                   `json:"network"`
+	CapturedAt    string                   `json:"capturedAt,omitempty"`
+	ParentHeader  *BlockFixture            `json:"parentHeader"` // captured independently; no parent transactions needed
+	Block         BlockFixture             `json:"block"`
+	Receipts      map[string]Receipt       `json:"receipts"`
+	PreState      *PreState                `json:"prestate,omitempty"`
+	DynamicEnergy *DynamicEnergyCheckpoint `json:"dynamicEnergy,omitempty"`
+	ChainState    *ChainState              `json:"chainstate,omitempty"`
+	Scope         ContractBlockScope       `json:"scope"`
 }
 
 // ContractBlockScope controls which execution dimensions are asserted.  Result/return/log
@@ -34,6 +35,7 @@ type ContractBlockFixture struct {
 type ContractBlockScope struct {
 	ContractTxIDs     []string `json:"contractTxIDs,omitempty"`
 	CompareBaseEnergy bool     `json:"compareBaseEnergy,omitempty"` // VM cost excluding the dynamic penalty; not a bill
+	CompareVMEnergy   bool     `json:"compareVMEnergy,omitempty"`   // total + penalty; deliberately independent of who pays
 	CompareEnergy     bool     `json:"compareEnergy"`
 	CompareReturn     bool     `json:"compareReturn"`
 	CompareLogs       bool     `json:"compareLogs"`
@@ -45,6 +47,15 @@ type ContractBlockScope struct {
 type BaseEnergyCheck struct {
 	TxID           string `json:"txID"`
 	VM             int64  `json:"vm"`
+	ReceiptTotal   int64  `json:"receiptTotal"`
+	ReceiptPenalty int64  `json:"receiptPenalty"`
+}
+
+// VMEnergyCheck compares measured total and surcharge independently of the payer split.
+type VMEnergyCheck struct {
+	TxID           string `json:"txID"`
+	Total          int64  `json:"vmTotal"`
+	Penalty        int64  `json:"vmPenalty"`
 	ReceiptTotal   int64  `json:"receiptTotal"`
 	ReceiptPenalty int64  `json:"receiptPenalty"`
 }
@@ -75,6 +86,7 @@ type ContractBlockReport struct {
 	Unverified            int                  `json:"unverified"`
 	UnverifiedFields      []string             `json:"unverifiedFields,omitempty"`
 	Divergences           []ContractDivergence `json:"divergences,omitempty"`
+	VMEnergyChecks        []VMEnergyCheck      `json:"vmEnergyChecks,omitempty"`
 	BaseEnergyChecks      []BaseEnergyCheck    `json:"baseEnergyChecks,omitempty"`
 }
 

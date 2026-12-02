@@ -78,7 +78,12 @@ func (s *StorageStore) Put(addr []byte, slot [32]byte, value [32]byte) error {
 	return s.db.Put(nsKey(storagePrefix, storageRowKey(addr, slot)), value[:])
 }
 
-// Get returns the value at (addr, slot) and whether the slot has ever been written.
+// Delete removes a zero row at the transaction boundary (java-tron Storage.commit).
+func (s *StorageStore) Delete(addr []byte, slot [32]byte) error {
+	return s.db.Delete(nsKey(storagePrefix, storageRowKey(addr, slot)))
+}
+
+// Get returns the raw row; a replay overlay may retain a zero as a tombstone.
 func (s *StorageStore) Get(addr []byte, slot [32]byte) (value [32]byte, present bool, err error) {
 	b, err := s.db.Get(nsKey(storagePrefix, storageRowKey(addr, slot)))
 	if err == db.ErrNotFound {

@@ -21,6 +21,21 @@ final class OracleTypes {
     DynamicProps dynamicProps = new DynamicProps();
     Block block = new Block();
     Map<String, Account> accounts;
+    DynamicEnergy dynamicEnergy;
+    Map<String, ContractEnergy> contractEnergy;
+  }
+
+  static final class DynamicEnergy {
+    long currentCycle;
+    long threshold;
+    long increaseFactor;
+    long maxFactor;
+  }
+
+  static final class ContractEnergy {
+    long energyUsage;
+    long energyFactor;
+    long updateCycle;
   }
 
   static final class DynamicProps {
@@ -61,6 +76,8 @@ final class OracleTypes {
     @SerializedName("return")
     String returnData;
     long energyUsed;
+    long energyPenaltyTotal;
+    Map<String, ContractEnergy> contractEnergy;
     long energyFee;
     long originEnergyUsage;
     int faultPc;

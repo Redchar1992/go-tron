@@ -130,8 +130,8 @@ def main():
         for slot in sorted(set(slots.get(address, []))):
             value = rpc_call(args.rpc, "eth_getStorageAt", [evm, "0x" + slot, tag])
             value = word(value)
-            # A zero slot is retained when explicitly requested: absence versus zero is not
-            # observable in the TVM and retaining it makes the requested coverage auditable.
+            # Retain a requested zero as evidence of a known committed absence. The
+            # VM must not price it as a present storage row on the first SSTORE.
             storage[slot] = value
         accounts[address] = {"balance": balance, "code": code, "storage": storage}
 

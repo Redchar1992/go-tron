@@ -11,6 +11,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/block"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
+	"github.com/Redchar1992/go-tron/internal/resource"
 )
 
 func signoffAddr(last byte) []byte {
@@ -93,6 +94,28 @@ func TestSignoffContractBlock(t *testing.T) {
 	if !report.RootMatched || !report.ParentLinked || report.Checked != 1 || report.Matched != 1 || len(report.Divergences) != 0 {
 		t.Fatalf("unexpected sign-off report: %+v", report)
 	}
+	t.Run("raw checkpoint compares VM total and penalty not payer split", func(t *testing.T) {
+		x := *f
+		addr := hex.EncodeToString(contract)
+		x.Scope.CompareVMEnergy = true
+		x.DynamicEnergy = &replay.DynamicEnergyCheckpoint{Number: 99, BlockID: f.ParentHeader.BlockID, Params: &resource.DynamicEnergyParams{CurrentCycle: 7, MaxFactor: 34000}, Contracts: map[string]resource.ContractEnergyState{addr: {EnergyFactor: 34000, UpdateCycle: 7}}}
+		x.PreState = &replay.PreState{Accounts: map[string]replay.PreAccount{hex.EncodeToString(owner): f.PreState.Accounts[hex.EncodeToString(owner)], addr: {Code: "600060000100"}}}
+		penalty := int64(30)
+		x.Receipts = map[string]replay.Receipt{txID: {Result: "SUCCESS", EnergyUsageTotal: 39, EnergyPenaltyTotal: &penalty}}
+		report, err := SignoffContractBlock(&x)
+		if err != nil || report.Matched != 1 || len(report.VMEnergyChecks) != 1 || report.VMEnergyChecks[0] != (replay.VMEnergyCheck{TxID: txID, Total: 39, Penalty: 30, ReceiptTotal: 39, ReceiptPenalty: 30}) {
+			t.Fatalf("metered report=%+v err=%v", report, err)
+		}
+		penalty-- // a matching total alone must never sign off the penalty
+		report, err = SignoffContractBlock(&x)
+		if err != nil || report.Matched != 0 || len(report.Divergences) != 1 || report.Divergences[0].Field != "energyPenaltyTotal" {
+			t.Fatalf("missed penalty divergence: report=%+v err=%v", report, err)
+		}
+		x.DynamicEnergy.BlockID = hex.EncodeToString(bytes32(0xff))
+		if _, err := SignoffContractBlock(&x); err == nil {
+			t.Fatal("accepted dynamic checkpoint from another fork")
+		}
+	})
 	t.Run("anchored storage requires known reads including zero", func(t *testing.T) {
 		x := *f
 		addr := hex.EncodeToString(contract)
@@ -116,6 +139,7 @@ func TestSignoffContractBlock(t *testing.T) {
 		name   string
 		change func(*replay.ContractBlockFixture)
 	}{
+		{"total and penalty without checkpoint", func(x *replay.ContractBlockFixture) { x.Scope.CompareVMEnergy = true }},
 		{"missing parent header", func(x *replay.ContractBlockFixture) { x.ParentHeader = nil }},
 		{"parent header bytes", func(x *replay.ContractBlockFixture) { x.ParentHeader.Timestamp++ }},
 		{"older parent", func(x *replay.ContractBlockFixture) { x.ParentHeader.Number-- }},

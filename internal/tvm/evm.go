@@ -10,13 +10,15 @@ import "github.com/holiman/uint256"
 // This is the go-tron analog of java-tron's VM + Program wiring. M3.1 adds the call/create
 // frames over the M3.0 single-frame interpreter.
 type EVM struct {
-	state    StateDB
-	block    BlockContext
-	cfg      VMConfig
-	depth    int
-	rootTxID []byte                  // 32-byte root transaction id, used in CREATE address derivation
-	perm     AccountPermissionReader // account-permission source for validatemultisign (0x0a); may be nil
-	logs     []*Log                  // LOG0..LOG4 events, journaled to snapshots (reverted frames discard theirs)
+	state        StateDB
+	block        BlockContext
+	cfg          VMConfig
+	depth        int
+	rootTxID     []byte                                      // 32-byte root transaction id, used in CREATE address derivation
+	perm         AccountPermissionReader                     // account-permission source for validatemultisign (0x0a); may be nil
+	energyFactor func([]byte) uint64                         // nil disables TIP-491; supplied factors are the excess in basis points
+	traceBase    func(depth, pc int, op OpCode, base uint64) // optional differential diagnostic; no receipt inputs
+	logs         []*Log                                      // LOG0..LOG4 events, journaled to snapshots (reverted frames discard theirs)
 }
 
 // maxCallDepth is the TVM call-stack limit. TRON's MAX_DEPTH is 64 (NOT Ethereum's 1024);
@@ -37,6 +39,17 @@ func (evm *EVM) SetRootTxID(id []byte) { evm.rootTxID = id }
 // SetPermissionReader wires the account-permission source the validatemultisign precompile
 // (0x0a) reads. Left unset, 0x0a returns false.
 func (evm *EVM) SetPermissionReader(p AccountPermissionReader) { evm.perm = p }
+
+// SetEnergyFactor supplies the current-cycle penalty factor for each execution
+// context (0..100000 basis points). The chain, not the header version or receipt,
+// decides whether the feature is enabled and which factors apply.
+func (evm *EVM) SetEnergyFactor(read func([]byte) uint64) { evm.energyFactor = read }
+
+// SetBaseEnergyTracer observes each payable opcode before scaling or budget checks.
+// Forwarded energy is not intrinsic opcode cost. A nil tracer (the node default) does nothing.
+func (evm *EVM) SetBaseEnergyTracer(trace func(depth, pc int, op OpCode, base uint64)) {
+	evm.traceBase = trace
+}
 
 // call/create energy constants (java-tron EnergyCost).
 const (
@@ -144,9 +157,14 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 		return sc.stack.push(*uint256.NewInt(1))
 	}
 
-	evm.depth++
-	res := evm.run(child, budget, in.readOnly || kind == kindStatic)
-	evm.depth--
+	res := &Result{}
+	if len(child.Code) > 0 {
+		evm.depth++
+		res = evm.run(child, budget, in.readOnly || kind == kindStatic)
+		evm.depth--
+	}
+	in.penalty += res.EnergyPenalty // ProgramResult.merge includes reverted/faulted children's penalties
+	in.mergeUsage(res.ContractUsage)
 
 	in.meter.restore(budget - res.EnergyUsed)
 
@@ -204,9 +222,13 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 		Self: newAddr, CodeAddr: newAddr, Caller: sc.contract.Self,
 		Origin: sc.contract.Origin, Value: value, Code: initCode,
 	}
-	evm.depth++
-	res := evm.run(child, childGas, false)
-	evm.depth--
+	res := &Result{}
+	if len(initCode) != 0 {
+		evm.depth++
+		res = evm.run(child, childGas, false)
+		evm.depth--
+	}
+	in.penalty += res.EnergyPenalty
 	leftover := childGas - res.EnergyUsed
 
 	if res.Err != nil || res.Reverted {
@@ -230,6 +252,7 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 		sc.returnData = nil
 		return sc.stack.push(uint256.Int{})
 	}
+	in.mergeUsage(res.ContractUsage) // a failed code deposit rolls back the child world
 	in.meter.restore(leftover - deployCost)
 	evm.state.SetCode(newAddr, res.Return)
 	sc.returnData = nil

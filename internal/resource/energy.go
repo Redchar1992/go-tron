@@ -7,10 +7,11 @@ package resource
 //
 // and the transaction's total burned fee = EnergyFee + (bandwidth) net_fee.
 type Receipt struct {
-	EnergyUsage       int64 // energy paid from the caller's staked energy
-	OriginEnergyUsage int64 // energy paid from the contract origin's staked energy
-	EnergyFee         int64 // sun burned by the caller for energy not covered by staking
-	EnergyUsageTotal  int64 // total energy consumed (usage + origin + burned)
+	EnergyUsage        int64 // energy paid from the caller's staked energy
+	OriginEnergyUsage  int64 // energy paid from the contract origin's staked energy
+	EnergyFee          int64 // sun burned by the caller for energy not covered by staking
+	EnergyUsageTotal   int64 // total energy consumed (usage + origin + burned)
+	EnergyPenaltyTotal int64 // dynamic penalty already included in total, never billed a second time
 }
 
 // Bill is the input to the energy split: the energy the VM consumed plus the resource

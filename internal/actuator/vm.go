@@ -191,6 +191,27 @@ func (a vmActuator) Execute(ctx *Context) error {
 	// latest preset) so historical blocks replay with the exact gate set they ran under.
 	evm := tvm.NewEVM(sdb, blockCtx, tvm.VMConfigForVersion(blockCtx.Version))
 	evm.SetRootTxID(ctx.TxID)
+	params, err := ctx.State.Properties.DynamicEnergy()
+	if err != nil {
+		return fmt.Errorf("actuator: dynamic energy parameters: %w", err)
+	}
+	var meter *resource.CycleMeter
+	if params != nil {
+		meter, err = resource.NewCycleMeter(*params, func(addr []byte) (resource.ContractEnergyState, error) {
+			s, err := ctx.State.Contracts.GetEnergyState(addr)
+			if errors.Is(err, db.ErrNotFound) {
+				if ctx.Block.Provider != nil && !(a.create && bytes.Equal(addr, contractAddr)) {
+					return s, fmt.Errorf("actuator: missing historical dynamic energy state for %x", addr)
+				}
+				return resource.ContractEnergyState{}, nil // new local context
+			}
+			return s, err
+		})
+		if err != nil {
+			return err
+		}
+		evm.SetEnergyFactor(meter.Factor)
+	}
 	evm.SetPermissionReader(accountPermissions{ctx.State}) // validatemultisign (0x0a) state source
 	frame := &tvm.Contract{
 		Self:     contractAddr,
@@ -201,6 +222,14 @@ func (a vmActuator) Execute(ctx *Context) error {
 		Code:     code,
 	}
 	res := evm.Execute(frame, input, budget)
+	if res.EnergyPenalty > res.EnergyUsed {
+		return fmt.Errorf("actuator: dynamic penalty exceeds total energy")
+	}
+	if meter != nil {
+		if err := meter.Commit(res.ContractUsage, ctx.State.Contracts.PutEnergyState); err != nil {
+			return fmt.Errorf("actuator: dynamic energy state: %w", err)
+		}
+	}
 	reverted := res.Err != nil || res.Reverted
 	if reverted {
 		sdb.RevertToSnapshot(snap)
@@ -219,6 +248,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 		OriginEnergyLimit:  originEnergyLimit,
 		EnergyPrice:        energyFee,
 	}.Compute()
+	bill.EnergyPenaltyTotal = int64(res.EnergyPenalty)
 	if bill.EnergyFee > 0 {
 		sdb.SubBalance(owner, uint256.NewInt(uint64(bill.EnergyFee)))
 	}
@@ -260,7 +290,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	}
 	ctx.Receipt = &Receipt{
 		TxID:            append([]byte(nil), ctx.TxID...),
-		BaseEnergy:      int64(res.EnergyUsed),
+		BaseEnergy:      int64(res.EnergyUsed - res.EnergyPenalty),
 		Energy:          bill,
 		ContractAddress: contractAddr,
 		Return:          res.Return,

@@ -22,6 +22,10 @@ var mainnetChainID = uint256.NewInt(728126428)
 // internal/actuator vmActuator (which reads from node stores instead of an injected World).
 // TODO(M3.5e): extract a shared execution core so the oracle drives the exact actuator path.
 func Execute(w World, tx Tx) (Execution, error) {
+	return executeTraced(w, tx, nil)
+}
+
+func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Execution, error) {
 	owner, err := decodeAddr(tx.Owner)
 	if err != nil {
 		return Execution{}, fmt.Errorf("owner: %w", err)
@@ -94,6 +98,17 @@ func Execute(w World, tx Tx) (Execution, error) {
 	evm := tvm.NewEVM(sdb, blockCtx, tvm.VMConfigForVersion(w.Version))
 	txID, _ := decodeHex(tx.TxID)
 	evm.SetRootTxID(txID)
+	evm.SetBaseEnergyTracer(trace)
+	var meter *resource.CycleMeter
+	if w.DynamicEnergy != nil {
+		meter, err = resource.NewCycleMeter(*w.DynamicEnergy, func(addr []byte) (resource.ContractEnergyState, error) {
+			return w.ContractEnergy[hex.EncodeToString(addr)], nil
+		})
+		if err != nil {
+			return Execution{}, err
+		}
+		evm.SetEnergyFactor(meter.Factor)
+	}
 	frame := &tvm.Contract{
 		Self: contractAddr, CodeAddr: contractAddr, Caller: owner, Origin: owner,
 		Value: value, Code: code,
@@ -126,6 +141,17 @@ func Execute(w World, tx Tx) (Execution, error) {
 		FaultOp:           faultOp(res.FaultOp, res.Err),
 		StorageWrites:     sdb.netWrites(inputStorage),
 		Logs:              nil,
+	}
+	out.EnergyPenaltyTotal = int64(res.EnergyPenalty)
+	if meter != nil {
+		out.ContractEnergy = make(map[string]resource.ContractEnergyState)
+		err := meter.Commit(res.ContractUsage, func(addr []byte, st resource.ContractEnergyState) error {
+			out.ContractEnergy[hex.EncodeToString(addr)] = st
+			return nil
+		})
+		if err != nil {
+			return Execution{}, err
+		}
 	}
 	if !reverted {
 		out.Logs = collectLogs(evm.Logs())

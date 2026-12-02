@@ -23,6 +23,22 @@ class CaptureTest(unittest.TestCase):
         del info["receipt"]["energy_penalty_total"]
         self.assertNotIn("energyPenaltyTotal", capture.receipt_fixture(info, header, tx_id))
 
+    def test_dynamic_inputs_do_not_substitute_receipt_or_implicit_zero(self):
+        parent = {"number": 20, "blockID": "ab" * 32}
+        receipt = {"energyUsageTotal": 12, "energyPenaltyTotal": 3}
+        state = {**parent, "params": dict.fromkeys(("currentCycle", "threshold", "increaseFactor", "maxFactor"), 0),
+                 "contracts": {"41" + "00" * 20: {"energyUsage": 0, "energyFactor": 0, "updateCycle": 0}}}
+        capture.check_dynamic_inputs(state, parent, receipt, True, False)
+        for invalid in (None, {**state, "number": 19}, {**state, "number": 21},
+                        {**state, "blockID": "cd"*32}, {**state, "params": {}},
+                        {**state, "contracts": {"a": {"energyUsage": 0}}}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                capture.check_dynamic_inputs(invalid, parent, receipt, True, False)
+        with self.assertRaises(ValueError):
+            capture.check_dynamic_inputs(state, parent, {"energyUsageTotal": 12}, False, True)
+        with self.assertRaises(ValueError):
+            capture.check_dynamic_inputs(None, parent, receipt, False, True)
+
     def test_archive_rejects_a_header_from_another_height_or_fork(self):
         expected = "ab" * 32
         for number, block_id, ok in ((19, expected, False), (20, expected, True),
