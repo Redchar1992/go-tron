@@ -173,3 +173,10 @@ func divideCeil(numerator, denominator int64) int64 {
 func roundHalfUp(x float64) int64 {
 	return int64(math.Floor(x + 0.5))
 }
+
+// HeadSlot is java-tron's RepositoryImpl.getSlotByTimestampMs. During tx
+// execution the head timestamp is the parent, not the executing block.
+// Mainnet's genesis timestamp is zero; block 1 is not its clock epoch.
+func HeadSlot(headMs, genesisMs int64) int64 {
+	return (headMs - genesisMs) / BlockProducedIntervalMs
+}

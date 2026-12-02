@@ -74,7 +74,7 @@ increase the four independently matched Manager executions.
 The Java cross-check is intentionally gated because it starts Gradle/JDK tooling:
 
 ```sh
-make oracle-contract-block  # writes mainnet-{metering,history,faults}.json under .cache/contract-signoff/
+make oracle-contract-block  # writes mainnet-{metering,history,faults,clock}.json under .cache/contract-signoff/
 ```
 
 The exact signed-off and deferred dimensions are recorded in [`SCOPE.md`](SCOPE.md); this

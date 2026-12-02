@@ -51,6 +51,7 @@ final class OracleTypes {
     long timestamp;
     String witness;
     long resourceSlot;
+    Long resourceParentTimestamp;
   }
 
   static final class Account {
@@ -58,6 +59,9 @@ final class OracleTypes {
     String code;
     Map<String, String> storage;
     long energyStake;
+    long frozenV2Energy;
+    long acquiredDelegatedEnergy;
+    long acquiredDelegatedV2Energy;
     long energyUsage;
     long latestConsumeSlot;
     long energyWindowSize;

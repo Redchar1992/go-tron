@@ -44,8 +44,9 @@ oracle-mainnet-live:
 METERING_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-metering.json
 HISTORY_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-history.json
 FAULT_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-faults.json
+CLOCK_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-clock.json
 oracle-contract-block:
-	@GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
+	@GOTRON_CLOCK_REPORT="$(CLOCK_REPORT)" GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
 
 capture-mainnet-corpus:
 	@python3 test/differential/capture_contract_corpus.py

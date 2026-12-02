@@ -8,6 +8,7 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.tron.common.args.GenesisBlock;
 import org.tron.common.parameter.CommonParameter;
 
 /** Persistent NDJSON entry point for the java-tron differential VM oracle. */
@@ -20,6 +21,7 @@ public final class JtronOracleMain {
 
   public static void main(String[] args) throws Exception {
     CommonParameter.getInstance().setDebug(true);
+    CommonParameter.getInstance().genesisBlock = GenesisBlock.getDefault();
 
     Gson gson = new GsonBuilder().disableHtmlEscaping().create();
     BufferedReader input = new BufferedReader(

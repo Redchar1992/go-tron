@@ -50,23 +50,27 @@ type DynamicProps struct {
 
 // Block is the block context the TVM reads.
 type Block struct {
-	Number       int64  `json:"number"`
-	Timestamp    int64  `json:"timestamp"`
-	ResourceSlot int64  `json:"resourceSlot,omitempty"` // parent head slot for stake recovery, not the execution timestamp
-	Witness      string `json:"witness"`                // hex 41-address (COINBASE)
+	Number                  int64  `json:"number"`
+	Timestamp               int64  `json:"timestamp"`
+	ResourceSlot            int64  `json:"resourceSlot,omitempty"`            // normalized slot for synthetic inputs
+	ResourceParentTimestamp *int64 `json:"resourceParentTimestamp,omitempty"` // raw mainnet parent ms; do not precompute a slot for the JVM
+	Witness                 string `json:"witness"`                           // hex 41-address (COINBASE)
 }
 
 // Account is one account's pre-state.
 type Account struct {
-	Balance               int64               `json:"balance"`            // sun
-	Code                  string              `json:"code"`               // hex runtime code ("" for EOAs)
-	Storage               map[string]string   `json:"storage"`            // hex 32-byte slot -> hex 32-byte value
-	Contract              *replay.PreContract `json:"contract,omitempty"` // nil models caller-only, not proven absence of an on-chain sponsor
-	EnergyUsage           int64               `json:"energyUsage,omitempty"`
-	LatestConsumeSlot     int64               `json:"latestConsumeSlot,omitempty"`
-	EnergyWindowSize      int64               `json:"energyWindowSize,omitempty"`
-	EnergyWindowOptimized bool                `json:"energyWindowOptimized,omitempty"`
-	EnergyStake           int64               `json:"energyStake"` // frozen-for-energy (sun) -> staked energy
+	Balance                   int64               `json:"balance"`            // sun
+	Code                      string              `json:"code"`               // hex runtime code ("" for EOAs)
+	Storage                   map[string]string   `json:"storage"`            // hex 32-byte slot -> hex 32-byte value
+	Contract                  *replay.PreContract `json:"contract,omitempty"` // nil models caller-only, not proven absence of an on-chain sponsor
+	EnergyUsage               int64               `json:"energyUsage,omitempty"`
+	LatestConsumeSlot         int64               `json:"latestConsumeSlot,omitempty"`
+	EnergyWindowSize          int64               `json:"energyWindowSize,omitempty"`
+	EnergyWindowOptimized     bool                `json:"energyWindowOptimized,omitempty"`
+	EnergyStake               int64               `json:"energyStake"` // V1 self-frozen SUN (existing synthetic worlds)
+	FrozenV2Energy            int64               `json:"frozenV2Energy,omitempty"`
+	AcquiredDelegatedEnergy   int64               `json:"acquiredDelegatedEnergy,omitempty"`
+	AcquiredDelegatedV2Energy int64               `json:"acquiredDelegatedV2Energy,omitempty"`
 }
 
 // Tx is the contract call/creation to execute.

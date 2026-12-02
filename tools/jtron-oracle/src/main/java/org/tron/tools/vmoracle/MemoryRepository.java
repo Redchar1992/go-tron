@@ -56,7 +56,13 @@ final class MemoryRepository implements InvocationHandler {
     // Stub DB access and clock only: use RepositoryImpl's own global quota and recovery.
     repository.quota = Mockito.mock(RepositoryImpl.class, Mockito.CALLS_REAL_METHODS);
     Mockito.doReturn(repository.properties).when(repository.quota).getDynamicPropertiesStore();
-    Mockito.doReturn(world.block.resourceSlot).when(repository.quota).getHeadSlot();
+    if (world.block.resourceParentTimestamp == null) {
+      Mockito.doReturn(world.block.resourceSlot).when(repository.quota).getHeadSlot();
+    } else {
+      // Feed raw milliseconds; RepositoryImpl itself derives the genesis-relative slot.
+      Mockito.when(repository.properties.getLatestBlockHeaderTimestamp())
+          .thenReturn(world.block.resourceParentTimestamp);
+    }
     if (world.accounts != null) {
       world.accounts.forEach((addressHex, account) -> repository.seed(addressHex, account));
     }
@@ -175,11 +181,12 @@ final class MemoryRepository implements InvocationHandler {
         return quota.calculateGlobalEnergyLimit((AccountCapsule) args[0]);
       case "getHeadSlot":
         return quota.getHeadSlot();
+      case "getSlotByTimestampMs":
+        return quota.getSlotByTimestampMs((Long) args[0]);
       case "getTokenBalance":
       case "getAccountEnergyUsage":
       case "getBeginCycle":
       case "getEndCycle":
-      case "getSlotByTimestampMs":
       case "getTotalNetWeight":
       case "getTotalTronPowerWeight":
         return 0L;
@@ -211,6 +218,11 @@ final class MemoryRepository implements InvocationHandler {
     AccountCapsule account = ensureAccount(address, type);
     account.setBalance(input.balance);
     account.setFrozenForEnergy(input.energyStake, 0L);
+    if (input.frozenV2Energy != 0) {
+      account.addFrozenBalanceForEnergyV2(input.frozenV2Energy);
+    }
+    account.setAcquiredDelegatedFrozenBalanceForEnergy(input.acquiredDelegatedEnergy);
+    account.setAcquiredDelegatedFrozenV2BalanceForEnergy(input.acquiredDelegatedV2Energy);
     account.setEnergyUsage(input.energyUsage);
     account.setLatestConsumeTimeForEnergy(input.latestConsumeSlot);
     if (input.energyWindowOptimized) {

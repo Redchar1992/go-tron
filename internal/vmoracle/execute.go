@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/holiman/uint256"
 
@@ -71,8 +72,16 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 	}
 
 	// Caller's available staked energy, derived from the World's globals + owner stake.
-	callerEnergy, global := worldStake(w, tx.Owner)
-	originEnergy, _ := worldStake(w, origin)
+	callerFrozen, err := w.Accounts[tx.Owner].frozenEnergySun()
+	if err != nil {
+		return Execution{}, err
+	}
+	originFrozen, err := w.Accounts[origin].frozenEnergySun()
+	if err != nil {
+		return Execution{}, err
+	}
+	callerEnergy, global := worldStake(w, tx.Owner, callerFrozen)
+	originEnergy, _ := worldStake(w, origin, originFrozen)
 	energyFee := resource.EnergyPrice(w.DynamicProps.EnergyFee)
 	same := create || origin == "" || origin == tx.Owner
 	fixed := resource.FixedEnergyRatio(w.Block.Number)
@@ -80,7 +89,7 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 		same, fixed = true, true
 	}
 	pricing := resource.EnergyBudget{Fixed: fixed, SamePayer: same, Balance: int64(sdb.GetBalance(owner).Uint64()), CallValue: tx.CallValue, FeeLimit: tx.FeeLimit, Price: energyFee,
-		CallerLeft: callerEnergy, CallerGlobal: global, CallerFrozenSun: w.Accounts[tx.Owner].EnergyStake, OriginLeft: originEnergy, Percent: consumeUserPercent, RawOriginLimit: originEnergyLimit}
+		CallerLeft: callerEnergy, CallerGlobal: global, CallerFrozenSun: callerFrozen, OriginLeft: originEnergy, Percent: consumeUserPercent, RawOriginLimit: originEnergyLimit}
 	energyLimit, err := pricing.Limit()
 	if err != nil {
 		return Execution{}, err
@@ -194,13 +203,30 @@ func faultOp(op byte, err error) string {
 	return fmt.Sprintf("%02x", op)
 }
 
+// Preserve all four native account fields in the oracle request. The pinned JVM
+// constructs them separately; sum before whole-TRX rounding, never round each field.
+func (a Account) frozenEnergySun() (int64, error) {
+	var sum int64
+	for _, v := range []int64{a.EnergyStake, a.FrozenV2Energy, a.AcquiredDelegatedEnergy, a.AcquiredDelegatedV2Energy} {
+		if v < 0 || v > math.MaxInt64-sum {
+			return 0, fmt.Errorf("invalid total frozen energy collateral")
+		}
+		sum += v
+	}
+	return sum, nil
+}
+
 // worldStake uses the VM repository's whole-TRX quota and parent-slot recovery.
-func worldStake(w World, ownerHex string) (int64, int64) {
+func worldStake(w World, ownerHex string, frozen int64) (int64, int64) {
 	acct := w.Accounts[ownerHex]
+	slot := w.Block.ResourceSlot
+	if w.Block.ResourceParentTimestamp != nil {
+		slot = resource.HeadSlot(*w.Block.ResourceParentTimestamp, 0)
+	}
 	return resource.VMStake(resource.StakedEnergyInput{
-		EnergyUsage: acct.EnergyUsage, LatestConsumeSlot: acct.LatestConsumeSlot, NowSlot: w.Block.ResourceSlot,
+		EnergyUsage: acct.EnergyUsage, LatestConsumeSlot: acct.LatestConsumeSlot, NowSlot: slot,
 		WindowSize:              resource.EnergyWindow(acct.EnergyWindowSize, acct.EnergyWindowOptimized),
-		FrozenBalanceForEnergy:  acct.EnergyStake,
+		FrozenBalanceForEnergy:  frozen,
 		TotalEnergyCurrentLimit: w.DynamicProps.TotalEnergyCurrentLimit,
 		TotalEnergyWeight:       w.DynamicProps.TotalEnergyWeight,
 		SupportUnfreezeDelay:    w.DynamicProps.SupportUnfreezeDelay,

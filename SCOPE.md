@@ -88,6 +88,26 @@ mean the actual fee was burned. At index 131 the other holder had **811,801 SUN*
 units) and a signed incoming delegation of **30,436,881,227 staked SUN**. Principal alone
 does not determine available energy; this second approval remains **excluded**.
 
+### Resource clock and raw checkpoint inputs
+
+Mainnet's independently hashed genesis (#0) has timestamp **0**. The timestamp
+1,529,891,469,000 belongs to **block 1**, not genesis. The VM reads the parent time:
+at #86495207 this gives **596,719,316** slots. This matches the java-tron
+[genesis configuration](https://raw.githubusercontent.com/tronprotocol/java-tron/develop/framework/src/main/resources/config.conf)
+and [repository clock](https://raw.githubusercontent.com/tronprotocol/java-tron/develop/actuator/src/main/java/org/tron/core/vm/repository/RepositoryImpl.java).
+For an anchored resource snapshot the JVM receives the raw parent milliseconds, not
+a Go-computed slot. Both engines retain V1/V2 self and incoming delegated energy,
+usage, last consume slot, and the raw recovery window. A wrong fork, altered parent
+timestamp, conflicting balance or future consume slot rejects the oracle input.
+
+A **counterfactual** checkpoint with both kinds of self-stake and delegation and a
+half-recovered window is applied to index 110. Go production, Go TVM and the actual
+JVM agree on a 170,000-unit budget, 60,000 caller stake, 10,000 origin stake and
+2,976,400 SUN burned. These are diagnostic values, **not the historical bill**.
+Private-chain initialization records its configured epoch. A go-tron data directory
+with consume slots written under the former block-1 epoch is not auto-migrated;
+use a trusted checkpoint or rebuild before evaluating resource parity.
+
 ### Seven first-op failures: historical funding, conditional execution
 
 All seven failed calls in #86495208 are signed USDT transfers. Two FullNodes answered
@@ -158,7 +178,7 @@ Captures are staged under `.cache/` by default; do not overwrite the regression 
 
 ```sh
 make contract-signoff        # offline: block, selected execution, input provenance, capture guards
-make oracle-contract-block  # pinned JVM; .cache/contract-signoff/mainnet-{metering,history,faults}.json
+make oracle-contract-block  # pinned JVM; .cache/contract-signoff/mainnet-{metering,history,faults,clock}.json
 # Optional free, read-only network recapture; stages to .cache, not testdata:
 make capture-holder-ledger
 make capture-contract-history

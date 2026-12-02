@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Redchar1992/go-tron/internal/block"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
 	"github.com/Redchar1992/go-tron/internal/resource"
@@ -162,14 +163,33 @@ func contractBlockOracleInputFor(f *replay.ContractBlockFixture, target string) 
 		world.DynamicEnergy = checkpoint.Params
 		world.ContractEnergy = checkpoint.Contracts
 	}
-	if f.ChainState != nil {
-		world.DynamicProps.TotalEnergyWeight = f.ChainState.DynamicProps.TotalEnergyWeight
-		world.DynamicProps.TotalEnergyCurrentLimit = f.ChainState.DynamicProps.TotalEnergyCurrentLimit
-		world.DynamicProps.EnergyFee = f.ChainState.DynamicProps.EnergyFee
-		world.DynamicProps.AllowNewReward = f.ChainState.DynamicProps.AllowNewReward != 0
-		for address, resource := range f.ChainState.Accounts {
+	if s := f.ChainState; s != nil {
+		if f.Network != "mainnet" || f.ParentHeader == nil || s.Number != f.ParentHeader.Number || !strings.EqualFold(strings.TrimPrefix(s.BlockID, "0x"), f.ParentHeader.BlockID) || s.BlockID == "" {
+			return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("resource snapshot is not at the captured mainnet parent")
+		}
+		parent, err := f.ParentHeader.CapturedHeader()
+		if err != nil {
+			return World{}, Tx{}, replay.Receipt{}, err
+		}
+		parentID, err := block.IDFromHeaderRaw(parent.RawData)
+		if err != nil || hex.EncodeToString(parentID) != f.ParentHeader.BlockID || f.ParentHeader.BlockID != f.Block.ParentHash || f.ParentHeader.Number+1 != f.Block.Number || f.ParentHeader.Timestamp < 0 {
+			return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("resource clock not bound to the signed parent header")
+		}
+		world.Block.ResourceParentTimestamp = &f.ParentHeader.Timestamp
+		world.DynamicProps = DynamicProps{TotalEnergyWeight: s.DynamicProps.TotalEnergyWeight, TotalEnergyCurrentLimit: s.DynamicProps.TotalEnergyCurrentLimit, EnergyFee: s.DynamicProps.EnergyFee,
+			SupportUnfreezeDelay: s.DynamicProps.UnfreezeDelayDays > 0, AllowNewReward: s.DynamicProps.AllowNewReward == 1}
+		for address, res := range s.Accounts {
 			account := world.Accounts[address]
-			account.EnergyStake = resource.FrozenBalanceForEnergy + resource.FrozenV2Energy
+			if pre, exists := f.PreState.Accounts[address]; exists && pre.Balance != res.Balance {
+				return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("conflicting snapshot balances for %s", address)
+			}
+			account.Balance, account.EnergyStake, account.FrozenV2Energy = res.Balance, res.FrozenBalanceForEnergy, res.FrozenV2Energy
+			account.AcquiredDelegatedEnergy, account.AcquiredDelegatedV2Energy = res.AcquiredDelegatedEnergy, res.AcquiredDelegatedV2Energy
+			account.EnergyUsage, account.LatestConsumeSlot = res.EnergyUsage, res.LatestConsumeTimeForEnergy
+			account.EnergyWindowSize, account.EnergyWindowOptimized = res.EnergyWindowSize, res.EnergyWindowOptimized
+			if _, err := account.frozenEnergySun(); err != nil || account.EnergyUsage < 0 || account.LatestConsumeSlot < 0 || account.LatestConsumeSlot > resource.HeadSlot(f.ParentHeader.Timestamp, 0) || account.EnergyWindowSize < 0 {
+				return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("invalid resource state for %s", address)
+			}
 			world.Accounts[address] = account
 		}
 	}

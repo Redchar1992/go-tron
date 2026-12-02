@@ -11,15 +11,6 @@ import (
 // state-facing half of java-tron EnergyProcessor.getAccountLeftEnergyFromFreeze; the
 // arithmetic lives in resource/stake.go.
 
-// mainnetGenesisTimestampMs is the TRON mainnet genesis block timestamp (ms). getHeadSlot
-// subtracts it so a block slot is genesis-relative, matching the frame stored in
-// latest_consume_time_for_energy.
-//
-// PLACEHOLDER: once genesis/chain config is plumbed into the node, read it from there
-// instead of this constant. It only affects the recovery slot delta, which is moot while
-// the dynamic-property globals below are zero (limit 0 -> available 0).
-const mainnetGenesisTimestampMs int64 = 1529891469000
-
 // energyDynamicProps carries the DynamicPropertiesStore globals the staked-energy
 // derivation reads. It is populated from the PropertyStore (energyDynamicPropsFromState);
 // on a from-genesis chain these hold the seeded fresh-chain defaults (weight 0), which makes
@@ -28,6 +19,7 @@ const mainnetGenesisTimestampMs int64 = 1529891469000
 // grow TOTAL_ENERGY_WEIGHT above 0 the same derivation returns real staked energy with no
 // change to the call sites.
 type energyDynamicProps struct {
+	genesisTimestamp        int64
 	totalEnergyCurrentLimit int64
 	totalEnergyWeight       int64
 	supportUnfreezeDelay    bool
@@ -54,18 +46,17 @@ func energyDynamicPropsFromState(st *state.State) (energyDynamicProps, error) {
 	if err != nil {
 		return energyDynamicProps{}, err
 	}
+	epoch, err := st.Properties.ResourceGenesisTimestamp()
+	if err != nil {
+		return energyDynamicProps{}, err
+	}
 	return energyDynamicProps{
+		genesisTimestamp:        epoch,
 		totalEnergyCurrentLimit: currentLimit,
 		totalEnergyWeight:       weight,
 		supportUnfreezeDelay:    unfreezeDelay,
 		allowNewReward:          newReward,
 	}, nil
-}
-
-// headSlot converts a block timestamp (ms) to a genesis-relative slot, matching
-// EnergyProcessor.getHeadSlot.
-func headSlot(blockTimestampMs int64) int64 {
-	return (blockTimestampMs - mainnetGenesisTimestampMs) / resource.BlockProducedIntervalMs
 }
 
 // allFrozenBalanceForEnergy mirrors AccountCapsule.getAllFrozenBalanceForEnergy: own V1+V2
@@ -97,7 +88,7 @@ func stakedEnergyInput(a *core.Account, blockTimestampMs int64, props energyDyna
 		EnergyUsage:             res.GetEnergyUsage(),
 		LatestConsumeSlot:       res.GetLatestConsumeTimeForEnergy(),
 		WindowSize:              resource.EnergyWindow(res.GetEnergyWindowSize(), res.GetEnergyWindowOptimized()),
-		NowSlot:                 headSlot(blockTimestampMs),
+		NowSlot:                 resource.HeadSlot(blockTimestampMs, props.genesisTimestamp),
 		TotalEnergyCurrentLimit: props.totalEnergyCurrentLimit,
 		TotalEnergyWeight:       props.totalEnergyWeight,
 		SupportUnfreezeDelay:    props.supportUnfreezeDelay,
@@ -123,7 +114,7 @@ func lookupAccount(ctx *Context, addr []byte) *core.Account {
 // An account absent from the local store is skipped: such a caller (provider-only, in
 // mid-chain replay) had no locally-visible stake, so its usage is necessarily 0; its real
 // resource state arrives with fixture state seeding (M3.5e §4.1).
-func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowMs int64) error {
+func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowSlot int64) error {
 	acct, err := ctx.State.Accounts.Get(addr)
 	if err != nil {
 		return nil
@@ -132,7 +123,6 @@ func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowMs int64) error {
 		acct.AccountResource = &core.Account_AccountResource{}
 	}
 	res := acct.AccountResource
-	nowSlot := headSlot(nowMs)
 	res.EnergyUsage = resource.IncreaseEnergyUsage(
 		res.GetEnergyUsage(), usage, res.GetLatestConsumeTimeForEnergy(), nowSlot,
 		resource.EnergyWindow(res.GetEnergyWindowSize(), res.GetEnergyWindowOptimized()))

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Redchar1992/go-tron/internal/db"
+	"github.com/Redchar1992/go-tron/internal/genesis"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/state"
 )
@@ -73,5 +74,36 @@ func TestAvailableStakedEnergy(t *testing.T) {
 	}
 	if got := availableStakedEnergy(a, 1_600_000_000_000, liveProps); got != 5_000_000 {
 		t.Fatalf("availableStakedEnergy(live props) = %d, want 5_000_000", got)
+	}
+}
+
+func TestEnergyClockUsesConfiguredGenesis(t *testing.T) {
+	const epoch int64 = 123_000
+	kv := db.NewDatabase(db.NewMemKV())
+	st := state.New(kv)
+	if err := (&genesis.Config{Timestamp: epoch}).Load(st); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]int64{"TOTAL_ENERGY_WEIGHT": 1, "TOTAL_ENERGY_CURRENT_LIMIT": 100} {
+		if err := st.Properties.PutInt64([]byte(k), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st = state.New(kv)
+	props, err := energyDynamicPropsFromState(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &core.Account{AccountResource: &core.Account_AccountResource{FrozenBalanceForEnergy: &core.Account_Frozen{FrozenBalance: 1_000_000}, EnergyUsage: 100, LatestConsumeTimeForEnergy: 10, EnergyWindowSize: 10}}
+	for _, c := range []struct{ head, want int64 }{{epoch + 15*3000 + 2999, 50}, {epoch + 16*3000, 60}, {epoch + 20*3000, 100}} {
+		if got := availableStakedEnergy(a, c.head, props); got != c.want {
+			t.Fatalf("custom genesis head %d: available %d want %d", c.head, got, c.want)
+		}
+	}
+	if err := st.Properties.SaveResourceGenesisTimestamp(epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Properties.SaveResourceGenesisTimestamp(epoch + 1); err == nil {
+		t.Fatal("silently replaced resource epoch")
 	}
 }

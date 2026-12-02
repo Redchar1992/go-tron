@@ -289,11 +289,12 @@ func (a vmActuator) Execute(ctx *Context) error {
 	// (and time-recovering) stake instead of an infinite well. java-tron runs this for every
 	// contract tx — including reverted and all-burned ones (usage 0 still stamps the slot).
 	// Update both fee payers after Flush so their debited balances are not clobbered.
-	if err := chargeCallerEnergy(ctx, owner, bill.EnergyUsage, nowMs); err != nil {
+	nowSlot := resource.HeadSlot(nowMs, props.genesisTimestamp)
+	if err := chargeCallerEnergy(ctx, owner, bill.EnergyUsage, nowSlot); err != nil {
 		return fmt.Errorf("actuator: energy usage write-back: %w", err)
 	}
 	if bill.OriginEnergyUsage > 0 && len(origin) > 0 && !bytes.Equal(origin, owner) {
-		if err := chargeCallerEnergy(ctx, origin, bill.OriginEnergyUsage, nowMs); err != nil {
+		if err := chargeCallerEnergy(ctx, origin, bill.OriginEnergyUsage, nowSlot); err != nil {
 			return fmt.Errorf("actuator: origin energy usage write-back: %w", err)
 		}
 	}
