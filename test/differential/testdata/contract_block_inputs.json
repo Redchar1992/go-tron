@@ -52,6 +52,26 @@
         "version": 37,
         "accountStateRoot": ""
       }
+    },
+    "410b16d5ea3eec5f666725c35850bb9ad6541b4e95": {
+      "response": {
+        "balance": 10000000,
+        "block_identifier": {
+          "hash": "000000000527cfe2d4fa7cbba8177542e97de637c8904cacb817f1305264ac1b",
+          "number": 86495202
+        }
+      },
+      "traceHeader": {
+        "accountStateRoot": "",
+        "blockID": "000000000527cfe2d4fa7cbba8177542e97de637c8904cacb817f1305264ac1b",
+        "number": 86495202,
+        "parentHash": "000000000527cfe14f6f95833a351d26bfe4955328935b6200d7d148811dce7e",
+        "timestamp": 1790157933000,
+        "txTrieRoot": "862dfe186af87f9326e9f9c0ce4e00099e062856347cd8a5d4d704c0a27b706b",
+        "version": 37,
+        "witnessAddress": "415a27141dbd202aa1344c042b51ae541262eebfb7",
+        "witnessId": 0
+      }
     }
   },
   "deployment": {

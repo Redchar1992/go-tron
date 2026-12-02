@@ -72,11 +72,13 @@ type adminEvent struct {
 	ID      string `json:"transaction_id"`
 	Result  map[string]string
 }
+type historyWindow struct {
+	Block replay.BlockFixture
+	Infos []historyInfo
+}
+
 type historyData struct {
-	Prior []struct {
-		Block replay.BlockFixture
-		Infos []historyInfo
-	}
+	Prior         []historyWindow
 	SchemaVersion int
 	Through       replay.BlockFixture
 	Prices        []struct{ Base, Energy, Bandwidth string }
@@ -383,7 +385,7 @@ func checkContractHistory(t *testing.T, java *OracleClient) {
 			count += len(p.Infos)
 		}
 		out := map[string]any{"targetBlock": f.Block.Number, "targetBlockID": f.Block.BlockID, "parentBlock": f.ParentHeader.Number, "javaTronRevision": mainnetOracleRevision, "measurements": measures, "precedingReceiptRows": count, "precedingBlocks": len(h.Prior),
-			"targetEnergyPriceSun": targetEnergy, "targetBandwidthPriceSun": targetBandwidth, "observedStorageWords": len(f.PreState.Accounts[token].Storage), "storageProvenance": "reconstructed from deployment, admin events and independently closed holder ledger; not raw archive state",
+			"targetEnergyPriceSun": targetEnergy, "targetBandwidthPriceSun": targetBandwidth, "observedStorageWords": len(f.PreState.Accounts[token].Storage), "storageProvenance": "reconstructed from deployment, admin events, closed holder ledger and approval history since activation; not raw archive state",
 			"notVerified": []string{"raw parent resource accounts and dynamic ContractState", "target caller/origin split and bandwidth bill", "whole-block execution"}}
 		if err := writeMeteringReport(file, out); err != nil {
 			t.Fatal(err)

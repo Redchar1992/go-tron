@@ -52,8 +52,8 @@ func TestMainnetContractBlockHistoricalInputs(t *testing.T) {
 	if f.ParentHeader == nil || f.PreState == nil || f.ParentHeader.Number != evidence.RequestedParent.Number || f.ParentHeader.BlockID != evidence.RequestedParent.Hash {
 		t.Fatal("balance traces were not requested at this target's parent")
 	}
-	if len(evidence.NativeBalances) != 2 || len(evidence.NativeBalances) != len(f.PreState.Accounts) {
-		t.Fatal("expected traces for both VM accounts")
+	if len(evidence.NativeBalances) != 3 || len(evidence.NativeBalances) != len(f.PreState.Accounts) {
+		t.Fatal("expected traces for every selected caller and the callee")
 	}
 	for addr, acc := range f.PreState.Accounts {
 		tr, ok := evidence.NativeBalances[addr]
@@ -67,7 +67,7 @@ func TestMainnetContractBlockHistoricalInputs(t *testing.T) {
 		id, err := block.IDFromHeaderRaw(h.RawData)
 		// getaccountbalance returns the last balance record at or before the requested
 		// height, not necessarily a record from that exact block. Do not accept a
-		// default/unknown zero as evidence; both records in this capture are positive.
+		// default/unknown zero as evidence; all records in this capture are positive.
 		if err != nil || tr.Response.Block.Number <= 0 || tr.Response.Block.Number > f.ParentHeader.Number || h.RawData.Number != tr.Response.Block.Number ||
 			tr.TraceHeader.BlockID != tr.Response.Block.Hash || hex.EncodeToString(id) != tr.Response.Block.Hash || tr.Response.Balance <= 0 || tr.Response.Balance != acc.Balance {
 			t.Fatalf("native balance for %s: VM input=%d; trace=%+v", addr, acc.Balance, tr.Response)

@@ -10,18 +10,19 @@ This ledger describes the first verifiable milestone only. It is intentionally n
   `txTrieRoot` and block id match the captured values.
 - The independently fetched header of parent #86495207 hashes to the target's `parentHash`.
   `Manager.Start` is seeded with that header; no synthetic parent or trusted ID override is used.
-  The historical-input check also rehashes the three preceding block bodies. Neither witness
+  The historical-input check also rehashes all six preceding block bodies. Neither witness
   signatures nor the earlier consensus history are verified.
 - The raw [gettransactioninfobyblocknum](https://developers.tron.network/reference/gettransactioninfobyblocknum)
   response is preserved byte-for-byte in a gzip companion. The loader verifies its SHA-256
   and all 556 transaction IDs, positions, heights and timestamps; for 208 VM transactions it
   also checks the outcome against the block-committed `ret` (201 SUCCESS, 7 OUT_OF_ENERGY).
   An omitted penalty in a failed receipt is not an explicit measured zero. **Receipt coverage is not execution.**
-- The Manager/actuator/TVM replays three same-sender USDT transfers in order (indexes 1, 54
-  and 97). Result, return, event and base energy match their receipts. All six storage
-  writes agree with the independent holder ledger and the pinned java-tron reference.
-  Omitting the first transaction makes the next two post-balances diverge, even though the events still match.
-- The report lists the **205 other VM transactions** as skipped, not matched. The 348 native
+- The Manager/actuator/TVM replays three USDT transfers from one sender (indexes 1, 54
+  and 97), then an independent holder's approval (index 110). Result, return, event and
+  base energy match all four receipts. Six balance writes match the independent holder
+  ledger and one allowance write matches signed intent and history since activation.
+  Omitting the first transfer breaks the next two post-balances but not the independent approval.
+- The report lists the **204 other VM transactions** as skipped, not matched. The 348 native
   transactions contribute to the root and receipt identity checks, not the local execution check.
 
 ### Held-out VM metering (not a payer bill or an archive snapshot)
@@ -41,13 +42,14 @@ enough tokens: exact balances or historical state roots for these controls are *
 | Holdout (#1, `8e3efb2b…`) | 14,650 | 49,635 | 64,285 |
 | Holdout (#54, `1a8e2374…`) | 14,650 | 49,635 | 64,285 |
 | Holdout (#97, `2d4be362…`) | 29,650 | 100,635 | 130,285 |
+| Approval holdout (#110, `24295e4a…`) | 22,688 | 77,076 | 99,764 |
 
 The two controls have the same traced PCs/opcodes with exactly one differently priced
 instruction: recipient SSTORE, 5,000 vs 20,000. The observed surcharge difference 51,000
 admits exactly one basis-point factor: `2f − floor(f/2) = 51,000`, hence **34,000**.
 Go and the pinned JVM run both calibration controls in isolation, then each carries its **own**
-storage and usage forward across all three holdouts. The production Go actuator also executes
-the three signed holdouts on one DB. Each instruction is rounded before summing. The JVM gate checks the actual clean reference revision, not just a version label.
+storage and usage forward across all four holdouts. The production Go actuator also executes
+the four signed holdouts on one DB. Each instruction is rounded before summing. The JVM gate checks the actual clean reference revision, not just a version label.
 The same-cycle label in this test is a normalization: it does **not** establish the historical
 cycle number, policy cap, accumulated usage, resource stakes or who paid. The two controls
 are not added to the whole-block Manager coverage count.
@@ -59,6 +61,32 @@ For an actual parent checkpoint, the capture helper accepts `--dynamic-energy <f
 fields, a wrong parent, or an unknown accessed contract are not zeros. The Manager report
 prints measured and expected total/penalty separately. Cross-cycle decay fails closed if the
 integer factor depends on unresolved JVM power rounding; this is **not** full governance parity.
+
+### Approval at index 110: independent storage and funding
+
+The two direct USDT approval holders first appeared within six blocks of the target.
+Their complete [confirmed address histories](https://developers.tron.network/reference/get-transaction-info-by-account-address)
+are cross-checked against the canonical signed transactions, the immutable account creation
+time (the activation block's parent time), and **2,592** ordered receipt rows in #86495202–207
+plus all 556 rows in the target. Some address-index responses reserialize native transactions:
+only canonical block bytes establish identity. Neither holder previously called USDT or
+appeared as an Approval owner in this interval. The account index is not used for internal
+calls; token logs from all receipts are inspected regardless of the top-level callee.
+
+For [index 110](https://tronscan.org/#/transaction/24295e4a54faf64489db02b7abfb984a3bf22e155c453a6cb8d6777b50962f62),
+the initial allowance is reconstructed as zero; the signed call sets it to **30,000,000,000**
+raw units. The nested key is `keccak(spenderWord || keccak(ownerWord || uint256(1)))`.
+The deployed `allowance` getter distinguishes owner/spender order and reads the new amount;
+disposable controls also check equal-value approval, lowering, and revocation. The confirmed
+Approval event, return word one and the pinned JVM independently check the executed path.
+
+Two parent-height balance nodes agree on **10,000,000 SUN**. No earlier target-block native
+operation reduces this balance. At 100 SUN per energy it buys 100,000 units, **236 more**
+than the independently metered execution. The executed path contains neither GAS nor a
+subcall; additional unmeasured stake is unnecessary to reproduce its effects. This does not
+mean the actual fee was burned. At index 131 the other holder had **811,801 SUN** (8,118
+units) and a signed incoming delegation of **30,436,881,227 staked SUN**. Principal alone
+does not determine available energy; this second approval remains **excluded**.
 
 ### Seven first-op failures: historical funding, conditional execution
 
@@ -125,7 +153,7 @@ Redeem, DestroyedBlackFunds, or Deprecate; a nonempty Transfer query on the targ
 serves as the positive control. A nonempty or incomplete admin-event page rejects this
 Transfer-only reconstruction. This is indexer/log evidence, not a storage Merkle proof. The checked-in
 CSV gzip, raw receipt gzip and SHA-256-pinned `contract_block_history.json.gz` and
-`contract_block_resources.json.gz` can all be verified without network access.
+`contract_block_resources.json.gz` and `contract_block_approvals.json.gz` can all be verified without network access.
 Captures are staged under `.cache/` by default; do not overwrite the regression sample with latest state.
 
 ```sh
@@ -135,6 +163,7 @@ make oracle-contract-block  # pinned JVM; .cache/contract-signoff/mainnet-{meter
 make capture-holder-ledger
 make capture-contract-history
 make capture-resource-history
+make capture-approval-history
 # To recapture a raw receipt companion, add --include-block-receipts to CAPTURE_ARGS
 # for make capture-contract-block; TRONGRID_BASE selects your historical FullNode /wallet.
 ```
@@ -144,9 +173,9 @@ make capture-resource-history
 - The isolated metering check reproduces the dynamic penalty and VM total. Without the
   parent resource snapshot it does **not** sign off 64,284 caller energy, 1 origin energy,
   the full fee/bandwidth bill, or the actual persisted dynamic ContractState.
-- All nine USDT storage words read by the three selected calls are now explicitly supplied:
-  four holder balances, one packed owner/paused word and four zero words. This historical
-  reconstruction does not substitute for raw storage at the parent, execution of the 205
+- All ten USDT storage words read by the four selected calls are explicitly supplied:
+  four holder balances, one packed owner/paused word, four administrative words and one allowance. This historical
+  reconstruction does not substitute for raw storage at the parent, execution of the 204
   other VM transactions, or a full historical state root.
 - Next gate: obtain a historical read set / state delta for parent #86495207 plus caller,
   origin and per-contract resource state. Verify reads at that height and in block order. An
@@ -154,12 +183,12 @@ make capture-resource-history
   head state or derive a billing parameter from the receipt under test.
 - To get the precise archive request list, run `go run ./cmd/gotron --contract-replay
   test/differential/testdata/contract_block.json` and inspect `storageReads`. The sample
-  reports nine distinct USDT slots, none missing. The sender blacklist word is
+  reports ten distinct USDT slots, none missing. The sender blacklist word is
   `1f2d7eca1188915f3e7db3aee762640e6188544712b06dcae697e9838476002d`.
-  Query **all nine**, caller/origin resource accounts and contract state at the same block ID
+  Query **all ten**, caller/origin resource accounts and contract state at the same block ID
   for an archive-backed sign-off. An anchored prestate that omits an observed slot is rejected.
   A zero exit on the mixed fixture means its **scoped checks**
-  passed; the report still lists `block:prestate`, three unverified bills and the skipped IDs.
+  passed; the report still lists `block:prestate`, four unverified bills and the skipped IDs.
 
 ## Follow-up milestones
 

@@ -3,10 +3,10 @@
 A **Go implementation of a TRON full node**, protocol-compatible with the canonical Java node ([`tronprotocol/java-tron`](https://github.com/tronprotocol/java-tron)) — a client-diversity effort for the TRON network.
 
 > **Status:** block #86495208 has a reproducible **scoped** mainnet sign-off: all 556
-> transactions reproduce the block root and match the ordered receipt archive. The Manager replays **three of
-> 208 contract transactions** in block order. Their six token balance writes match an
-> independent historical ledger; Go and pinned java-tron agree on the VM energy for all three.
-> All nine USDT storage words read by these calls now have explicit historical reconstructions.
+> transactions reproduce the block root and match the ordered receipt archive. The Manager replays **four of
+> 208 contract transactions** in block order: three USDT transfers and one approval.
+> Six token balance writes and one allowance write match independent historical evidence;
+> Go and pinned java-tron agree on all four VM energy totals. All ten observed storage words are supplied.
 > Full historical execution and the payer fee split are **not signed off**; see [scope](SCOPE.md).
 > The first persistence slice is available too: a clean `Node.Stop`
 > flushes applied state and the canonical head, and a subsequent start restores both. Live
@@ -34,7 +34,7 @@ internal/       types, crypto, address, db, state, actuator, tvm, consensus, nod
 test/           differential replay harness + vectors
 ```
 
-## Verified slice: three ordered transactions in a real mainnet contract block
+## Verified slice: four ordered transactions in a real mainnet contract block
 
 The first acceptance slice is kept offline and reproducible:
 
@@ -50,12 +50,14 @@ mainnet block. The test recomputes every transaction Merkle leaf (including mode
 header (rehashing it independently), and binds 556 archived receipts to the same transaction
 order. The block contains **201 successful and 7 out-of-energy VM receipts**; those are
 on-chain outcomes, not 208 local executions. The Manager actually executes the shared
-USDT sender's transfers at zero-based indexes **1, 54 and 97**, against one state.
-Results, returns, events and base energy match all three receipts; the six ordered storage
-writes match four independently reconciled historical token balances. Two separate controls
-predict VM totals of **64,285, 64,285 and 130,285** (including dynamic penalties) in both
-Go and pinned java-tron. All nine storage words read by these transfers are supplied from
-historical evidence, not a latest-state lookup. The full parent state and payer split remain unverified.
+USDT sender's transfers at zero-based indexes **1, 54 and 97**, then a different sender's
+**approve at index 110**, against one state. Their returns, events and base energy match the receipts.
+The transfers' six balance writes reconcile to an independent holder ledger. The approval's
+single allowance write follows from the signed amount and the account's history since activation;
+its 10 TRX liquid balance alone sufficed. Two separate controls predict total VM energy of
+**64,285, 64,285, 130,285 and 99,764** in Go and pinned java-tron. All ten storage words
+read are supplied from historical evidence, not head state. The full parent state and payer
+split remain unverified.
 
 Two **earlier** signed transactions check the USDT code and administrative state used by this
 replay. Go and the pinned JVM reproduce the original deployment at **3,067,729 energy**
@@ -67,7 +69,7 @@ The seven `OUT_OF_ENERGY` transfers are a separate, conditional check. Historica
 balances show that none of their callers could buy even one energy unit. With zero available
 caller stake, both engines reproduce the first `PUSH1` fault; positive-stake controls change
 the execution boundary. Their actual historical stake is not captured, so these **do not**
-increase the three independently matched Manager executions.
+increase the four independently matched Manager executions.
 
 The Java cross-check is intentionally gated because it starts Gradle/JDK tooling:
 

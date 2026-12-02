@@ -130,7 +130,15 @@ func contractBlockOracleInputFor(f *replay.ContractBlockFixture, target string) 
 		for slot, value := range account.Storage {
 			storage[slot] = value
 		}
-		accounts[address] = Account{Balance: account.Balance, Code: account.Code, Storage: storage}
+		accounts[address] = Account{Balance: account.Balance, Code: account.Code, Storage: storage, Contract: account.Contract}
+	}
+	// A modeled zero-stake sponsor supplies a lower bound, not a historical payer bill.
+	for _, a := range f.PreState.Accounts {
+		if a.Contract != nil {
+			if _, present := accounts[a.Contract.OriginAddress]; !present {
+				accounts[a.Contract.OriginAddress] = Account{}
+			}
+		}
 	}
 	world := World{
 		Version:      f.Block.Version,

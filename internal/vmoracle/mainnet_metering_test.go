@@ -150,8 +150,19 @@ func checkMainnetMetering(t *testing.T, java *OracleClient) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.Scope.ContractTxIDs[count] != tx.TxID || tx.CallValue != 0 || r.Result != "SUCCESS" || r.EnergyPenaltyTotal == nil || len(r.Logs) != 1 || len(r.ContractResult) != 1 || storageSlotCount(r.StorageWrites) != 2 {
+		if f.Scope.ContractTxIDs[count] != tx.TxID || tx.CallValue != 0 || tx.Contract != historicalUSDT || len(tx.Data) != 136 || r.Result != "SUCCESS" || r.EnergyPenaltyTotal == nil || len(r.Logs) != 1 || len(r.Logs[0].Topics) != 3 || len(r.ContractResult) != 1 {
 			t.Fatalf("missing or out-of-order cohort evidence at %d", index)
+		}
+		writes, signature := 2, "Transfer(address,address,uint256)"
+		switch tx.Data[:8] {
+		case "a9059cbb":
+		case "095ea7b3":
+			writes, signature = 1, "Approval(address,address,uint256)"
+		default:
+			t.Fatalf("unknown held-out method at %d", index)
+		}
+		if storageSlotCount(r.StorageWrites) != writes || r.Logs[0].Topics[0] != hex.EncodeToString(crypto.Keccak256([]byte(signature))) {
+			t.Fatalf("wrong write count or event for %s at %d", signature, index)
 		}
 		contract, err := hex.DecodeString(tx.Contract)
 		if err != nil {
@@ -199,7 +210,7 @@ func checkMainnetMetering(t *testing.T, java *OracleClient) {
 		if java != nil {
 			advanceMeterWorld(t, &jw, tx, ref)
 		}
-		t.Logf("holdout #%d: base=%d penalty=%d total=%d; two ordered storage writes", index, a.Base, a.Penalty, a.Total)
+		t.Logf("holdout #%d: base=%d penalty=%d total=%d; %d ordered storage write(s)", index, a.Base, a.Penalty, a.Total, writes)
 	}
 	if count != len(f.Scope.ContractTxIDs) {
 		t.Fatal("missing cohort execution")
@@ -232,7 +243,7 @@ func measureTransfer(t *testing.T, java *OracleClient, gw, jw World, c meteringC
 	var diffs []Divergence
 	diffLogs(&diffs, got.Logs, []LogEntry{c.event})
 	if got.Result != "SUCCESS" || row.Go != row.Chain || len(diffs) != 0 || got.ContractEnergy[c.tx.Contract].EnergyUsage != gw.ContractEnergy[c.tx.Contract].EnergyUsage+row.Chain.Base {
-		t.Fatalf("%s: metering or confirmed Transfer differs, chain=%+v go=%+v diffs=%+v", row.TxID, row.Chain, got, diffs)
+		t.Fatalf("%s: metering or confirmed event differs, chain=%+v go=%+v diffs=%+v", row.TxID, row.Chain, got, diffs)
 	}
 	var ref Execution
 	if java != nil {
@@ -248,7 +259,7 @@ func measureTransfer(t *testing.T, java *OracleClient, gw, jw World, c meteringC
 	return got, ref, row
 }
 
-// These are successful zero-call-value direct transfers with no TRX side effects
+// These are successful zero-call-value direct calls with no TRX side effects
 // besides the fee. The fee below is the engine's modeled fee, NOT a chain input.
 func advanceMeterWorld(t *testing.T, w *World, tx Tx, r Execution) {
 	t.Helper()
