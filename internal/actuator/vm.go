@@ -51,7 +51,7 @@ type Receipt struct {
 //     globals from the PropertyStore (total energy weight / current limit). On a
 //     from-genesis chain TOTAL_ENERGY_WEIGHT is still 0 (freeze actuators that grow it are a
 //     later milestone), so the derivation evaluates to 0 and the caller burns ALL consumed
-//     energy as TRX at the floor price — origin-pays / free-energy splitting activates
+//     energy as TRX at the configured price — origin-pays / free-energy splitting activates
 //     automatically once the weight becomes positive;
 //   - deployment metadata is persisted alongside runtime code, so trigger calls can split
 //     energy between caller and contract origin; older code-only stores explicitly fall back
@@ -144,8 +144,8 @@ func (a vmActuator) Execute(ctx *Context) error {
 	if err != nil {
 		return fmt.Errorf("actuator: read header timestamp: %w", err)
 	}
-	// Energy price is the dynamic ENERGY_FEE (raw; the 100-sun floor is applied by
-	// resource.EnergyPrice). Unset -> 0 -> floor 100 (from-genesis/mainnet-genesis); seeded
+	// Energy price is the dynamic ENERGY_FEE. Any positive proposal rate applies;
+	// unset/nonpositive falls back to 100. The historical price is seeded
 	// per replay height (M3.5e §4.1) so a real block's burn matches its era's price.
 	energyFee, err := ctx.State.Properties.EnergyFee()
 	if err != nil {
@@ -221,7 +221,12 @@ func (a vmActuator) Execute(ctx *Context) error {
 		Value:    value,
 		Code:     code,
 	}
-	res := evm.Execute(frame, input, budget)
+	var res *tvm.Result
+	if a.create {
+		res = evm.ExecuteCreate(frame, budget)
+	} else {
+		res = evm.Execute(frame, input, budget)
+	}
 	if res.EnergyPenalty > res.EnergyUsed {
 		return fmt.Errorf("actuator: dynamic penalty exceeds total energy")
 	}
@@ -233,10 +238,6 @@ func (a vmActuator) Execute(ctx *Context) error {
 	reverted := res.Err != nil || res.Reverted
 	if reverted {
 		sdb.RevertToSnapshot(snap)
-	} else if a.create {
-		// Deploy the returned runtime code. (Deploy-cost energy charging is folded into
-		// res.EnergyUsed for M3.5a; precise code-deposit accounting is M3.5d.)
-		sdb.SetCode(contractAddr, res.Return)
 	}
 
 	bill := resource.Bill{
@@ -260,7 +261,10 @@ func (a vmActuator) Execute(ctx *Context) error {
 		deployedMetadata.OriginAddress = append([]byte(nil), owner...)
 		deployedMetadata.ContractAddress = append([]byte(nil), contractAddr...)
 		deployedMetadata.Bytecode = append([]byte(nil), code...)
-		deployedMetadata.CodeHash = gotroncrypto.Keccak256(res.Return)
+		// RepositoryImpl.saveCode updates metadata only under Constantinople.
+		if tvm.VMConfigForVersion(ctx.Block.Version).AllowConstantinople {
+			deployedMetadata.CodeHash = gotroncrypto.Keccak256(res.Return)
+		}
 		deployedMetadata.TrxHash = append([]byte(nil), ctx.TxID...)
 		if err := ctx.State.Contracts.PutMetadata(deployedMetadata); err != nil {
 			return fmt.Errorf("actuator: contract metadata flush: %w", err)
@@ -335,6 +339,8 @@ func vmResultKind(res *tvm.Result) string {
 		return "SUCCESS"
 	case errors.Is(res.Err, tvm.ErrOutOfEnergy):
 		return "OUT_OF_ENERGY"
+	case errors.Is(res.Err, tvm.ErrInvalidCode):
+		return "INVALID_CODE"
 	case errors.Is(res.Err, tvm.ErrInvalidOpcode):
 		return "ILLEGAL_OPERATION"
 	case errors.Is(res.Err, tvm.ErrBadJumpDest):

@@ -65,6 +65,7 @@ final class OracleTypes {
     String contract;
     String data;
     String bytecode;
+    String signedTransaction;
     long callValue;
     long feeLimit;
     String txID;
@@ -85,6 +86,7 @@ final class OracleTypes {
     Map<String, Map<String, String>> storageWrites;
     List<LogEntry> logs;
     String createdAddress;
+    String deployedCode;
   }
 
   static final class LogEntry {

@@ -16,8 +16,7 @@ type Receipt struct {
 
 // Bill is the input to the energy split: the energy the VM consumed plus the resource
 // state that determines who pays. Energy quantities are in energy units; EnergyPrice is
-// the dynamic ENERGY_FEE value in sun per energy (the effective price applies a 100-sun
-// floor — see EnergyPrice).
+// the dynamic ENERGY_FEE value in sun per energy (see EnergyPrice).
 type Bill struct {
 	EnergyUsed         int64 // raw energy the VM consumed (energy_usage_total before split)
 	CallerEnergy       int64 // caller's currently-available staked energy
@@ -25,12 +24,12 @@ type Bill struct {
 	CallerIsOrigin     bool  // true when the caller IS the contract origin (no split)
 	ConsumeUserPercent int64 // contract consume_user_resource_percent (0..100), caller's %
 	OriginEnergyLimit  int64 // contract origin_energy_limit (cap on the origin's share)
-	EnergyPrice        int64 // dynamic ENERGY_FEE (sun per energy; 0 -> 100-sun floor)
+	EnergyPrice        int64 // dynamic ENERGY_FEE (sun per energy; nonpositive -> protocol default)
 }
 
-// SunPerEnergyFloor is java-tron's Constant.SUN_PER_ENERGY: the minimum energy price the
-// burn uses, even if the dynamic ENERGY_FEE is lower/unset.
-const SunPerEnergyFloor int64 = 100
+// DefaultSunPerEnergy is VMConstant.SUN_PER_ENERGY, used only when no positive
+// dynamic price is set. Mainnet proposals have set rates as low as 10 sun.
+const DefaultSunPerEnergy int64 = 100
 
 // energyPrice constants observed on mainnet over time (sun per energy). The active value
 // is a dynamic property; these document the history for fixtures/tests.
@@ -41,13 +40,12 @@ const (
 	EnergyPriceV4 int64 = 420 // 2023 adjustment
 )
 
-// EnergyPrice returns the effective sun-per-energy price: max(100, dynamicFee), matching
-// java-tron's `max(Constant.SUN_PER_ENERGY, getEnergyFee())`.
+// EnergyPrice mirrors the positive-price override in VMActuator and ReceiptCapsule.
 func EnergyPrice(dynamicFee int64) int64 {
-	if dynamicFee > SunPerEnergyFloor {
+	if dynamicFee > 0 {
 		return dynamicFee
 	}
-	return SunPerEnergyFloor
+	return DefaultSunPerEnergy
 }
 
 // Compute splits the VM's energy bill into the receipt fields, faithful to java-tron's

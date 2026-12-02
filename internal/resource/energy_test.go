@@ -15,9 +15,19 @@ func checkIdentity(t *testing.T, r Receipt, price int64) {
 	}
 }
 
-func TestEnergyPriceFloor(t *testing.T) {
-	if EnergyPrice(0) != 100 || EnergyPrice(50) != 100 || EnergyPrice(420) != 420 {
-		t.Fatal("EnergyPrice floor wrong")
+func TestEnergyPriceFallbackAndPositiveProposalPrices(t *testing.T) {
+	// VMActuator.getAccountEnergyLimitWithFixRatio and ReceiptCapsule.payEnergyBill
+	// use a positive proposal price verbatim. Below-default rates actually occurred.
+	for _, c := range []struct{ fee, want int64 }{{-1, 100}, {0, 100}, {1, 1}, {10, 10}, {20, 20}, {40, 40}, {99, 99}, {100, 100}, {101, 101}, {420, 420}} {
+		if got := EnergyPrice(c.fee); got != c.want {
+			t.Errorf("fee %d: got price %d, want %d", c.fee, got, c.want)
+		}
+	}
+	if got := AccountEnergyLimit(0, 1000, 0, 1000, 10); got != 100 {
+		t.Fatalf("historical budget=%d want 100", got)
+	}
+	if got := (Bill{EnergyUsed: 100, EnergyPrice: 10}).Compute(); got.EnergyFee != 1000 {
+		t.Fatalf("historical bill=%+v", got)
 	}
 }
 

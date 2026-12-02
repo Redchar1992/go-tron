@@ -1,6 +1,7 @@
 package differential
 
 import (
+	"bytes"
 	"testing"
 
 	"google.golang.org/protobuf/types/known/anypb"
@@ -48,12 +49,13 @@ func addr21(b byte) []byte {
 }
 
 // deployer wraps runtime code in a minimal init that CODECOPYs the runtime (placed at code
-// offset 0x0c) into memory and RETURNs it.
+// offset 0x0d) into memory and RETURNs it. The zero-version blocks in this span
+// predate Constantinople, so the legacy RETURN;STOP separator is required for storage.
 func deployer(runtime []byte) []byte {
 	n := byte(len(runtime))
 	return append([]byte{
-		0x60, n, 0x60, 0x0c, 0x60, 0x00, 0x39, // CODECOPY(dest=0, off=0x0c, len=n)
-		0x60, n, 0x60, 0x00, 0xf3, // RETURN(off=0, len=n)
+		0x60, n, 0x60, 0x0d, 0x60, 0x00, 0x39, // CODECOPY(dest=0, off=0x0d, len=n)
+		0x60, n, 0x60, 0x00, 0xf3, 0x00, // RETURN(off=0, len=n); STOP
 	}, runtime...)
 }
 
@@ -147,6 +149,10 @@ func TestContractReplayEnergyReceipt(t *testing.T) {
 	addr := byBlock[1][0].ContractAddress
 	if byBlock[1][0].Reverted {
 		t.Fatal("deploy reverted")
+	}
+	stored, err := m.State().Contracts.GetCode(addr)
+	if err != nil || !bytes.Equal(stored, runtime) || !bytes.Equal(byBlock[1][0].Return, runtime) {
+		t.Fatalf("deploy code: stored=%x returned=%x want=%x err=%v", stored, byBlock[1][0].Return, runtime, err)
 	}
 
 	// Block 2: trigger the deployed contract. The Manager's own stores carry the contract

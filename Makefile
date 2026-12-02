@@ -3,7 +3,7 @@ COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 PKG     := github.com/Redchar1992/go-tron/internal/version
 LDFLAGS := -X $(PKG).Version=$(VERSION) -X $(PKG).GitCommit=$(COMMIT)
 
-.PHONY: build run test vet fmt fmtcheck tidy clean oracle-ping oracle-corpus oracle-mainnet oracle-mainnet-live oracle-contract-block capture-mainnet-corpus capture-mainnet-live capture-contract-block capture-archive-prestate capture-holder-ledger contract-signoff
+.PHONY: build run test vet fmt fmtcheck tidy clean oracle-ping oracle-corpus oracle-mainnet oracle-mainnet-live oracle-contract-block capture-mainnet-corpus capture-mainnet-live capture-contract-block capture-archive-prestate capture-holder-ledger capture-contract-history contract-signoff
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/gotron ./cmd/gotron
@@ -42,8 +42,9 @@ oracle-mainnet-live:
 	@JTRON_ORACLE_INTEGRATION=1 go test -run 'TestJavaOracleMainnetLiveFixture' -count=1 ./internal/vmoracle
 
 METERING_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-metering.json
+HISTORY_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-history.json
 oracle-contract-block:
-	@GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
+	@GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
 
 capture-mainnet-corpus:
 	@python3 test/differential/capture_contract_corpus.py
@@ -55,6 +56,9 @@ capture-contract-block:
 	@python3 test/differential/capture_contract_block.py $(CAPTURE_ARGS)
 
 # Opt-in only; the ordinary acceptance suite is completely offline.
+capture-contract-history:
+	@python3 -B test/differential/capture_contract_history.py --fetch $(CAPTURE_ARGS)
+
 capture-holder-ledger:
 	@python3 -B test/differential/capture_holder_ledger.py --fetch $(CAPTURE_ARGS)
 

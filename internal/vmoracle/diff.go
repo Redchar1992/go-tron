@@ -31,6 +31,7 @@ func Diff(a, b Execution) []Divergence {
 	}
 	add("originEnergyUsage", itoa(a.OriginEnergyUsage), itoa(b.OriginEnergyUsage))
 	add("createdAddress", a.CreatedAddress, b.CreatedAddress)
+	add("deployedCode", a.DeployedCode, b.DeployedCode)
 	add("faultPc", itoa(int64(a.FaultPC)), itoa(int64(b.FaultPC)))
 	add("faultOp", a.FaultOp, b.FaultOp)
 

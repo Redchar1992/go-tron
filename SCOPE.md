@@ -10,7 +10,8 @@ This ledger describes the first verifiable milestone only. It is intentionally n
   `txTrieRoot` and block id match the captured values.
 - The independently fetched header of parent #86495207 hashes to the target's `parentHash`.
   `Manager.Start` is seeded with that header; no synthetic parent or trusted ID override is used.
-  This does not check the parent's body, either witness signature, or earlier consensus history.
+  The historical-input check also rehashes the three preceding block bodies. Neither witness
+  signatures nor the earlier consensus history are verified.
 - The raw [gettransactioninfobyblocknum](https://developers.tron.network/reference/gettransactioninfobyblocknum)
   response is preserved byte-for-byte in a gzip companion. The loader verifies its SHA-256
   and all 556 transaction IDs, positions, heights and timestamps; for 208 VM transactions it
@@ -64,23 +65,48 @@ integer factor depends on unresolved JVM power rounding; this is **not** full go
 | Input | Independent evidence | What it establishes |
 |---|---|---|
 | Caller and contract TRX | Two [historical balance nodes](https://developers.tron.network/reference/getaccountbalance) queried with parent height **and hash**; the last-change block headers are also pinned. | 7,132,752,368,462 and 1,087,827,062,696 sun, respectively. No synthetic caller funds. |
-| Runtime bytecode | [USDT deployment transaction](https://tronscan.org/#/transaction/3b27180746e68744e5e2e981ae6fa54d502f2aa6e18b8a98824fd1a69069d55a) at #8418292. The test rehashes its raw transaction, derives the contract address from txID then owner, and checks the exact 14,945-byte legacy deployed suffix. | The constructor returned 14,689 bytes; replacing the stored runtime with just the returned bytes would drop 256 bytes. This is not a full deployment execution test. |
+| Runtime bytecode | [USDT deployment transaction](https://tronscan.org/#/transaction/3b27180746e68744e5e2e981ae6fa54d502f2aa6e18b8a98824fd1a69069d55a) at #8418292. The production Go actuator and the pinned JVM execute its signed constructor and derive the same address and stored code. | The constructor returned 14,689 bytes but the pre-Constantinople node stored 14,945. Charging the returned length and persisting the legacy suffix are separate rules. |
 | Recipient USDT mapping slot | [TRONSCAN daily balances](https://docs.tronscan.org/en/api/deep-analysis/holder-token-change-balance) and [confirmed Transfer history](https://docs.tronscan.org/en/api/transactions-and-transfers/token-trc20-transfers) for 2026-09-23 UTC. | Prior close 16,102 + earlier transfer 9,200 = 25,302 USDT before; 30,102 after. All 19 events reconcile to the closing 4,596. This is an indexer reconstruction, not an archive storage proof. |
 | Four holder mapping slots | [Confirmed ordered Transfer logs](https://developers.tron.network/reference/eth_getlogs) and two explicit UTC daily closes per address. Twenty contiguous block ranges bracket the day; the sender and three recipients appear at exactly three positions in the block's independent raw receipts. | Parent balances (six-decimal raw units): sender **58,659,506,932,253**; recipients **25,302,000,000**, **7,010,551,448**, and **0**. All 17,547 distinct log positions are pinned; transfers between tracked addresses are counted only once. The former latest sender value (**58,625,957,437,222**) was wrong. |
+| Owner/paused, fee rates, deprecation, sender blacklist | The constructor, the [ownership transfer](https://tronscan.org/#/transaction/03b0577b46f116844701ec9cf8c7e9ccea9f0a7dc85638035130dcff89a2aebd), five [confirmed event filters](https://developers.tron.network/reference/get-events-by-contract-address) through the target, and [blacklist history](https://docs.tronscan.org/en/api/deep-analysis/blacklist) with a receipt-backed positive control. | Packed owner/paused (slot 2) and four explicit zero words: slots 3, 4, 10 and the sender's blacklist bit (mapping seed 9). Disposable setter/getter controls bind these words to the real bytecode. |
+
+The previous signed transfer by the same sender (index 137 of #86495205) succeeded with the
+active blacklist guard. All **1,355** ordered receipt rows in #86495205–207 are bound to their
+rehashed block bodies. No subsequent receipt through the target contains a relevant admin
+change. This corroborates an indexer's negative result; it is **not** an archive storage proof.
+
+### Historical execution and fees
+
+| Real signed case | Go / pinned JVM / chain: energy | Historical SUN per energy | Confirmed energy burn (SUN) | Confirmed bandwidth |
+|---|---:|---:|---:|---|
+| USDT deployment, #8418292, index 22 | 3,067,729 | 10 | 30,677,290 | 179,610 SUN burned |
+| Ownership transfer, #29525861, index 270 | 7,836 | 140 | 1,097,040 | 314 units covered; no burn |
+
+Both blocks' transaction roots and IDs are recomputed. Two nodes supply matching
+[energy](https://developers.tron.network/reference/getenergyprices) and
+[bandwidth](https://developers.tron.network/reference/getbandwidthprices) price histories.
+At the target block they give 100 SUN/energy and 1,000 SUN/bandwidth unit, not the number
+of units paid by a particular account. Native balance traces independently confirm the debits
+in both earlier transactions; the Go post-execution caller balances match. In the deployment case
+129,929 constructor energy + 14,689 returned bytes × 200 = 3,067,729. With one less energy
+the deposit fails and code/storage roll back; at the exact limit it succeeds in both engines.
+The bandwidth check uses signed size and the chain debit, **not** stateful bandwidth recovery.
+Neither historical case increases target-block execution coverage.
 
 Inputs and query provenance are in `test/differential/testdata/contract_block{,_inputs,_receiver,_metering,_holders}.json`.
 The holder ledger also checks confirmed contract events for the whole UTC day: no Issue,
 Redeem, DestroyedBlackFunds, or Deprecate; a nonempty Transfer query on the target block
 serves as the positive control. A nonempty or incomplete admin-event page rejects this
 Transfer-only reconstruction. This is indexer/log evidence, not a storage Merkle proof. The checked-in
-CSV gzip and raw receipt gzip can be verified without network access.
+CSV gzip, raw receipt gzip and SHA-256-pinned `contract_block_history.json.gz` can be verified without network access.
 Captures are staged under `.cache/` by default; do not overwrite the regression sample with latest state.
 
 ```sh
 make contract-signoff        # offline: block, selected execution, input provenance, capture guards
-make oracle-contract-block  # independent JVM run; writes .cache/contract-signoff/mainnet-metering.json
+make oracle-contract-block  # pinned JVM; .cache/contract-signoff/{mainnet-metering,mainnet-history}.json
 # Optional free, read-only network recapture; stages to .cache, not testdata:
 make capture-holder-ledger
+make capture-contract-history
 # To recapture a raw receipt companion, add --include-block-receipts to CAPTURE_ARGS
 # for make capture-contract-block; TRONGRID_BASE selects your historical FullNode /wallet.
 ```
@@ -90,20 +116,21 @@ make capture-holder-ledger
 - The isolated metering check reproduces the dynamic penalty and VM total. Without the
   parent resource snapshot it does **not** sign off 64,284 caller energy, 1 origin energy,
   the full fee/bandwidth bill, or the actual persisted dynamic ContractState.
-- The sender and three recipient token balances now have historical evidence; other contract
-  storage from the original capture is still mixed with latest/missing inputs. Missing
-  storage can fall through to zero. No complete historical PreState, whole-block execution
-  or consensus equivalence is claimed.
+- All nine USDT storage words read by the three selected calls are now explicitly supplied:
+  four holder balances, one packed owner/paused word and four zero words. This historical
+  reconstruction does not substitute for raw storage at the parent, execution of the 205
+  other VM transactions, or a full historical state root.
 - Next gate: obtain a historical read set / state delta for parent #86495207 plus caller,
   origin and per-contract resource state. Verify reads at that height and in block order. An
   archive capture verifies the height and ID before and after its reads; never substitute
   head state or derive a billing parameter from the receipt under test.
 - To get the precise archive request list, run `go run ./cmd/gotron --contract-replay
   test/differential/testdata/contract_block.json` and inspect `storageReads`. The sample
-  requests nine distinct USDT slots. Four were not supplied: slots 3, 4, 10 (decimal), and
-  `1f2d7eca1188915f3e7db3aee762640e6188544712b06dcae697e9838476002d`. A supplied slot
-  is not automatically historical; query **all nine** for an archive-backed sign-off. An anchored prestate that omits an
-  observed slot is rejected. A zero exit on the mixed fixture means its **scoped checks**
+  reports nine distinct USDT slots, none missing. The sender blacklist word is
+  `1f2d7eca1188915f3e7db3aee762640e6188544712b06dcae697e9838476002d`.
+  Query **all nine**, caller/origin resource accounts and contract state at the same block ID
+  for an archive-backed sign-off. An anchored prestate that omits an observed slot is rejected.
+  A zero exit on the mixed fixture means its **scoped checks**
   passed; the report still lists `block:prestate`, three unverified bills and the skipped IDs.
 
 ## Follow-up milestones

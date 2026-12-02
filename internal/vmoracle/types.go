@@ -42,7 +42,7 @@ type DynamicProps struct {
 	TotalEnergyCurrentLimit int64 `json:"totalEnergyCurrentLimit"`
 	SupportUnfreezeDelay    bool  `json:"supportUnfreezeDelay"`
 	AllowNewReward          bool  `json:"allowNewReward"`
-	EnergyFee               int64 `json:"energyFee"` // sun per energy (0 -> 100-sun floor)
+	EnergyFee               int64 `json:"energyFee"` // sun per energy (nonpositive -> 100-sun default)
 }
 
 // Block is the block context the TVM reads.
@@ -62,14 +62,15 @@ type Account struct {
 
 // Tx is the contract call/creation to execute.
 type Tx struct {
-	Type      string `json:"type"`     // "TriggerSmartContract" | "CreateSmartContract"
-	Owner     string `json:"owner"`    // hex 41-address
-	Contract  string `json:"contract"` // hex 41-address (Trigger: callee)
-	Data      string `json:"data"`     // hex calldata (Trigger)
-	Bytecode  string `json:"bytecode"` // hex init/runtime code (Create)
-	CallValue int64  `json:"callValue"`
-	FeeLimit  int64  `json:"feeLimit"`
-	TxID      string `json:"txID"` // hex 32-byte root tx id (Create address derivation)
+	Type              string `json:"type"`     // "TriggerSmartContract" | "CreateSmartContract"
+	Owner             string `json:"owner"`    // hex 41-address
+	Contract          string `json:"contract"` // hex 41-address (Trigger: callee)
+	Data              string `json:"data"`     // hex calldata (Trigger)
+	Bytecode          string `json:"bytecode"` // hex init/runtime code (Create)
+	CallValue         int64  `json:"callValue"`
+	FeeLimit          int64  `json:"feeLimit"`
+	SignedTransaction string `json:"signedTransaction,omitempty"` // original protobuf for the pinned JVM creation path
+	TxID              string `json:"txID"`                        // hex 32-byte root tx id (Create address derivation)
 }
 
 // Execution is the normalized cross-VM outcome — the schema go-tron and jtron-oracle both
@@ -91,6 +92,7 @@ type Execution struct {
 	FaultOp            string                                  `json:"faultOp,omitempty"`
 	StorageWrites      map[string]map[string]string            `json:"storageWrites"` // 41-addr -> slot -> value (net delta)
 	Logs               []LogEntry                              `json:"logs"`
+	DeployedCode       string                                  `json:"deployedCode,omitempty"`   // effective stored code of a successful creation, not its return
 	CreatedAddress     string                                  `json:"createdAddress,omitempty"` // hex 41-address (Create success)
 }
 

@@ -11,6 +11,7 @@ import org.tron.common.runtime.vm.DataWord;
 import org.tron.common.runtime.vm.LogInfo;
 import org.tron.core.vm.OperationRegistry;
 import org.tron.core.vm.VM;
+import org.tron.core.vm.VMConstant;
 import org.tron.core.vm.config.VMConfig;
 import org.tron.core.vm.program.Program;
 import org.tron.core.vm.program.invoke.ProgramInvoke;
@@ -35,19 +36,25 @@ final class OracleExecutor {
     }
 
     byte[] owner = decodeAddress(request.tx.owner, "owner");
-    byte[] contract = decodeAddress(request.tx.contract, "contract");
-    byte[] code = accountCode(request.world, request.tx.contract);
-    byte[] input = decodeHex(request.tx.data);
+    CreationOracle create = "CreateSmartContract".equals(request.tx.type)
+        ? new CreationOracle(request.tx, owner) : null;
+    byte[] contract = create == null ? decodeAddress(request.tx.contract, "contract") : create.address;
+    byte[] code = create == null ? accountCode(request.world, request.tx.contract) : create.initcode;
+    byte[] input = create == null ? decodeHex(request.tx.data) : new byte[0];
     byte[] witness = decodeOptionalAddress(request.world.block.witness);
 
     MemoryRepository repository = MemoryRepository.from(request.world);
     long balance = repository.proxy().getBalance(owner);
-    long energyPrice = Math.max(100L, request.world.dynamicProps.energyFee);
+    long energyPrice = request.world.dynamicProps.energyFee > 0
+        ? request.world.dynamicProps.energyFee : VMConstant.SUN_PER_ENERGY;
     long balanceEnergy = Math.max(0L, (balance - request.tx.callValue) / energyPrice);
     long feeEnergy = request.tx.feeLimit <= 0 ? 0L : request.tx.feeLimit / energyPrice;
     long stakedEnergy = availableStakedEnergy(request.world, request.tx.owner);
     long energyLimit = Math.min(stakedEnergy + balanceEnergy, feeEnergy);
 
+    if (create != null) {
+      create.seed(repository.proxy());
+    }
     long vmStart = System.nanoTime() / 1_000L;
     ProgramInvoke invoke = new ProgramInvokeImpl(
         contract,
@@ -67,8 +74,9 @@ final class OracleExecutor {
         vmStart + 60_000_000L,
         energyLimit);
 
-    InternalTransaction internalTransaction = new InternalTransaction(
-        Transaction.getDefaultInstance(), InternalTransaction.TrxType.TRX_UNKNOWN_TYPE);
+    InternalTransaction internalTransaction = create != null
+        ? new InternalTransaction(create.signed, InternalTransaction.TrxType.TRX_CONTRACT_CREATION_TYPE)
+        : new InternalTransaction(Transaction.getDefaultInstance(), InternalTransaction.TrxType.TRX_UNKNOWN_TYPE);
     Program program = new Program(code, contract, invoke, internalTransaction);
     program.setRootTransactionId(rootTransactionID(request.tx.txID));
     if (VMConfig.allowTvmCompatibleEvm()) {
@@ -76,9 +84,13 @@ final class OracleExecutor {
       // runtime code rather than an init frame.
       program.setContractVersion(1);
     }
-    VM.play(program, OperationRegistry.getTable());
-
-    ProgramResult result = program.getResult();
+    ProgramResult result;
+    if (create != null) {
+      result = create.execute(program, repository.proxy());
+    } else {
+      VM.play(program, OperationRegistry.getTable());
+      result = program.getResult();
+    }
     OracleTypes.Execution execution = new OracleTypes.Execution();
     execution.result = resultKind(result);
     execution.vmError = result.getException() == null ? "" : safeMessage(result.getException());
@@ -94,10 +106,21 @@ final class OracleExecutor {
     execution.faultPc = result.getException() == null ? -1 : program.getPC();
     execution.faultOp = result.getException() == null
         ? "" : String.format("%02x", program.getCurrentOpIntValue());
+    if (create != null && result.getException() != null
+        && (result.getException() instanceof Program.InvalidCodeException
+            || result.getException() instanceof Program.OutOfEnergyException
+                && execution.vmError.contains("save just created contract code"))) {
+      // Failure *after* a successful RETURN has no faulting opcode.
+      execution.faultPc = -1;
+      execution.faultOp = "";
+    }
     execution.storageWrites = failed(result)
         ? Collections.emptyMap() : repository.netStorageWrites();
     execution.logs = failed(result) ? Collections.emptyList() : logs(result.getLogInfoList());
-    execution.createdAddress = "";
+    execution.createdAddress = create != null && !failed(result) ? Hex.toHexString(contract) : "";
+    if (create != null && !failed(result)) {
+      execution.deployedCode = Hex.toHexString(repository.proxy().getCode(contract));
+    }
     return execution;
   }
 
@@ -105,8 +128,9 @@ final class OracleExecutor {
     if (request == null || request.world == null || request.tx == null) {
       throw new IllegalArgumentException("request must contain world and tx");
     }
-    if (!"TriggerSmartContract".equals(request.tx.type)) {
-      throw new IllegalArgumentException("v0 supports TriggerSmartContract only");
+    if (!"TriggerSmartContract".equals(request.tx.type)
+        && !("CreateSmartContract".equals(request.tx.type) && request.tx.signedTransaction != null)) {
+      throw new IllegalArgumentException("expected TriggerSmartContract or a signed CreateSmartContract");
     }
     if (request.world.dynamicProps == null) {
       request.world.dynamicProps = new OracleTypes.DynamicProps();
@@ -153,6 +177,9 @@ final class OracleExecutor {
       return "SUCCESS";
     }
     String name = error.getClass().getSimpleName();
+    if (name.contains("InvalidCodeException")) {
+      return "INVALID_CODE";
+    }
     if (name.contains("OutOfEnergy")) {
       return "OUT_OF_ENERGY";
     }

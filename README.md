@@ -6,6 +6,7 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 > transactions reproduce the block root and match the ordered receipt archive. The Manager replays **three of
 > 208 contract transactions** in block order. Their six token balance writes match an
 > independent historical ledger; Go and pinned java-tron agree on the VM energy for all three.
+> All nine USDT storage words read by these calls now have explicit historical reconstructions.
 > Full historical execution and the payer fee split are **not signed off**; see [scope](SCOPE.md).
 > The first persistence slice is available too: a clean `Node.Stop`
 > flushes applied state and the canonical head, and a subsequent start restores both. Live
@@ -53,12 +54,19 @@ USDT sender's transfers at zero-based indexes **1, 54 and 97**, against one stat
 Results, returns, events and base energy match all three receipts; the six ordered storage
 writes match four independently reconciled historical token balances. Two separate controls
 predict VM totals of **64,285, 64,285 and 130,285** (including dynamic penalties) in both
-Go and pinned java-tron. The full account/resource prestate and payer split remain unverified.
+Go and pinned java-tron. All nine storage words read by these transfers are supplied from
+historical evidence, not a latest-state lookup. The full parent state and payer split remain unverified.
+
+Two **earlier** signed transactions check the USDT code and administrative state used by this
+replay. Go and the pinned JVM reproduce the original deployment at **3,067,729 energy**
+(129,929 for the constructor plus 200 per returned byte) and the ownership transfer at
+**7,836 energy**. Both energy burns match independent native balance traces. These are not
+additional executions in the target block.
 
 The Java cross-check is intentionally gated because it starts Gradle/JDK tooling:
 
 ```sh
-make oracle-contract-block
+make oracle-contract-block  # writes mainnet-metering.json and mainnet-history.json under .cache/contract-signoff/
 ```
 
 The exact signed-off and deferred dimensions are recorded in [`SCOPE.md`](SCOPE.md); this

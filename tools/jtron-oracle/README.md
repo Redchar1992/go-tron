@@ -83,6 +83,10 @@ archive node or a local java-tron state snapshot.
 - block number, timestamp, witness, fork version, bytecode, calldata, balances, and storage
   are request inputs.
 - every request receives a fresh in-memory repository; no state crosses request boundaries.
-- v0 supports `TriggerSmartContract` and reports VM result, return bytes, VM energy, net
-  storage writes, and logs. Receipt fee fields use the no-stake formula; java-tron's full
-  resource billing path and create transactions are the next vertical slice.
+- Trigger calls run the reference `Program`/`VM`. The creation path requires the original
+  protobuf transaction (`signedTransaction`), independently derives its address with
+  `WalletUtil` and checks its initcode and fee limit. With a fixture repository in place
+  of a node store, the pinned `VMActuator.execute` performs the actual code-deposit charge,
+  exception handling and commit. Creation reports stored runtime **and** returned bytes.
+- Normalized fee fields use the supplied balance, stake and positive proposal price.
+  This is not FullNode admission, historical resource recovery, or a full payer-bill oracle.

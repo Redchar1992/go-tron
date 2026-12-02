@@ -49,7 +49,7 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 			missing = append(missing, read.Slot)
 		}
 	}
-	if len(r.StorageReads) != 9 || len(missing) != 4 {
+	if len(r.StorageReads) != 9 || len(missing) != 0 {
 		t.Fatalf("archive inputs changed: %+v", r.StorageReads)
 	}
 	t.Logf("block %d: 556 receipt identities; VM results %v; Manager executed %d/%d, matched=%d; %d/%d storage inputs missing; full fees unverified", r.BlockNumber, c.Outcomes, r.Checked, r.ContractTxs, r.Matched, len(missing), len(r.StorageReads))

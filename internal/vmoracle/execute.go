@@ -113,12 +113,15 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 		Self: contractAddr, CodeAddr: contractAddr, Caller: owner, Origin: owner,
 		Value: value, Code: code,
 	}
-	res := evm.Execute(frame, input, budget)
+	var res *tvm.Result
+	if create {
+		res = evm.ExecuteCreate(frame, budget)
+	} else {
+		res = evm.Execute(frame, input, budget)
+	}
 	reverted := res.Err != nil || res.Reverted
 	if reverted {
 		sdb.RevertToSnapshot(snap)
-	} else if create {
-		sdb.SetCode(contractAddr, res.Return)
 	}
 
 	bill := resource.Bill{
@@ -142,6 +145,10 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 		StorageWrites:     sdb.netWrites(inputStorage),
 		Logs:              nil,
 	}
+	// A post-execution code-deposit failure has no faulting opcode.
+	if res.FaultPC < 0 {
+		out.FaultOp = ""
+	}
 	out.EnergyPenaltyTotal = int64(res.EnergyPenalty)
 	if meter != nil {
 		out.ContractEnergy = make(map[string]resource.ContractEnergyState)
@@ -157,6 +164,7 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 		out.Logs = collectLogs(evm.Logs())
 		if create {
 			out.CreatedAddress = hex.EncodeToString(contractAddr)
+			out.DeployedCode = hex.EncodeToString(sdb.GetCode(contractAddr))
 		}
 	}
 	return out, nil
@@ -211,6 +219,8 @@ func resultKind(res *tvm.Result) string {
 		return "SUCCESS"
 	case errors.Is(res.Err, tvm.ErrOutOfEnergy):
 		return "OUT_OF_ENERGY"
+	case errors.Is(res.Err, tvm.ErrInvalidCode):
+		return "INVALID_CODE"
 	case errors.Is(res.Err, tvm.ErrInvalidOpcode):
 		return "ILLEGAL_OPERATION"
 	case errors.Is(res.Err, tvm.ErrBadJumpDest):
