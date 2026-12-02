@@ -1,0 +1,404 @@
+package checkpoint
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/syndtr/goleveldb/leveldb"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/crypto"
+	"github.com/Redchar1992/go-tron/internal/db"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
+)
+
+const MainnetGenesis = "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"
+
+func be(n int64) []byte { return binary.BigEndian.AppendUint64(nil, uint64(n)) }
+
+// Anchor identifies the *state tip*, not just a block the database happens to retain.
+type Anchor struct {
+	Number    int64  `json:"number"`
+	ID        string `json:"blockID"`
+	Timestamp int64  `json:"timestamp"`
+}
+type Snapshot struct {
+	t        tables
+	anchor   Anchor
+	path     string
+	reads    int
+	fault    error
+	data     *readSet
+	portable bool
+}
+
+func Open(path string, want Anchor) (*Snapshot, error) {
+	if want.Number < 0 || want.Timestamp < 0 {
+		return nil, errors.New("invalid parent height/time")
+	}
+	id, e := hex.DecodeString(want.ID)
+	if e != nil || len(id) != 32 || hex.EncodeToString(id) != want.ID || block.NumberFromID(id) != want.Number {
+		return nil, errors.New("invalid canonical parent id")
+	}
+	st, e := os.Stat(path)
+	if e != nil {
+		return nil, e
+	}
+	if !st.IsDir() {
+		if !st.Mode().IsRegular() {
+			return nil, errors.New("checkpoint must be a regular read set or directory")
+		}
+		return openReadSet(path, want)
+	}
+	root, e := os.OpenRoot(path)
+	if e != nil {
+		return nil, e
+	}
+	s := &Snapshot{t: tables{root: root, db: make(map[string]table)}, anchor: want, path: path, data: newReadSet(want)}
+	if e = s.t.consolidated(); e == nil {
+		e = s.checkAnchor()
+	}
+	if e != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("checkpoint: %w", e)
+	}
+	return s, nil
+}
+func (s *Snapshot) Close() error {
+	if s.portable {
+		return nil
+	}
+	return s.t.close()
+}
+
+// Verify reopens the state tip independently; rereading goleveldb's cached
+// snapshot could not detect that the operator replaced a directory during replay.
+func (s *Snapshot) Verify() error {
+	if s.fault != nil {
+		return s.fault
+	}
+	other, e := Open(s.path, s.anchor)
+	if e != nil {
+		return e
+	}
+	defer other.Close()
+	for name, t := range s.t.db {
+		root, e := other.t.root.OpenRoot(name)
+		if e != nil {
+			return e
+		}
+		e = t.fs.unchanged(root)
+		_ = root.Close()
+		if e != nil {
+			return fmt.Errorf("%s: %w", name, e)
+		}
+	}
+	return nil
+}
+func (s *Snapshot) Reads() int   { return s.reads }
+func (s *Snapshot) Fault() error { return s.fault }
+func (s *Snapshot) raw(store string, k []byte) ([]byte, error) {
+	key := rawKey(store, k)
+	if s.portable {
+		return s.data.point(key)
+	}
+	t, e := s.t.open(store)
+	if e != nil {
+		return nil, e
+	}
+	v, e := t.Get(k, nil)
+	if errors.Is(e, leveldb.ErrNotFound) {
+		s.data.Points[key] = nil
+		return nil, db.ErrNotFound
+	}
+	if e == nil {
+		s.data.Points[key] = append([]byte{}, v...)
+	}
+	return v, e
+}
+func (s *Snapshot) checkAnchor() error {
+	id, _ := hex.DecodeString(s.anchor.ID)
+	genesis, _ := hex.DecodeString(MainnetGenesis)
+	for _, a := range []struct {
+		store string
+		k, v  []byte
+	}{
+		{"properties", []byte("latest_block_header_number"), be(s.anchor.Number)}, {"properties", []byte("latest_block_header_hash"), id}, {"properties", []byte("latest_block_header_timestamp"), be(s.anchor.Timestamp)}, {"block-index", be(0), genesis}, {"block-index", be(s.anchor.Number), id},
+	} {
+		v, e := s.raw(a.store, a.k)
+		if e != nil || !bytes.Equal(v, a.v) {
+			return fmt.Errorf("wrong/missing %s[%x]: got %x want %x (%v)", a.store, a.k, v, a.v, e)
+		}
+	}
+	b, e := s.raw("block", id)
+	if e != nil {
+		return fmt.Errorf("missing parent block capsule: %w", e)
+	}
+	var parent core.Block
+	if e = proto.Unmarshal(b, &parent); e != nil {
+		return e
+	}
+	if parent.GetBlockHeader().GetRawData() == nil {
+		return errors.New("missing stored parent header")
+	}
+	actual, e := block.ID(&parent)
+	if e != nil || !bytes.Equal(actual, id) || parent.BlockHeader.RawData.Timestamp != s.anchor.Timestamp {
+		return errors.New("stored parent header does not hash to state tip")
+	}
+	root, e := block.CalcTxTrieRoot(parent.Transactions)
+	if e != nil || !bytes.Equal(root, parent.BlockHeader.RawData.TxTrieRoot) {
+		return errors.New("stored parent body Merkle root mismatch")
+	}
+	return nil
+}
+
+// PhysicalRowKey reproduces java-tron Storage.compose. The native 21-byte
+// address (not its 20-byte EVM suffix), optional CREATE2 transaction hash,
+// contract version, and the low 16 bytes of the resulting slot matter.
+func PhysicalRowKey(addr []byte, slot [32]byte, meta *core.SmartContract) ([32]byte, error) {
+	var out [32]byte
+	if len(addr) != 21 || addr[0] != 0x41 || meta == nil || !bytes.Equal(meta.ContractAddress, addr) || meta.Version < 0 || meta.Version > 1 {
+		return out, errors.New("invalid storage metadata")
+	}
+	salt := meta.TrxHash
+	if len(salt) > 0 && len(salt) != 32 {
+		return out, errors.New("invalid contract transaction hash")
+	}
+	var input []byte
+	input = append(input, addr...)
+	// ByteUtil.isNullOrZeroArray means null or zero *length*, not all-zero contents.
+	if len(salt) > 0 {
+		input = append(input, salt...)
+	}
+	copy(out[:16], crypto.Keccak256(input)[:16])
+	key := slot[:]
+	if meta.Version == 1 {
+		key = crypto.Keccak256(key)
+	}
+	copy(out[16:], key[16:])
+	return out, nil
+}
+func (s *Snapshot) metadata(addr []byte) (*core.SmartContract, []byte, error) {
+	raw, e := s.raw("contract", addr)
+	if e != nil {
+		return nil, nil, e
+	}
+	var m core.SmartContract
+	if e = proto.Unmarshal(raw, &m); e != nil {
+		return nil, nil, e
+	}
+	if !bytes.Equal(m.ContractAddress, addr) {
+		return nil, nil, errors.New("contract capsule address mismatch")
+	}
+	return &m, raw, nil
+}
+func (s *Snapshot) account(addr []byte) ([]byte, error) {
+	raw, e := s.raw("account", addr)
+	if e != nil {
+		return nil, e
+	}
+	var a core.Account
+	if e = proto.Unmarshal(raw, &a); e != nil {
+		return nil, e
+	}
+	if !bytes.Equal(a.Address, addr) {
+		return nil, errors.New("account capsule address mismatch")
+	}
+	if !a.AssetOptimized {
+		return raw, nil
+	}
+	flag, e := s.raw("properties", []byte("ALLOW_ASSET_OPTIMIZATION"))
+	if e != nil || len(flag) != 8 {
+		return nil, fmt.Errorf("missing asset optimization property: %v", e)
+	}
+	switch binary.BigEndian.Uint64(flag) {
+	case 0:
+		return raw, nil
+	case 1:
+	default:
+		return nil, errors.New("invalid asset optimization property")
+	}
+	// A java-tron optimized AccountCapsule may keep TRC10 balances outside its
+	// protobuf. Merge that account's bounded prefix, with its inline map taking precedence.
+	rows, e := s.assetRows(addr)
+	if e != nil {
+		return nil, e
+	}
+	if a.AssetV2 == nil {
+		a.AssetV2 = map[string]int64{}
+	}
+	var last []byte
+	for _, r := range rows {
+		k, v := r.Key, r.Value
+		if !bytes.HasPrefix(k, addr) || len(k) <= len(addr) || len(k) > len(addr)+256 || len(v) != 8 || bytes.Compare(last, k) >= 0 {
+			return nil, errors.New("invalid or unordered native account-asset rows")
+		}
+		id := string(k[len(addr):])
+		if _, ok := a.AssetV2[id]; !ok {
+			a.AssetV2[id] = int64(binary.BigEndian.Uint64(v))
+		}
+		last = k
+	}
+	return proto.MarshalOptions{Deterministic: true}.Marshal(&a)
+}
+
+// A missing table, unknown namespace or corrupt data is sticky, even when a
+// VM getter or legacy actuator attempts to interpret its error as absent/zero.
+func (s *Snapshot) Get(k []byte) ([]byte, error) {
+	s.reads++
+	v, e := s.logical(k)
+	if e != nil && !errors.Is(e, db.ErrNotFound) && s.fault == nil {
+		s.fault = fmt.Errorf("checkpoint read %x: %w", k, e)
+	}
+	return v, e
+}
+func (s *Snapshot) logical(k []byte) ([]byte, error) {
+	group, key, ok := bytes.Cut(k, []byte("/"))
+	if !ok {
+		return nil, errors.New("invalid Go state key")
+	}
+	switch string(group) {
+	case "p":
+		if string(key) == "gotron:resource-genesis-time-ms" {
+			return be(0), nil
+		} // bound by canonical mainnet genesis index
+		name := string(key)
+		if name == "LATEST_BLOCK_HEADER_TIMESTAMP" {
+			name = "latest_block_header_timestamp"
+		}
+		if name == "ALLOW_SAME_TOKEN_NAME" {
+			name = " ALLOW_SAME_TOKEN_NAME"
+		}
+		b, e := s.raw("properties", []byte(name))
+		if e != nil {
+			return nil, fmt.Errorf("required historical property %s: %v", name, e)
+		}
+		if len(b) != 8 {
+			return nil, fmt.Errorf("property %s is not a long", name)
+		}
+		return b, nil
+	case "a", "w", "m", "ce", "c", "vo":
+		if len(key) != 21 || key[0] != 0x41 {
+			return nil, fmt.Errorf("invalid %s address", group)
+		}
+		switch string(group) {
+		case "a":
+			return s.account(key)
+		case "m":
+			_, v, e := s.metadata(key)
+			return v, e
+		case "c":
+			return s.raw("code", key)
+		case "ce":
+			return s.raw("contract-state", key)
+		case "w":
+			return s.raw("witness", key)
+		case "vo":
+			return s.raw("votes", key)
+		}
+	case "s":
+		if len(key) != 53 {
+			return nil, errors.New("invalid logical storage key")
+		}
+		addr := key[:21]
+		m, _, e := s.metadata(addr)
+		if e != nil {
+			if errors.Is(e, db.ErrNotFound) {
+				a, err := s.account(addr)
+				if errors.Is(err, db.ErrNotFound) {
+					return nil, db.ErrNotFound
+				}
+				if err != nil {
+					return nil, err
+				}
+				var acc core.Account
+				if err = proto.Unmarshal(a, &acc); err != nil {
+					return nil, err
+				}
+				if acc.Type != core.AccountType_Contract {
+					return nil, db.ErrNotFound
+				}
+				return nil, fmt.Errorf("cannot resolve storage layout for %x: missing metadata", addr)
+			}
+			return nil, e
+		}
+		row, e := PhysicalRowKey(addr, [32]byte(key[21:]), m)
+		if e != nil {
+			return nil, e
+		}
+		v, e := s.raw("storage-row", row[:])
+		if e == nil && len(v) != 32 {
+			return nil, errors.New("invalid storage word width")
+		}
+		return v, e
+	case "dr":
+		return s.raw("DelegatedResource", key)
+	case "di":
+		return s.raw("DelegatedResourceAccountIndex", key)
+	case "dg":
+		return s.reward(key)
+	}
+	return nil, fmt.Errorf("unmapped Go state key %x", k)
+}
+func (s *Snapshot) reward(key []byte) ([]byte, error) {
+	tag, data, ok := bytes.Cut(key, []byte("/"))
+	if !ok {
+		return nil, errors.New("invalid delegation key")
+	}
+	var raw []byte
+	switch string(tag) {
+	case "bc", "ec":
+		if len(data) != 21 {
+			return nil, errors.New("invalid cycle address")
+		}
+		if string(tag) == "bc" {
+			raw = data
+		} else {
+			raw = []byte(fmt.Sprintf("end-%x", data))
+		}
+	default:
+		suffix := map[string]string{"r": "reward", "o": "vote", "bk": "brokerage", "a": "account-vote", "v": "vi"}[string(tag)]
+		if len(data) != 29 || suffix == "" {
+			return nil, errors.New("unknown reward key")
+		}
+		raw = []byte(fmt.Sprintf("%d-%x-%s", int64(binary.BigEndian.Uint64(data[:8])), data[8:], suffix))
+	}
+	v, e := s.raw("delegation", raw)
+	if e != nil {
+		return nil, e
+	}
+	if string(tag) == "bk" {
+		if len(v) != 4 {
+			return nil, errors.New("invalid brokerage")
+		}
+		return be(int64(int32(binary.BigEndian.Uint32(v)))), nil
+	}
+	if string(tag) != "a" && string(tag) != "v" && len(v) != 8 {
+		return nil, errors.New("invalid delegation counter")
+	}
+	return v, nil
+}
+func (s *Snapshot) Has(k []byte) (bool, error) {
+	_, e := s.Get(k)
+	if errors.Is(e, db.ErrNotFound) {
+		return false, nil
+	}
+	return e == nil, e
+}
+func (s *Snapshot) Put([]byte, []byte) error { return readOnly }
+func (s *Snapshot) Delete([]byte) error      { return readOnly }
+
+// The target is not a maintenance block. Refuse an unimplemented full-store
+// scan rather than return an empty witness/vote set and produce a false match.
+func (s *Snapshot) Scan(prefix []byte) ([]db.KVPair, error) {
+	e := fmt.Errorf("unsupported checkpoint range scan %x", prefix)
+	if s.fault == nil {
+		s.fault = e
+	}
+	return nil, e
+}

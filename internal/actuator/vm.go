@@ -287,15 +287,19 @@ func (a vmActuator) Execute(ctx *Context) error {
 	// Record the caller's staked-energy consumption (EnergyProcessor.useEnergy): decay-and-
 	// add the usage average and stamp the consume slot, so later transactions see depleted
 	// (and time-recovering) stake instead of an infinite well. java-tron runs this for every
-	// contract tx — including reverted and all-burned ones (usage 0 still stamps the slot).
+	// nonzero energy bill, including reverted/all-burned ones (a zero stake share still stamps the slot).
 	// Update both fee payers after Flush so their debited balances are not clobbered.
 	nowSlot := resource.HeadSlot(nowMs, props.genesisTimestamp)
-	if err := chargeCallerEnergy(ctx, owner, bill.EnergyUsage, nowSlot); err != nil {
-		return fmt.Errorf("actuator: energy usage write-back: %w", err)
-	}
-	if bill.OriginEnergyUsage > 0 && len(origin) > 0 && !bytes.Equal(origin, owner) {
-		if err := chargeCallerEnergy(ctx, origin, bill.OriginEnergyUsage, nowSlot); err != nil {
-			return fmt.Errorf("actuator: origin energy usage write-back: %w", err)
+	// ReceiptCapsule.payEnergyBill returns before updating either account on
+	// zero total. Otherwise even a zero stake share refreshes an existing payer.
+	if bill.EnergyUsageTotal > 0 {
+		if len(origin) > 0 && !bytes.Equal(origin, owner) {
+			if err := chargeCallerEnergy(ctx, origin, bill.OriginEnergyUsage, nowSlot, nowMs); err != nil {
+				return fmt.Errorf("actuator: origin energy usage write-back: %w", err)
+			}
+		}
+		if err := chargeCallerEnergy(ctx, owner, bill.EnergyUsage, nowSlot, nowMs); err != nil {
+			return fmt.Errorf("actuator: energy usage write-back: %w", err)
 		}
 	}
 

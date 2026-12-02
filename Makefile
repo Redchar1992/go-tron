@@ -44,10 +44,12 @@ oracle-mainnet-live:
 METERING_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-metering.json
 HISTORY_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-history.json
 FAULT_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-faults.json
+CHECKPOINT_CONTROL_REPORT ?= $(CURDIR)/.cache/contract-signoff/control/checkpoint.json
+STORAGE_KEY_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-storage-keys.json
 BANDWIDTH_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-bandwidth.json
 CLOCK_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-clock.json
 oracle-contract-block:
-	@GOTRON_BANDWIDTH_REPORT="$(BANDWIDTH_REPORT)" GOTRON_CLOCK_REPORT="$(CLOCK_REPORT)" GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
+	@GOTRON_STORAGE_KEY_REPORT="$(STORAGE_KEY_REPORT)" GOTRON_BANDWIDTH_REPORT="$(BANDWIDTH_REPORT)" GOTRON_CLOCK_REPORT="$(CLOCK_REPORT)" GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
 
 capture-mainnet-corpus:
 	@python3 test/differential/capture_contract_corpus.py
@@ -79,4 +81,4 @@ capture-archive-prestate:
 
 contract-signoff:
 	@python3 -B -m unittest discover -s test/differential -p 'test_contract_capture.py'
-	@go test ./test/differential ./internal/replay ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
+	@GOTRON_CHECKPOINT_CONTROL_REPORT="$(CHECKPOINT_CONTROL_REPORT)" go test ./test/differential ./internal/checkpoint ./internal/node ./internal/replay ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v

@@ -18,6 +18,29 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 > and full DPoS/Witness production parity remain. A guarded shadow/Witness bring-up slice is
 > now available, but it is not a claim of public-network readiness.
 
+### Replaying from an actual parent state
+
+The mixed fixture's four-call diagnostic is not a full-state run. Supply a trusted,
+**consolidated immutable java-tron LevelDB** at **#86495207** to run all 556 signed
+transactions, in order, with normal fees and no balance provisioning. These are paths
+to offline copies, **not** a running node's data directory:
+
+```sh
+go run ./cmd/gotron --contract-replay test/differential/testdata/contract_block.json \
+  --contract-checkpoint /snapshots/86495207/database \
+  --contract-post-checkpoint /snapshots/86495208/database \
+  --contract-export-readset /tmp/tron-readsets
+```
+
+The optional second snapshot compares the Go-observed read/write set at block end.
+The optional export is outside both inputs and contains only native rows actually read,
+including explicit absences, complete requested asset prefixes and the header evidence.
+To repeat without shipping a multi-terabyte database, use the two
+`<sha256>.readset.json.gz` paths printed in the report in place of the directories.
+A missing key in a portable set is an error, not a zero. Current/head data cannot stand
+in for a parent simply because its block index still contains the old header. See
+[scope and evidence limits](SCOPE.md#strict-native-checkpoint-replay).
+
 ## What this is (and isn't)
 
 - **Is:** a second TRON node implementation whose north star is *bit-for-bit consensus equivalence* with java-tron — same DPoS, same TVM execution & energy metering, same state roots — verified by differential replay against mainnet.

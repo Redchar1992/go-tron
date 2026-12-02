@@ -30,7 +30,8 @@ func TestBandwidthNeverMixesInsufficientPools(t *testing.T) {
 	a.LatestConsumeTime = 1
 	a.LatestConsumeFreeTime = 1
 	p.WindowSize = 100
-	old := proto.Clone(a)
+	old := proto.Clone(a).(*core.Account)
+	old.LatestOprationTime = 51 // Java stamps the operation, not either unused pool.
 	ApplyWithParams(a, Plan(101, a, 51, p), 51, p)
 	if !proto.Equal(old, a) {
 		t.Fatal("burn changed unspent bandwidth windows")

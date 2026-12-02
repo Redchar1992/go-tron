@@ -194,6 +194,11 @@ func ApplyWithParams(a *core.Account, c Charge, now int64, p Params) {
 	if p.WindowSize <= 0 {
 		p.WindowSize = DefaultWindowSize
 	}
+	// All successful java-tron bandwidth lanes stamp the account's operation
+	// time, even when the full wire bill burns TRX instead of consuming units.
+	if c.Size > 0 {
+		a.LatestOprationTime = now
+	}
 	// A rejected source keeps both its old usage and its matching timestamp;
 	// changing just the usage would apply the same recovery a second time.
 	if c.FreeNetUsed > 0 {

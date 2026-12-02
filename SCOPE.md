@@ -243,6 +243,42 @@ make capture-bandwidth-history
   A zero exit on the mixed fixture means its **scoped checks**
   passed; the report still lists `block:prestate`, four unverified bills and the skipped IDs.
 
+### Strict native checkpoint replay
+
+`--contract-checkpoint` is a separate full-order execution path, not an option to lend
+the four scoped calls more resources. It ignores the fixture's partial prestate, scope
+filter and resource overrides, seeds only the fork head (never overwriting the historical
+maintenance time), and reads native account, contract, code, storage, delegation and
+property records. All writes stay in one revocable in-memory block session. It checks
+ordered bandwidth and total fees for every transaction and the results, returns, logs,
+payer split and measured energy fields that exist for every VM call. Missing penalty/total
+fields remain unverified. Supplying `--contract-post-checkpoint` also compares the
+**union of the Go-observed reads and writes**, including storage and accounts, to separate
+child state. This is not proof about changes outside that set, per-tx storage deltas
+without independent evidence, the global state root or witness validation.
+
+- Use an immutable **consolidated LevelDB** directory (full or Lite with both the parent
+  body and genesis index retained). The raw latest height, hash and timestamp, block index
+  and rehashed parent body/root must match. Previously opened files and the tip are checked
+  again; no LOCK/log file is created. A later database with an older block retained is wrong.
+  RocksDB, unmerged V1/V2 java-tron recovery data and unsupported scans (e.g. maintenance)
+  fail explicitly, rather than opening the other engine or assuming an empty result. Use the
+  [upstream backup procedure](https://tronprotocol.github.io/documentation-en/using_javatron/backup_restore/)
+  and, if needed, consolidate on a **different copy** with java-tron's Lite snapshot toolkit.
+- State inside a native backup is trusted operator input. Neither the mainnet header nor
+  a read-set content hash authenticates account contents. The latter protects transport.
+  Omitted point/range reads are distinct from known absent records. A changed execution
+  path can require another read from the complete backup; never fabricate the missing row.
+  An ordinary execution rejection can export its verified input **prefix** to reproduce the
+  failure. The block remains unapplied; incomplete/corrupt source reads never certify a prefix.
+- The offline acceptance control pairs the **real #86495207 header and body** with explicitly
+  controlled balances, a different two-transaction child and an independent child database.
+  It covers ordered native funding, VM storage, fee charging, portable replay, independent
+  end-state mismatch, and rejection of the actual 556-transaction target against those
+  fabricated balances. Original JVM `Storage` also checks the ten known USDT slot positions
+  and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**
+  The exact parent and child state sources are still required for that result.
+
 ## Follow-up milestones
 
 The persistence slice is implemented outside this contract-block ledger: accepted blocks are

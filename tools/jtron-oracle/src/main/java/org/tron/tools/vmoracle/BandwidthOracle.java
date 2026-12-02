@@ -21,6 +21,7 @@ import org.tron.protos.Protocol.Transaction;
 final class BandwidthOracle {
   static final class Input {
     String signed;
+    long parentTimestamp;
     boolean creates;
     boolean supportVM;
     long bytePrice;
@@ -32,6 +33,7 @@ final class BandwidthOracle {
     long units;
     long fee;
     long debit;
+    long operationMs;
     boolean creation;
   }
 
@@ -63,6 +65,8 @@ final class BandwidthOracle {
     Mockito.when(chain.getAssetIssueV2Store()).thenReturn(assets);
     Mockito.when(chain.getAccountStore()).thenReturn(accounts);
     Mockito.when(chain.getHeadSlot()).thenReturn(1L);
+    Mockito.when(chain.getHeadBlockTimeStamp()).thenAnswer(i -> input.parentTimestamp);
+    Mockito.when(props.getLatestBlockHeaderTimestamp()).thenAnswer(i -> input.parentTimestamp);
     Mockito.when(props.getAllowSameTokenName()).thenReturn(1L);
     Mockito.when(props.supportVM()).thenAnswer(i -> input.supportVM);
     Mockito.when(props.getTransactionFee()).thenAnswer(i -> input.bytePrice);
@@ -112,6 +116,7 @@ final class BandwidthOracle {
     bill = new Bill();
     processor.consume(tx, sink);
     bill.debit = BALANCE - payer.getBalance();
+    bill.operationMs = payer.getLatestOperationTime();
     return bill;
   }
 }

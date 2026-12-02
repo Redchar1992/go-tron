@@ -114,7 +114,7 @@ func lookupAccount(ctx *Context, addr []byte) *core.Account {
 // An account absent from the local store is skipped: such a caller (provider-only, in
 // mid-chain replay) had no locally-visible stake, so its usage is necessarily 0; its real
 // resource state arrives with fixture state seeding (M3.5e §4.1).
-func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowSlot int64) error {
+func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowSlot, nowMs int64) error {
 	acct, err := ctx.State.Accounts.Get(addr)
 	if err != nil {
 		return nil
@@ -127,5 +127,6 @@ func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowSlot int64) error {
 		res.GetEnergyUsage(), usage, res.GetLatestConsumeTimeForEnergy(), nowSlot,
 		resource.EnergyWindow(res.GetEnergyWindowSize(), res.GetEnergyWindowOptimized()))
 	res.LatestConsumeTimeForEnergy = nowSlot
+	acct.LatestOprationTime = nowMs
 	return ctx.State.Accounts.Put(acct)
 }

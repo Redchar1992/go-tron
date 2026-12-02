@@ -14,10 +14,11 @@ import (
 )
 
 type wireBill struct {
-	Units    int64 `json:"units"`
-	Fee      int64 `json:"fee"`
-	Debit    int64 `json:"debit"`
-	Creation bool  `json:"creation"`
+	OperationMs int64 `json:"operationMs"`
+	Units       int64 `json:"units"`
+	Fee         int64 `json:"fee"`
+	Debit       int64 `json:"debit"`
+	Creation    bool  `json:"creation"`
 }
 type wireComparison struct {
 	ID      string   `json:"txID"`
@@ -60,7 +61,7 @@ func TestJavaOracleMainnetContractBlockBandwidth(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		wire := WireInput{Signed: hex.EncodeToString(raw), Creates: v.Creates, SupportVM: p.SupportVM, BytePrice: p.BytePrice, CreatePrice: p.CreatePrice, CreateRate: p.CreateRate}
+		wire := WireInput{ParentTimestamp: f.ParentHeader.Timestamp, Signed: hex.EncodeToString(raw), Creates: v.Creates, SupportVM: p.SupportVM, BytePrice: p.BytePrice, CreatePrice: p.CreatePrice, CreateRate: p.CreateRate}
 		var got wireComparison
 		if e = j.roundTrip(Request{Method: "bandwidth", Wire: &wire}, &got); e != nil {
 			t.Fatalf("java tx %d %s: %v", i, v.ID, e)
@@ -78,7 +79,8 @@ func TestJavaOracleMainnetContractBlockBandwidth(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			bill := wireBill{Units: c.NetUsed + c.FreeNetUsed, Fee: c.NetFee, Debit: c.NetFee, Creation: v.Creates}
+			bandwidth.ApplyWithParams(a, c, f.ParentHeader.Timestamp, params)
+			bill := wireBill{OperationMs: a.LatestOprationTime, Units: c.NetUsed + c.FreeNetUsed, Fee: c.NetFee, Debit: c.NetFee, Creation: v.Creates}
 			if covered {
 				want.Covered = bill
 			} else {
