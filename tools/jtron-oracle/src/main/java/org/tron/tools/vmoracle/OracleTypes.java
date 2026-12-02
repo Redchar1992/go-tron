@@ -50,6 +50,7 @@ final class OracleTypes {
     long number;
     long timestamp;
     String witness;
+    long resourceSlot;
   }
 
   static final class Account {
@@ -57,6 +58,17 @@ final class OracleTypes {
     String code;
     Map<String, String> storage;
     long energyStake;
+    long energyUsage;
+    long latestConsumeSlot;
+    long energyWindowSize;
+    boolean energyWindowOptimized;
+    ContractTerms contract;
+  }
+
+  static final class ContractTerms {
+    String originAddress;
+    long consumeUserResourcePercent;
+    long originEnergyLimit;
   }
 
   static final class Tx {
@@ -76,11 +88,13 @@ final class OracleTypes {
     String vmError;
     @SerializedName("return")
     String returnData;
+    long energyLimit;
     long energyUsed;
     long energyPenaltyTotal;
     Map<String, ContractEnergy> contractEnergy;
     long energyFee;
     long originEnergyUsage;
+    long callerEnergyUsage;
     int faultPc;
     String faultOp;
     Map<String, Map<String, String>> storageWrites;

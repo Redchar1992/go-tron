@@ -72,7 +72,7 @@ final class CreationOracle {
     return ctx.getProgramResult();
   }
 
-  private static void setInput(VMActuator actuator, String name, Object value) throws ReflectiveOperationException {
+  static void setInput(VMActuator actuator, String name, Object value) throws ReflectiveOperationException {
     Field field = VMActuator.class.getDeclaredField(name);
     field.setAccessible(true);
     field.set(actuator, value);

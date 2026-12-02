@@ -87,11 +87,12 @@ func allFrozenBalanceForEnergy(a *core.Account) int64 {
 // block, faithful to EnergyProcessor.getAccountLeftEnergyFromFreeze. A nil account (never
 // seen on chain) has no stake.
 func availableStakedEnergy(a *core.Account, blockTimestampMs int64, props energyDynamicProps) int64 {
-	if a == nil {
-		return 0
-	}
+	return resource.AvailableStakedEnergy(stakedEnergyInput(a, blockTimestampMs, props))
+}
+
+func stakedEnergyInput(a *core.Account, blockTimestampMs int64, props energyDynamicProps) resource.StakedEnergyInput {
 	res := a.GetAccountResource()
-	return resource.AvailableStakedEnergy(resource.StakedEnergyInput{
+	return resource.StakedEnergyInput{
 		FrozenBalanceForEnergy:  allFrozenBalanceForEnergy(a),
 		EnergyUsage:             res.GetEnergyUsage(),
 		LatestConsumeSlot:       res.GetLatestConsumeTimeForEnergy(),
@@ -101,7 +102,7 @@ func availableStakedEnergy(a *core.Account, blockTimestampMs int64, props energy
 		TotalEnergyWeight:       props.totalEnergyWeight,
 		SupportUnfreezeDelay:    props.supportUnfreezeDelay,
 		AllowNewReward:          props.allowNewReward,
-	})
+	}
 }
 
 // lookupAccount reads an account from state, returning nil when absent (never seen on

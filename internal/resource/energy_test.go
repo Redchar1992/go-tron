@@ -23,7 +23,7 @@ func TestEnergyPriceFallbackAndPositiveProposalPrices(t *testing.T) {
 			t.Errorf("fee %d: got price %d, want %d", c.fee, got, c.want)
 		}
 	}
-	if got := AccountEnergyLimit(0, 1000, 0, 1000, 10); got != 100 {
+	if got, err := (EnergyBudget{Fixed: true, SamePayer: true, Balance: 1000, FeeLimit: 1000, Price: 10}).Limit(); err != nil || got != 100 {
 		t.Fatalf("historical budget=%d want 100", got)
 	}
 	if got := (Bill{EnergyUsed: 100, EnergyPrice: 10}).Compute(); got.EnergyFee != 1000 {
@@ -115,8 +115,8 @@ func TestAccountEnergyLimitFeeLimitCap(t *testing.T) {
 	// frozen 1000; balance 1e9, callValue 0; feeLimit 100000 sun at price 420.
 	// energyFromBalance = 1e9/420 = 2,380,952; available = 1000+that; feeLimit/420 = 238.
 	// min -> 238.
-	got := AccountEnergyLimit(1000, 1_000_000_000, 0, 100_000, 420)
-	if got != 100_000/420 {
+	got, err := (EnergyBudget{Fixed: true, SamePayer: true, CallerLeft: 1000, Balance: 1_000_000_000, FeeLimit: 100_000, Price: 420}).Limit()
+	if err != nil || got != 100_000/420 {
 		t.Fatalf("energy limit = %d, want %d (feeLimit-bound)", got, 100_000/420)
 	}
 }

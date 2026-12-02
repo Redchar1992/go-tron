@@ -3,7 +3,6 @@ package org.tron.tools.vmoracle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.math.BigInteger;
 import org.bouncycastle.util.encoders.Hex;
 import org.tron.common.runtime.InternalTransaction;
 import org.tron.common.runtime.ProgramResult;
@@ -11,7 +10,6 @@ import org.tron.common.runtime.vm.DataWord;
 import org.tron.common.runtime.vm.LogInfo;
 import org.tron.core.vm.OperationRegistry;
 import org.tron.core.vm.VM;
-import org.tron.core.vm.VMConstant;
 import org.tron.core.vm.config.VMConfig;
 import org.tron.core.vm.program.Program;
 import org.tron.core.vm.program.invoke.ProgramInvoke;
@@ -45,12 +43,8 @@ final class OracleExecutor {
 
     MemoryRepository repository = MemoryRepository.from(request.world);
     long balance = repository.proxy().getBalance(owner);
-    long energyPrice = request.world.dynamicProps.energyFee > 0
-        ? request.world.dynamicProps.energyFee : VMConstant.SUN_PER_ENERGY;
-    long balanceEnergy = Math.max(0L, (balance - request.tx.callValue) / energyPrice);
-    long feeEnergy = request.tx.feeLimit <= 0 ? 0L : request.tx.feeLimit / energyPrice;
-    long stakedEnergy = availableStakedEnergy(request.world, request.tx.owner);
-    long energyLimit = Math.min(stakedEnergy + balanceEnergy, feeEnergy);
+    ResourceOracle resources = new ResourceOracle(request, repository.proxy(), owner, contract, create != null);
+    long energyLimit = resources.limit;
 
     if (create != null) {
       create.seed(repository.proxy());
@@ -100,8 +94,7 @@ final class OracleExecutor {
     if (dynamic != null && !failed(result)) {
       execution.contractEnergy = repository.energyUpdates();
     }
-    execution.energyFee = Math.max(0L, result.getEnergyUsed() - stakedEnergy) * energyPrice;
-    execution.originEnergyUsage = 0L;
+    resources.settle(execution);
     // REVERT is a normal halting instruction. Its PC may already be past the code.
     execution.faultPc = result.getException() == null ? -1 : program.getPC();
     execution.faultOp = result.getException() == null
@@ -226,22 +219,6 @@ final class OracleExecutor {
       return new byte[0];
     }
     return decodeHex(account.code);
-  }
-
-  private static long availableStakedEnergy(OracleTypes.World world, String owner) {
-    OracleTypes.Account account = world.accounts == null ? null : world.accounts.get(owner);
-    if (account == null || account.energyStake <= 0
-        || world.dynamicProps.totalEnergyWeight <= 0
-        || world.dynamicProps.totalEnergyCurrentLimit <= 0) {
-      return 0L;
-    }
-    BigInteger energy = BigInteger.valueOf(account.energyStake)
-        .multiply(BigInteger.valueOf(world.dynamicProps.totalEnergyCurrentLimit))
-        .divide(BigInteger.valueOf(world.dynamicProps.totalEnergyWeight));
-    if (energy.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
-      return Long.MAX_VALUE;
-    }
-    return energy.longValue();
   }
 
   private static byte[] decodeAddress(String value, String field) {

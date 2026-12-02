@@ -25,6 +25,7 @@ type Receipt struct {
 	// TxID identifies the transaction that produced this receipt. It lets an offline
 	// mainnet fixture match receipts by identity instead of relying on positional order.
 	TxID            []byte
+	EnergyLimit     int64 // total pre-execution budget, including allowed deployer stake
 	BaseEnergy      int64 // TVM execution cost before a dynamic penalty or any billing split
 	Energy          resource.Receipt
 	ContractAddress []byte // 21-byte 0x41 address (deployed addr for CreateSmartContract)
@@ -124,9 +125,8 @@ func (a vmActuator) Execute(ctx *Context) error {
 			originEnergyLimit = metadata.GetOriginEnergyLimit()
 			origin = append([]byte(nil), metadata.GetOriginAddress()...)
 		}
-		if consumeUserPercent < 0 || consumeUserPercent > 100 {
-			return fmt.Errorf("actuator: contract %x has invalid consume_user_resource_percent %d", contractAddr, consumeUserPercent)
-		}
+		// ContractCapsule clamps the stored caller percentage when reading it.
+		consumeUserPercent = min(max(consumeUserPercent, 0), 100)
 	}
 
 	// Derive the caller's currently-available staked energy from stored account state
@@ -152,15 +152,28 @@ func (a vmActuator) Execute(ctx *Context) error {
 		return fmt.Errorf("actuator: read energy fee: %w", err)
 	}
 	callerAcct := lookupAccount(ctx, owner)
-	callerEnergy := availableStakedEnergy(callerAcct, nowMs, props)
+	callerStake := stakedEnergyInput(callerAcct, nowMs, props)
+	callerEnergy, callerGlobal := resource.VMStake(callerStake)
+	samePayer := a.create || len(origin) == 0 || bytes.Equal(origin, owner)
+	fixed := resource.FixedEnergyRatio(ctx.Block.Number)
 	var originEnergy int64
-	if !a.create && len(origin) > 0 && !bytes.Equal(origin, owner) {
-		originEnergy = availableStakedEnergy(lookupAccount(ctx, origin), nowMs, props)
+	if !samePayer {
+		originAcct := lookupAccount(ctx, origin)
+		if originAcct == nil && tvm.VMConfigForVersion(ctx.Block.Version).AllowConstantinople {
+			// A missing creator after Constantinople is explicitly caller-only.
+			samePayer, fixed = true, true
+		} else {
+			originEnergy, _ = resource.VMStake(stakedEnergyInput(originAcct, nowMs, props))
+		}
 	}
-
-	ownerBalance := int64(sdb.GetBalance(owner).Uint64())
-	energyLimit := resource.AccountEnergyLimit(callerEnergy, ownerBalance, callValue,
-		ctx.Tx.GetRawData().GetFeeLimit(), energyFee)
+	pricing := resource.EnergyBudget{Fixed: fixed, SamePayer: samePayer, Balance: int64(sdb.GetBalance(owner).Uint64()),
+		CallValue: callValue, FeeLimit: ctx.Tx.GetRawData().GetFeeLimit(), Price: energyFee,
+		CallerLeft: callerEnergy, CallerGlobal: callerGlobal, CallerFrozenSun: callerStake.FrozenBalanceForEnergy,
+		OriginLeft: originEnergy, Percent: consumeUserPercent, RawOriginLimit: originEnergyLimit}
+	energyLimit, err := pricing.Limit()
+	if err != nil {
+		return fmt.Errorf("actuator: VM energy budget: %w", err)
+	}
 	var budget uint64
 	if energyLimit > 0 {
 		budget = uint64(energyLimit)
@@ -244,9 +257,9 @@ func (a vmActuator) Execute(ctx *Context) error {
 		EnergyUsed:         int64(res.EnergyUsed),
 		CallerEnergy:       callerEnergy,
 		OriginEnergy:       originEnergy,
-		CallerIsOrigin:     a.create, // a CreateSmartContract's caller IS the contract origin
+		CallerIsOrigin:     samePayer,
 		ConsumeUserPercent: consumeUserPercent,
-		OriginEnergyLimit:  originEnergyLimit,
+		OriginEnergyLimit:  pricing.OriginBillLimit(),
 		EnergyPrice:        energyFee,
 	}.Compute()
 	bill.EnergyPenaltyTotal = int64(res.EnergyPenalty)
@@ -275,8 +288,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	// add the usage average and stamp the consume slot, so later transactions see depleted
 	// (and time-recovering) stake instead of an infinite well. java-tron runs this for every
 	// contract tx — including reverted and all-burned ones (usage 0 still stamps the slot).
-	// After Flush so the fee-debited balance is not clobbered. The origin-side write-back is
-	// deferred with the origin-stake metadata (OriginEnergy is always 0 above).
+	// Update both fee payers after Flush so their debited balances are not clobbered.
 	if err := chargeCallerEnergy(ctx, owner, bill.EnergyUsage, nowMs); err != nil {
 		return fmt.Errorf("actuator: energy usage write-back: %w", err)
 	}
@@ -294,6 +306,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	}
 	ctx.Receipt = &Receipt{
 		TxID:            append([]byte(nil), ctx.TxID...),
+		EnergyLimit:     energyLimit,
 		BaseEnergy:      int64(res.EnergyUsed - res.EnergyPenalty),
 		Energy:          bill,
 		ContractAddress: contractAddr,

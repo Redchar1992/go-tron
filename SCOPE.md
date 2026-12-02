@@ -60,6 +60,32 @@ fields, a wrong parent, or an unknown accessed contract are not zeros. The Manag
 prints measured and expected total/penalty separately. Cross-cycle decay fails closed if the
 integer factor depends on unresolved JVM power rounding; this is **not** full governance parity.
 
+### Seven first-op failures: historical funding, conditional execution
+
+All seven failed calls in #86495208 are signed USDT transfers. Two FullNodes answered
+[`getaccountbalance`](https://developers.tron.network/reference/getaccountbalance) at the exact
+parent height and hash; the decoded balance anchors and all **186** target-block native
+balance traces are checked against signed transaction order. At entry the callers had
+**0, 38, 0, 0, 8, 0, 0 SUN** (indexes 105, 125, 170, 299, 352, 447, 530). The price was
+100 SUN per energy, so the **balance-funded** contribution was zero. A response anchored to
+the queried block with balance zero need not mean the account changed there.
+
+The original deployment assigned **30%** of energy to the caller and an origin cap of
+**10,000,000**. We verified all 498 signed transactions in the deployer's three-page
+[confirmed outgoing history](https://developers.tron.network/reference/get-transaction-info-by-account-address)
+up to the target: the deployment and subsequent token ownership transfer are positive
+controls; no native resource-policy updates appear. Token ownership and the native contract
+origin are different. These policy terms are reconstructed, not a raw parent ContractCapsule.
+
+For this [sharing rule](https://developers.tron.network/docs/set-feelimit), zero caller budget
+means zero deployer allowance regardless of deployer stake. The production Go actuator and
+pinned JVM both reproduce all seven faults under the **unverified** zero-caller-stake
+condition: `PUSH1` at PC 0, no return, log or writes, zero energy. With sufficient deployer
+stake and 4 units of caller stake, the modeled budget instead reaches 13, exactly enough
+for the first instruction: the failure moves to PC 2. Target receipts are outputs, never
+used to configure these limits. An omitted penalty field is not asserted as a measured zero.
+These are seven conditional fault reproductions, **not** seven additional Manager matches.
+
 ### Historical input evidence
 
 | Input | Independent evidence | What it establishes |
@@ -98,15 +124,17 @@ The holder ledger also checks confirmed contract events for the whole UTC day: n
 Redeem, DestroyedBlackFunds, or Deprecate; a nonempty Transfer query on the target block
 serves as the positive control. A nonempty or incomplete admin-event page rejects this
 Transfer-only reconstruction. This is indexer/log evidence, not a storage Merkle proof. The checked-in
-CSV gzip, raw receipt gzip and SHA-256-pinned `contract_block_history.json.gz` can be verified without network access.
+CSV gzip, raw receipt gzip and SHA-256-pinned `contract_block_history.json.gz` and
+`contract_block_resources.json.gz` can all be verified without network access.
 Captures are staged under `.cache/` by default; do not overwrite the regression sample with latest state.
 
 ```sh
 make contract-signoff        # offline: block, selected execution, input provenance, capture guards
-make oracle-contract-block  # pinned JVM; .cache/contract-signoff/{mainnet-metering,mainnet-history}.json
+make oracle-contract-block  # pinned JVM; .cache/contract-signoff/mainnet-{metering,history,faults}.json
 # Optional free, read-only network recapture; stages to .cache, not testdata:
 make capture-holder-ledger
 make capture-contract-history
+make capture-resource-history
 # To recapture a raw receipt companion, add --include-block-receipts to CAPTURE_ARGS
 # for make capture-contract-block; TRONGRID_BASE selects your historical FullNode /wallet.
 ```

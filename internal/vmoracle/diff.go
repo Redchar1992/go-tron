@@ -19,6 +19,7 @@ func Diff(a, b Execution) []Divergence {
 
 	add("result", a.Result, b.Result)
 	add("return", a.Return, b.Return)
+	add("energyLimit", itoa(a.EnergyLimit), itoa(b.EnergyLimit))
 	add("energyUsed", itoa(a.EnergyUsed), itoa(b.EnergyUsed))
 	add("energyFee", itoa(a.EnergyFee), itoa(b.EnergyFee))
 	add("energyPenaltyTotal", itoa(a.EnergyPenaltyTotal), itoa(b.EnergyPenaltyTotal))
@@ -29,6 +30,7 @@ func Diff(a, b Execution) []Divergence {
 			d = append(d, Divergence{Field: "contractEnergy[" + address + "]", A: fmt.Sprintf("%+v present=%t", av, aok), B: fmt.Sprintf("%+v present=%t", bv, bok), Kind: "mismatch"})
 		}
 	}
+	add("callerEnergyUsage", itoa(a.CallerEnergyUsage), itoa(b.CallerEnergyUsage))
 	add("originEnergyUsage", itoa(a.OriginEnergyUsage), itoa(b.OriginEnergyUsage))
 	add("createdAddress", a.CreatedAddress, b.CreatedAddress)
 	add("deployedCode", a.DeployedCode, b.DeployedCode)

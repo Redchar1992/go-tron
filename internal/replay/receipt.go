@@ -22,6 +22,7 @@ type Receipt struct {
 	// Result/contractResult/logs are the execution-side fields returned by
 	// gettransactioninfobyid. They are optional because older bandwidth-only fixtures do
 	// not carry them.
+	ResMessageHex   string       `json:"resMessageHex,omitempty"` // raw java-tron TransactionInfo resMessage; never a budget input
 	Result          string       `json:"result,omitempty"`
 	ContractResult  []string     `json:"contractResult,omitempty"`
 	ContractAddress string       `json:"contractAddress,omitempty"`

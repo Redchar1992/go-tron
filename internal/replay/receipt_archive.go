@@ -39,6 +39,7 @@ type blockInfo struct {
 	BlockTimeStamp  int64         `json:"blockTimeStamp"`
 	Fee             int64         `json:"fee"`
 	Overall         string        `json:"result"`
+	ResMessageHex   string        `json:"resMessage"`
 	Resource        *bulkResource `json:"receipt"`
 	ContractResult  []string      `json:"contractResult"`
 	ContractAddress string        `json:"contract_address"`
@@ -150,7 +151,7 @@ func (f *ContractBlockFixture) ResolvedReceipts() (map[string]Receipt, *ReceiptC
 		if (r.Result == "SUCCESS" && entry.Overall != "" && entry.Overall != "SUCESS") || (r.Result != "SUCCESS" && entry.Overall != "FAILED") {
 			return nil, nil, fmt.Errorf("replay: contradictory overall/VM result for %s", entry.ID)
 		}
-		out := Receipt{Fee: entry.Fee, NetUsage: r.NetUsage, NetFee: r.NetFee, EnergyUsage: r.EnergyUsage, EnergyFee: r.EnergyFee,
+		out := Receipt{ResMessageHex: entry.ResMessageHex, Fee: entry.Fee, NetUsage: r.NetUsage, NetFee: r.NetFee, EnergyUsage: r.EnergyUsage, EnergyFee: r.EnergyFee,
 			OriginEnergyUsage: r.OriginEnergyUsage, EnergyPenaltyTotal: r.EnergyPenaltyTotal, Result: r.Result, ContractResult: entry.ContractResult, ContractAddress: entry.ContractAddress, Logs: entry.Logs}
 		if out.Logs == nil {
 			out.Logs = []ReceiptLog{}

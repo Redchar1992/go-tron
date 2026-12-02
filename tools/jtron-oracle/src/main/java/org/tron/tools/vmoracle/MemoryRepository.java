@@ -17,6 +17,8 @@ import org.tron.core.capsule.ContractCapsule;
 import org.tron.core.capsule.ContractStateCapsule;
 import org.tron.core.store.DynamicPropertiesStore;
 import org.tron.core.vm.repository.Repository;
+import org.tron.core.vm.repository.RepositoryImpl;
+import org.tron.protos.contract.Common.ResourceCode;
 import org.tron.protos.Protocol.AccountType;
 import org.tron.protos.contract.SmartContractOuterClass.ContractState;
 import org.tron.protos.contract.SmartContractOuterClass.SmartContract;
@@ -33,6 +35,7 @@ final class MemoryRepository implements InvocationHandler {
   private MemoryRepository parent;
   private Repository proxy;
   private DynamicPropertiesStore properties;
+  private RepositoryImpl quota;
   private Map<String, ContractState> energyStates = new LinkedHashMap<>();
   private Set<String> touchedEnergy = new LinkedHashSet<>();
   private long totalEnergyWeight;
@@ -42,13 +45,24 @@ final class MemoryRepository implements InvocationHandler {
     MemoryRepository repository = new MemoryRepository();
     repository.totalEnergyWeight = world.dynamicProps.totalEnergyWeight;
     repository.totalEnergyCurrentLimit = world.dynamicProps.totalEnergyCurrentLimit;
+    repository.properties = Mockito.mock(DynamicPropertiesStore.class);
+    Mockito.when(repository.properties.getEnergyFee()).thenReturn(world.dynamicProps.energyFee);
+    Mockito.when(repository.properties.getLatestBlockHeaderNumber()).thenReturn(Math.max(0, world.block.number - 1));
+    Mockito.when(repository.properties.getTotalEnergyWeight()).thenReturn(repository.totalEnergyWeight);
+    Mockito.when(repository.properties.getTotalEnergyCurrentLimit()).thenReturn(repository.totalEnergyCurrentLimit);
+    Mockito.when(repository.properties.getAllowTvmConstantinople()).thenReturn(world.version >= 8 ? 1L : 0L);
+    Mockito.when(repository.properties.supportUnfreezeDelay()).thenReturn(world.dynamicProps.supportUnfreezeDelay);
+    Mockito.when(repository.properties.supportBlackHoleOptimization()).thenReturn(true);
+    // Stub DB access and clock only: use RepositoryImpl's own global quota and recovery.
+    repository.quota = Mockito.mock(RepositoryImpl.class, Mockito.CALLS_REAL_METHODS);
+    Mockito.doReturn(repository.properties).when(repository.quota).getDynamicPropertiesStore();
+    Mockito.doReturn(world.block.resourceSlot).when(repository.quota).getHeadSlot();
     if (world.accounts != null) {
       world.accounts.forEach((addressHex, account) -> repository.seed(addressHex, account));
     }
     if (world.dynamicEnergy != null) {
       // Only the chain's cycle counter is a stub. VM.play, ContractStateCapsule's
       // factor transition and ProgramResult's charge/merge are the pinned java-tron code.
-      repository.properties = Mockito.mock(DynamicPropertiesStore.class);
       Mockito.when(repository.properties.getCurrentCycleNumber()).thenReturn(world.dynamicEnergy.currentCycle);
       if (world.contractEnergy != null) {
         world.contractEnergy.forEach((key, value) -> repository.energyStates.put(key,
@@ -155,13 +169,16 @@ final class MemoryRepository implements InvocationHandler {
         return null;
       case "getBlackHoleAddress":
         return blackHoleAddress();
-      case "getTokenBalance":
       case "getAccountLeftEnergyFromFreeze":
-      case "getAccountEnergyUsage":
+        return quota.getAccountLeftEnergyFromFreeze((AccountCapsule) args[0]);
       case "calculateGlobalEnergyLimit":
+        return quota.calculateGlobalEnergyLimit((AccountCapsule) args[0]);
+      case "getHeadSlot":
+        return quota.getHeadSlot();
+      case "getTokenBalance":
+      case "getAccountEnergyUsage":
       case "getBeginCycle":
       case "getEndCycle":
-      case "getHeadSlot":
       case "getSlotByTimestampMs":
       case "getTotalNetWeight":
       case "getTotalTronPowerWeight":
@@ -193,11 +210,21 @@ final class MemoryRepository implements InvocationHandler {
         ? AccountType.Normal : AccountType.Contract;
     AccountCapsule account = ensureAccount(address, type);
     account.setBalance(input.balance);
+    account.setFrozenForEnergy(input.energyStake, 0L);
+    account.setEnergyUsage(input.energyUsage);
+    account.setLatestConsumeTimeForEnergy(input.latestConsumeSlot);
+    if (input.energyWindowOptimized) {
+      account.setNewWindowSizeV2(ResourceCode.ENERGY, input.energyWindowSize);
+    } else {
+      account.setNewWindowSize(ResourceCode.ENERGY, input.energyWindowSize);
+    }
     if (input.code != null && !input.code.isEmpty()) {
       codes.put(addressHex, Hex.decode(input.code));
       SmartContract smartContract = SmartContract.newBuilder()
           .setContractAddress(ByteString.copyFrom(address))
-          .setOriginAddress(ByteString.copyFrom(address))
+          .setOriginAddress(ByteString.copyFrom(input.contract == null ? address : Hex.decode(input.contract.originAddress)))
+          .setConsumeUserResourcePercent(input.contract == null ? 100L : input.contract.consumeUserResourcePercent)
+          .setOriginEnergyLimit(input.contract == null ? 0L : input.contract.originEnergyLimit)
           // VMActuator writes version=1 for every deployed contract. Synthetic worlds model
           // deployed runtime code, so this is required for CompatibleEvm's 63/64 call rule.
           .setVersion(1)
@@ -259,6 +286,7 @@ final class MemoryRepository implements InvocationHandler {
   private MemoryRepository child() {
     MemoryRepository child = new MemoryRepository();
     child.properties = properties;
+    child.quota = quota;
     child.energyStates = new LinkedHashMap<>(energyStates);
     child.touchedEnergy = new LinkedHashSet<>(touchedEnergy);
     child.accounts = copyAccounts(accounts);

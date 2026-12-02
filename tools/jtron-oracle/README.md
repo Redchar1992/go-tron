@@ -88,5 +88,9 @@ archive node or a local java-tron state snapshot.
   `WalletUtil` and checks its initcode and fee limit. With a fixture repository in place
   of a node store, the pinned `VMActuator.execute` performs the actual code-deposit charge,
   exception handling and commit. Creation reports stored runtime **and** returned bytes.
-- Normalized fee fields use the supplied balance, stake and positive proposal price.
-  This is not FullNode admission, historical resource recovery, or a full payer-bill oracle.
+- The normalized execution budget comes from `VMActuator.getTotalEnergyLimit`, with the
+  mainnet parent-height switch, real `RepositoryImpl` stake and window recovery, and (if
+  supplied) the contract origin's resource-sharing terms. `ReceiptCapsule.payEnergyBill`
+  calculates caller usage, origin usage and SUN burn. Account/burn stores are isolated
+  and pre-execution Stake 2.0 window reservations are not written to a real DB. This
+  does not establish the historical account snapshots, bandwidth or full-node admission.

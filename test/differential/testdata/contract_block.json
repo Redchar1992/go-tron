@@ -16,7 +16,9 @@
     "historicalInputs": "contract_block_inputs.json",
     "holderEvidence": "contract_block_holders.json",
     "administrativeEvidence": "contract_block_history.json.gz",
-    "historySHA256": "54eae9b8061b319354eb2b580cf1239d9cb2d6b0fca29d03947faaa78ff4b2b9"
+    "historySHA256": "54eae9b8061b319354eb2b580cf1239d9cb2d6b0fca29d03947faaa78ff4b2b9",
+    "resourceEvidence": "contract_block_resources.json.gz",
+    "resourceSHA256": "90a305266c9ffa42ae4d18591354c5e4d83912e3da1ba5c6aad3acc660fd50d6"
   },
   "parentHeader": {
     "number": 86495207,
@@ -7344,6 +7346,11 @@
           "0000000000000000000000000000000000000000000000000000000000000004": "0000000000000000000000000000000000000000000000000000000000000000",
           "000000000000000000000000000000000000000000000000000000000000000a": "0000000000000000000000000000000000000000000000000000000000000000",
           "1f2d7eca1188915f3e7db3aee762640e6188544712b06dcae697e9838476002d": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "contract": {
+          "originAddress": "41517591d35d313bf6a5e33098284502b045e2bc08",
+          "consumeUserResourcePercent": 30,
+          "originEnergyLimit": 10000000
         },
         "balance": 1087827062696
       }

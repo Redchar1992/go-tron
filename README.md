@@ -63,10 +63,16 @@ replay. Go and the pinned JVM reproduce the original deployment at **3,067,729 e
 **7,836 energy**. Both energy burns match independent native balance traces. These are not
 additional executions in the target block.
 
+The seven `OUT_OF_ENERGY` transfers are a separate, conditional check. Historical native
+balances show that none of their callers could buy even one energy unit. With zero available
+caller stake, both engines reproduce the first `PUSH1` fault; positive-stake controls change
+the execution boundary. Their actual historical stake is not captured, so these **do not**
+increase the three independently matched Manager executions.
+
 The Java cross-check is intentionally gated because it starts Gradle/JDK tooling:
 
 ```sh
-make oracle-contract-block  # writes mainnet-metering.json and mainnet-history.json under .cache/contract-signoff/
+make oracle-contract-block  # writes mainnet-{metering,history,faults}.json under .cache/contract-signoff/
 ```
 
 The exact signed-off and deferred dimensions are recorded in [`SCOPE.md`](SCOPE.md); this

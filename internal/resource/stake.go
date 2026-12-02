@@ -3,7 +3,7 @@ package resource
 import "math"
 
 // This file derives an account's currently-available STAKED energy — the quantity fed to
-// Bill.CallerEnergy / Bill.OriginEnergy and to AccountEnergyLimit's frozenEnergy argument.
+// Bill.CallerEnergy / Bill.OriginEnergy and to the VM's pre-execution budget.
 // It is the go-tron counterpart of java-tron EnergyProcessor.getAccountLeftEnergyFromFreeze
 // and the ResourceProcessor recovery/increase machinery.
 //
@@ -76,6 +76,14 @@ func AvailableStakedEnergy(in StakedEnergyInput) int64 {
 		return left
 	}
 	return 0
+}
+
+// VMStake returns RepositoryImpl's (available, global) quota used by VMActuator.
+// Unlike EnergyProcessor.calculateGlobalEnergyLimitV2 it always counts whole TRX,
+// even after Stake 2.0. The VM takes this snapshot before executing the call.
+func VMStake(in StakedEnergyInput) (int64, int64) {
+	in.SupportUnfreezeDelay = false
+	return AvailableStakedEnergy(in), globalEnergyLimit(in)
 }
 
 // globalEnergyLimit mirrors EnergyProcessor.calculateGlobalEnergyLimit and its V2 variant.

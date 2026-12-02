@@ -10,7 +10,10 @@
 // makes Diff a string comparison.
 package vmoracle
 
-import "github.com/Redchar1992/go-tron/internal/resource"
+import (
+	"github.com/Redchar1992/go-tron/internal/replay"
+	"github.com/Redchar1992/go-tron/internal/resource"
+)
 
 // Request is one NDJSON request accepted by the persistent jtron-oracle process.
 // Method is reserved for control requests such as "ping"; execution requests set World and Tx.
@@ -47,17 +50,23 @@ type DynamicProps struct {
 
 // Block is the block context the TVM reads.
 type Block struct {
-	Number    int64  `json:"number"`
-	Timestamp int64  `json:"timestamp"`
-	Witness   string `json:"witness"` // hex 41-address (COINBASE)
+	Number       int64  `json:"number"`
+	Timestamp    int64  `json:"timestamp"`
+	ResourceSlot int64  `json:"resourceSlot,omitempty"` // parent head slot for stake recovery, not the execution timestamp
+	Witness      string `json:"witness"`                // hex 41-address (COINBASE)
 }
 
 // Account is one account's pre-state.
 type Account struct {
-	Balance     int64             `json:"balance"`     // sun
-	Code        string            `json:"code"`        // hex runtime code ("" for EOAs)
-	Storage     map[string]string `json:"storage"`     // hex 32-byte slot -> hex 32-byte value
-	EnergyStake int64             `json:"energyStake"` // frozen-for-energy (sun) -> staked energy
+	Balance               int64               `json:"balance"`            // sun
+	Code                  string              `json:"code"`               // hex runtime code ("" for EOAs)
+	Storage               map[string]string   `json:"storage"`            // hex 32-byte slot -> hex 32-byte value
+	Contract              *replay.PreContract `json:"contract,omitempty"` // nil models caller-only, not proven absence of an on-chain sponsor
+	EnergyUsage           int64               `json:"energyUsage,omitempty"`
+	LatestConsumeSlot     int64               `json:"latestConsumeSlot,omitempty"`
+	EnergyWindowSize      int64               `json:"energyWindowSize,omitempty"`
+	EnergyWindowOptimized bool                `json:"energyWindowOptimized,omitempty"`
+	EnergyStake           int64               `json:"energyStake"` // frozen-for-energy (sun) -> staked energy
 }
 
 // Tx is the contract call/creation to execute.
@@ -83,10 +92,12 @@ type Execution struct {
 	Result             string                                  `json:"result"`
 	VMError            string                                  `json:"vmError,omitempty"`
 	Return             string                                  `json:"return"` // hex
+	EnergyLimit        int64                                   `json:"energyLimit"`
 	EnergyUsed         int64                                   `json:"energyUsed"`
 	EnergyPenaltyTotal int64                                   `json:"energyPenaltyTotal,omitempty"`
 	ContractEnergy     map[string]resource.ContractEnergyState `json:"contractEnergy,omitempty"` // committed updates only
 	EnergyFee          int64                                   `json:"energyFee"`
+	CallerEnergyUsage  int64                                   `json:"callerEnergyUsage"`
 	OriginEnergyUsage  int64                                   `json:"originEnergyUsage"`
 	FaultPC            int                                     `json:"faultPc,omitempty"`
 	FaultOp            string                                  `json:"faultOp,omitempty"`

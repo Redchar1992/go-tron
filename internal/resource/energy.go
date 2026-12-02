@@ -93,16 +93,3 @@ func (b Bill) Compute() Receipt {
 		EnergyUsageTotal:  total,
 	}
 }
-
-// AccountEnergyLimit returns the pre-execution energy budget for one account: its staked
-// energy plus what its spendable balance (balance - callValue) can buy at the energy
-// price, bounded by what feeLimit can buy. Faithful to getAccountEnergyLimitWithFixRatio.
-func AccountEnergyLimit(frozenEnergy, balance, callValue, feeLimit, dynamicFee int64) int64 {
-	price := EnergyPrice(dynamicFee)
-	spendable := balance - callValue
-	if spendable < 0 {
-		spendable = 0
-	}
-	available := frozenEnergy + spendable/price
-	return min(available, feeLimit/price)
-}

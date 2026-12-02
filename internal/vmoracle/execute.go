@@ -45,6 +45,7 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 
 	// Resolve the tx shape.
 	var contractAddr, code, input []byte
+	var origin string
 	var consumeUserPercent, originEnergyLimit int64
 	if create {
 		if code, err = decodeHex(tx.Bytecode); err != nil {
@@ -63,14 +64,27 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 		if input, err = decodeHex(tx.Data); err != nil {
 			return Execution{}, fmt.Errorf("data: %w", err)
 		}
-		consumeUserPercent = 100 // mirror vmActuator (stored-contract percent still deferred)
+		consumeUserPercent = 100
+		if c := w.Accounts[tx.Contract].Contract; c != nil {
+			origin, consumeUserPercent, originEnergyLimit = c.OriginAddress, min(max(c.ConsumeUserResourcePercent, 0), 100), c.OriginEnergyLimit
+		}
 	}
 
 	// Caller's available staked energy, derived from the World's globals + owner stake.
-	callerEnergy := ownerStakedEnergy(w, tx.Owner)
+	callerEnergy, global := worldStake(w, tx.Owner)
+	originEnergy, _ := worldStake(w, origin)
 	energyFee := resource.EnergyPrice(w.DynamicProps.EnergyFee)
-	ownerBalance := int64(sdb.GetBalance(owner).Uint64())
-	energyLimit := resource.AccountEnergyLimit(callerEnergy, ownerBalance, tx.CallValue, tx.FeeLimit, energyFee)
+	same := create || origin == "" || origin == tx.Owner
+	fixed := resource.FixedEnergyRatio(w.Block.Number)
+	if _, exists := w.Accounts[origin]; !same && !exists && tvm.VMConfigForVersion(w.Version).AllowConstantinople {
+		same, fixed = true, true
+	}
+	pricing := resource.EnergyBudget{Fixed: fixed, SamePayer: same, Balance: int64(sdb.GetBalance(owner).Uint64()), CallValue: tx.CallValue, FeeLimit: tx.FeeLimit, Price: energyFee,
+		CallerLeft: callerEnergy, CallerGlobal: global, CallerFrozenSun: w.Accounts[tx.Owner].EnergyStake, OriginLeft: originEnergy, Percent: consumeUserPercent, RawOriginLimit: originEnergyLimit}
+	energyLimit, err := pricing.Limit()
+	if err != nil {
+		return Execution{}, err
+	}
 	var budget uint64
 	if energyLimit > 0 {
 		budget = uint64(energyLimit)
@@ -127,9 +141,10 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 	bill := resource.Bill{
 		EnergyUsed:         int64(res.EnergyUsed),
 		CallerEnergy:       callerEnergy,
-		CallerIsOrigin:     create,
+		CallerIsOrigin:     same,
+		OriginEnergy:       originEnergy,
 		ConsumeUserPercent: consumeUserPercent,
-		OriginEnergyLimit:  originEnergyLimit,
+		OriginEnergyLimit:  pricing.OriginBillLimit(),
 		EnergyPrice:        energyFee,
 	}.Compute()
 
@@ -137,9 +152,11 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 		Result:            resultKind(res),
 		VMError:           errString(res.Err),
 		Return:            hex.EncodeToString(res.Return),
+		EnergyLimit:       energyLimit,
 		EnergyUsed:        bill.EnergyUsageTotal,
 		EnergyFee:         bill.EnergyFee,
 		OriginEnergyUsage: bill.OriginEnergyUsage,
+		CallerEnergyUsage: bill.EnergyUsage,
 		FaultPC:           res.FaultPC,
 		FaultOp:           faultOp(res.FaultOp, res.Err),
 		StorageWrites:     sdb.netWrites(inputStorage),
@@ -177,15 +194,12 @@ func faultOp(op byte, err error) string {
 	return fmt.Sprintf("%02x", op)
 }
 
-// ownerStakedEnergy derives the caller's available staked energy from the World. Recovery
-// terms (energy_usage / last-consume slot / window) are omitted in v0 (0), so this is the
-// full global energy limit; those inputs join the World when real-block seeding lands.
-func ownerStakedEnergy(w World, ownerHex string) int64 {
-	acct, ok := w.Accounts[ownerHex]
-	if !ok {
-		return 0
-	}
-	return resource.AvailableStakedEnergy(resource.StakedEnergyInput{
+// worldStake uses the VM repository's whole-TRX quota and parent-slot recovery.
+func worldStake(w World, ownerHex string) (int64, int64) {
+	acct := w.Accounts[ownerHex]
+	return resource.VMStake(resource.StakedEnergyInput{
+		EnergyUsage: acct.EnergyUsage, LatestConsumeSlot: acct.LatestConsumeSlot, NowSlot: w.Block.ResourceSlot,
+		WindowSize:              resource.EnergyWindow(acct.EnergyWindowSize, acct.EnergyWindowOptimized),
 		FrozenBalanceForEnergy:  acct.EnergyStake,
 		TotalEnergyCurrentLimit: w.DynamicProps.TotalEnergyCurrentLimit,
 		TotalEnergyWeight:       w.DynamicProps.TotalEnergyWeight,
