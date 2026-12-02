@@ -16,6 +16,7 @@ import org.tron.core.capsule.TransactionCapsule;
 import org.tron.core.db.BandwidthProcessor;
 import org.tron.core.db.TransactionTrace;
 import org.tron.core.store.AccountStore;
+import org.tron.core.store.AssetIssueStore;
 import org.tron.core.store.AssetIssueV2Store;
 import org.tron.core.store.DynamicPropertiesStore;
 import org.tron.core.utils.TransactionRegister;
@@ -25,7 +26,8 @@ import org.tron.protos.Protocol.Transaction;
 /** Execute the original processor. The driver supplies raw stores, never a lane or expected fee. */
 final class BandwidthOracle {
   static final class Stock {
-    String name, payer;
+    String name, payer, issue, mirror, issuer;
+    boolean legacyAsset;
     long netLimit, netWeight, freeLimit, publicLimit, publicUsage, publicSlot, delayDays, cancelAll;
     int repeats;
   }
@@ -41,7 +43,7 @@ final class BandwidthOracle {
   static final class Bill {
     long units, fee, debit, publicUsage, publicSlot;
     boolean creation;
-    String account;
+    String account, issue, mirror, issuer;
   }
 
   static final class Result {
@@ -54,7 +56,7 @@ final class BandwidthOracle {
   private final TransactionTrace sink = Mockito.mock(TransactionTrace.class);
   private Input input;
   private Stock stock;
-  private byte[] owner, payerBytes;
+  private byte[] owner, payerBytes, issueBytes, mirrorBytes, issuerBytes, issuerKey;
   private long publicUsage, publicSlot;
   private Bill bill;
 
@@ -67,9 +69,18 @@ final class BandwidthOracle {
     DynamicPropertiesStore props = Mockito.mock(DynamicPropertiesStore.class);
     AccountStore accounts = Mockito.mock(AccountStore.class);
     AssetIssueV2Store assets = Mockito.mock(AssetIssueV2Store.class);
-    // No issue in these controls offers issuer-sponsored TRC10 bandwidth.
-    AssetIssueCapsule asset = Mockito.mock(AssetIssueCapsule.class);
-    Mockito.when(assets.get(Mockito.any(byte[].class))).thenReturn(asset);
+    AssetIssueStore legacy = Mockito.mock(AssetIssueStore.class);
+    // Ordinary account-lane controls have no sponsored stock. For issuer controls
+    // both stores deserialize real capsules on each get and preserve exact put bytes.
+    AssetIssueCapsule zeroLimit = Mockito.mock(AssetIssueCapsule.class);
+    Mockito.when(assets.get(Mockito.any(byte[].class))).thenAnswer(i ->
+        issueBytes == null ? zeroLimit : readIssue(i.getArgument(0), true));
+    Mockito.when(legacy.get(Mockito.any(byte[].class))).thenAnswer(i -> readIssue(i.getArgument(0), false));
+    Mockito.doAnswer(i -> putIssue(i.getArgument(0), i.getArgument(1), true))
+        .when(assets).put(Mockito.any(byte[].class), Mockito.any(AssetIssueCapsule.class));
+    Mockito.doAnswer(i -> putIssue(i.getArgument(0), i.getArgument(1), false))
+        .when(legacy).put(Mockito.any(byte[].class), Mockito.any(AssetIssueCapsule.class));
+    Mockito.when(chain.getAssetIssueStore()).thenReturn(legacy);
     Mockito.when(chain.getDynamicPropertiesStore()).thenReturn(props);
     Mockito.when(chain.getAssetIssueV2Store()).thenReturn(assets);
     Mockito.when(chain.getAccountStore()).thenReturn(accounts);
@@ -79,7 +90,7 @@ final class BandwidthOracle {
     Mockito.when(chain.getHeadSlot()).thenCallRealMethod();
     Mockito.when(chain.getHeadBlockTimeStamp()).thenAnswer(i -> input.parentTimestamp);
     Mockito.when(props.getLatestBlockHeaderTimestamp()).thenAnswer(i -> input.parentTimestamp);
-    Mockito.when(props.getAllowSameTokenName()).thenReturn(1L);
+    Mockito.when(props.getAllowSameTokenName()).thenAnswer(i -> stock.legacyAsset ? 0L : 1L);
     Mockito.when(props.supportVM()).thenAnswer(i -> input.supportVM);
     Mockito.when(props.getTransactionFee()).thenAnswer(i -> input.bytePrice);
     Mockito.when(props.getCreateAccountFee()).thenAnswer(i -> input.createPrice);
@@ -104,15 +115,21 @@ final class BandwidthOracle {
       if (Arrays.equals(key, owner)) {
         return new AccountCapsule(payerBytes);
       }
+      if (Arrays.equals(key, issuerKey)) {
+        return new AccountCapsule(issuerBytes);
+      }
       return input.creates ? null : new AccountCapsule(ByteString.copyFrom(key), AccountType.Normal);
     });
     Mockito.doAnswer(i -> {
       byte[] key = i.getArgument(0);
-      if (!Arrays.equals(key, owner)) {
-        throw new IllegalStateException("unexpected non-payer write");
-      }
       AccountCapsule a = i.getArgument(1);
-      payerBytes = a.getData();
+      if (Arrays.equals(key, owner)) {
+        payerBytes = a.getData();
+      } else if (Arrays.equals(key, issuerKey)) {
+        issuerBytes = a.getData();
+      } else {
+        throw new IllegalStateException("unexpected account write");
+      }
       return null;
     }).when(accounts).put(Mockito.any(byte[].class), Mockito.any(AccountCapsule.class));
     Mockito.doAnswer(i -> {
@@ -122,6 +139,27 @@ final class BandwidthOracle {
       bill.units = i.getArgument(0); bill.fee = i.getArgument(1); bill.creation = true; return null;
     }).when(sink).setNetBillForCreateNewAccount(Mockito.anyLong(), Mockito.anyLong());
     processor = new BandwidthProcessor(chain);
+  }
+
+  private AssetIssueCapsule readIssue(byte[] key, boolean v2) {
+    byte[] raw = v2 && stock.legacyAsset ? mirrorBytes : issueBytes;
+    if (raw == null || (!stock.legacyAsset && !v2)) {
+      return null;
+    }
+    AssetIssueCapsule a = new AssetIssueCapsule(raw);
+    return Arrays.equals(key, v2 ? a.createDbV2Key() : a.createDbKey()) ? a : null;
+  }
+
+  private Object putIssue(byte[] key, AssetIssueCapsule a, boolean v2) {
+    if (readIssue(key, v2) == null || !Arrays.equals(key, v2 ? a.createDbV2Key() : a.createDbKey())) {
+      throw new IllegalStateException("unexpected asset write");
+    }
+    if (v2 && stock.legacyAsset) {
+      mirrorBytes = a.getData();
+    } else {
+      issueBytes = a.getData();
+    }
+    return null;
   }
 
   static Result run(Input request) throws Exception {
@@ -141,6 +179,13 @@ final class BandwidthOracle {
     for (Stock s : input.stocks) {
       stock = s;
       payerBytes = Hex.decode(s.payer);
+      issueBytes = s.issue == null ? null : Hex.decode(s.issue);
+      mirrorBytes = s.mirror == null ? null : Hex.decode(s.mirror);
+      issuerBytes = s.issuer == null ? null : Hex.decode(s.issuer);
+      issuerKey = issuerBytes == null ? null : new AccountCapsule(issuerBytes).createDbKey();
+      if (Arrays.equals(owner, issuerKey) && !Arrays.equals(payerBytes, issuerBytes)) {
+        throw new IllegalArgumentException("two values for one aliased account key");
+      }
       if (!Arrays.equals(new AccountCapsule(payerBytes).createDbKey(), owner)
           || s.repeats < 1 || s.repeats > 2) {
         throw new IllegalArgumentException("invalid counterfactual payer or repeat count");
@@ -154,6 +199,9 @@ final class BandwidthOracle {
         processor.consume(tx, sink);
         bill.debit = before - new AccountCapsule(payerBytes).getBalance();
         bill.account = Hex.toHexString(payerBytes);
+        if (issueBytes != null) { bill.issue = Hex.toHexString(issueBytes); }
+        if (mirrorBytes != null) { bill.mirror = Hex.toHexString(mirrorBytes); }
+        if (issuerBytes != null) { bill.issuer = Hex.toHexString(Arrays.equals(owner, issuerKey) ? payerBytes : issuerBytes); }
         bill.publicUsage = publicUsage;
         bill.publicSlot = publicSlot;
         steps.add(bill);

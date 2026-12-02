@@ -3,7 +3,7 @@ COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 PKG     := github.com/Redchar1992/go-tron/internal/version
 LDFLAGS := -X $(PKG).Version=$(VERSION) -X $(PKG).GitCommit=$(COMMIT)
 
-.PHONY: build run test vet fmt fmtcheck tidy clean oracle-ping oracle-corpus oracle-mainnet oracle-mainnet-live oracle-contract-block capture-mainnet-corpus capture-mainnet-live capture-contract-block capture-archive-prestate capture-holder-ledger capture-contract-history capture-resource-history capture-approval-history capture-bandwidth-history contract-signoff
+.PHONY: build run test vet fmt fmtcheck tidy clean oracle-ping oracle-corpus oracle-mainnet oracle-mainnet-live oracle-contract-block capture-mainnet-corpus capture-mainnet-live capture-contract-block capture-archive-prestate capture-holder-ledger capture-contract-history capture-resource-history capture-approval-history capture-bandwidth-history capture-asset-bandwidth contract-signoff
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/gotron ./cmd/gotron
@@ -47,9 +47,10 @@ FAULT_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-faults.json
 CHECKPOINT_CONTROL_REPORT ?= $(CURDIR)/.cache/contract-signoff/control/checkpoint.json
 STORAGE_KEY_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-storage-keys.json
 BANDWIDTH_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-bandwidth.json
+ASSET_BANDWIDTH_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-asset-bandwidth.json
 CLOCK_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-clock.json
 oracle-contract-block:
-	@GOTRON_STORAGE_KEY_REPORT="$(STORAGE_KEY_REPORT)" GOTRON_BANDWIDTH_REPORT="$(BANDWIDTH_REPORT)" GOTRON_CLOCK_REPORT="$(CLOCK_REPORT)" GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
+	@GOTRON_ASSET_BANDWIDTH_REPORT="$(ASSET_BANDWIDTH_REPORT)" GOTRON_STORAGE_KEY_REPORT="$(STORAGE_KEY_REPORT)" GOTRON_BANDWIDTH_REPORT="$(BANDWIDTH_REPORT)" GOTRON_CLOCK_REPORT="$(CLOCK_REPORT)" GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
 
 capture-mainnet-corpus:
 	@python3 test/differential/capture_contract_corpus.py
@@ -61,6 +62,9 @@ capture-contract-block:
 	@python3 test/differential/capture_contract_block.py $(CAPTURE_ARGS)
 
 # Opt-in only; the ordinary acceptance suite is completely offline.
+capture-asset-bandwidth:
+	@python3 -B test/differential/capture_asset_bandwidth.py --fetch $(CAPTURE_ARGS)
+
 capture-bandwidth-history:
 	@python3 -B test/differential/capture_bandwidth_history.py --fetch $(CAPTURE_ARGS)
 

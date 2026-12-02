@@ -70,6 +70,25 @@ energy-window reservations during the VM. Old Go-created state charged with mill
 consume times must be rebuilt from a trusted base; dividing the old counters by 3000
 would not undo wrong historical fee choices.
 
+**TRC10 issuer sponsorship, block 86,495,208.** The 50 signed TRC10 transfers reference six
+asset IDs. The fixture includes each signed issuance and its inclusion proof, independent
+native ID allocation receipts, and two later solid-node views of the same assets. All six were
+issued after proposal 14 activated unique IDs. A successful issuer charge writes the parent's
+slot to the asset's public last-use clock; asset updates and Wallet's usage-decay read do not
+reset it. Both views have a clock below that slot for every ID, excluding sponsorship for
+**50/50** without copying target fee receipts. The four closed, confirmed issuer histories
+(35 signed calls, including the births) additionally show unchanged, zero limits for **37/50**.
+The other two histories are paginated and incomplete (13 transfers); do **not** infer their
+parent limits from today's values. These are API-backed historical observations, not a parent
+state snapshot, proof of ordinary free-vs-staked allocation, or additional TVM executions.
+
+The separate JVM sponsor suite uses the same 50 signed wire bodies with **controlled** stocks:
+610 Go/native state transitions, 104 sponsor hits. It compares the payer, issuer, issue, legacy
+ID mirror and public pool after each step, including repeated charges and same-account writes.
+The inputs/results are in `.cache/contract-signoff/mainnet-asset-bandwidth.json`. The full
+historical pass still requires authentic parent state. Never feed these controls or later
+asset capsules into that replay as parent inputs.
+
 ### Held-out VM metering (not a payer bill or an archive snapshot)
 
 Two **different** signed USDT transfers from the same block calibrate the active
@@ -264,6 +283,7 @@ make capture-contract-history
 make capture-resource-history
 make capture-approval-history
 make capture-bandwidth-history
+make capture-asset-bandwidth
 # To recapture a raw receipt companion, add --include-block-receipts to CAPTURE_ARGS
 # for make capture-contract-block; TRONGRID_BASE selects your historical FullNode /wallet.
 ```

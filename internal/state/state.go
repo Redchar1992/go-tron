@@ -25,6 +25,7 @@ var marshal = proto.MarshalOptions{Deterministic: true}
 type State struct {
 	DB             *db.Database
 	Accounts       *AccountStore
+	AssetIssues    *AssetIssueStore
 	Witnesses      *WitnessStore
 	Contracts      *ContractStore
 	Storage        *StorageStore
@@ -40,6 +41,7 @@ func New(d *db.Database) *State {
 	return &State{
 		DB:             d,
 		Accounts:       &AccountStore{d},
+		AssetIssues:    &AssetIssueStore{d},
 		Witnesses:      &WitnessStore{d},
 		Contracts:      &ContractStore{d},
 		Storage:        &StorageStore{d},

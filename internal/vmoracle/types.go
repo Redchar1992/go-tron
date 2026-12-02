@@ -39,6 +39,10 @@ type StorageInput struct {
 type WireStock struct {
 	Name        string `json:"name"`
 	Payer       string `json:"payer"`
+	Issue       string `json:"issue,omitempty"`  // raw capsule, name- or ID-keyed
+	Mirror      string `json:"mirror,omitempty"` // separately persisted V2 capsule in name mode
+	Issuer      string `json:"issuer,omitempty"` // independent raw AccountStore row
+	LegacyAsset bool   `json:"legacyAsset,omitempty"`
 	NetLimit    int64  `json:"netLimit"`
 	NetWeight   int64  `json:"netWeight"`
 	FreeLimit   int64  `json:"freeLimit"`

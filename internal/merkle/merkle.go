@@ -18,15 +18,19 @@ func Root(leaves [][]byte) []byte {
 	level := make([][]byte, len(leaves))
 	copy(level, leaves)
 	for len(level) > 1 {
-		next := make([][]byte, 0, (len(level)+1)/2)
-		for i := 0; i < len(level); i += 2 {
-			if i+1 < len(level) {
-				next = append(next, crypto.Sha256(level[i], level[i+1]))
-			} else {
-				next = append(next, level[i]) // odd node promoted unchanged
-			}
-		}
-		level = next
+		level = nextLevel(level)
 	}
 	return level[0]
+}
+
+func nextLevel(level [][]byte) [][]byte {
+	next := make([][]byte, 0, len(level)/2+len(level)%2)
+	for i := 0; i < len(level); i += 2 {
+		if i+1 < len(level) {
+			next = append(next, crypto.Sha256(level[i], level[i+1]))
+		} else {
+			next = append(next, level[i])
+		}
+	}
+	return next
 }

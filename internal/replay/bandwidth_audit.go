@@ -19,28 +19,30 @@ import (
 // BandwidthAudit is independent of VM execution coverage. Serialized size, the
 // signed transfer value and trace debits are not balances or free/staked quotas.
 type BandwidthAudit struct {
-	Transactions               int      `json:"transactions"`
-	VMTransactions             int      `json:"vmTransactions"`
-	NativeTraceTransactions    int      `json:"nativeTraceTransactions"`
-	Covered                    int      `json:"covered"`
-	Burned                     int      `json:"burned"`
-	Activations                int      `json:"activations"`
-	MultiSignatureTransactions int      `json:"multiSignatureTransactions"`
-	UniqueTraceSplits          int      `json:"uniqueTraceSplits"`
-	AmbiguousTraceTxIDs        []string `json:"ambiguousTraceTxIDs,omitempty"`
-	BillableBytes              int64    `json:"billableBytes"`
-	NetUsage                   int64    `json:"netUsage"`
-	NetFeeSun                  int64    `json:"netFeeSun"`
-	ActivationFeeSun           int64    `json:"activationFeeSun"`
-	MemoFeeSun                 int64    `json:"memoFeeSun"`
-	MultiSignFeeSun            int64    `json:"multiSignFeeSun"`
-	ReceiptEnergyBurnSun       int64    `json:"receiptEnergyBurnSun"`
-	TraceTotalFeeSun           int64    `json:"traceTotalFeeSun"`
-	PriorProposals             int      `json:"priorProposals"`
-	NotVerified                []string `json:"notVerified"`
+	Transactions               int                    `json:"transactions"`
+	VMTransactions             int                    `json:"vmTransactions"`
+	NativeTraceTransactions    int                    `json:"nativeTraceTransactions"`
+	Covered                    int                    `json:"covered"`
+	Burned                     int                    `json:"burned"`
+	Activations                int                    `json:"activations"`
+	MultiSignatureTransactions int                    `json:"multiSignatureTransactions"`
+	UniqueTraceSplits          int                    `json:"uniqueTraceSplits"`
+	AmbiguousTraceTxIDs        []string               `json:"ambiguousTraceTxIDs,omitempty"`
+	BillableBytes              int64                  `json:"billableBytes"`
+	NetUsage                   int64                  `json:"netUsage"`
+	NetFeeSun                  int64                  `json:"netFeeSun"`
+	ActivationFeeSun           int64                  `json:"activationFeeSun"`
+	MemoFeeSun                 int64                  `json:"memoFeeSun"`
+	MultiSignFeeSun            int64                  `json:"multiSignFeeSun"`
+	ReceiptEnergyBurnSun       int64                  `json:"receiptEnergyBurnSun"`
+	TraceTotalFeeSun           int64                  `json:"traceTotalFeeSun"`
+	PriorProposals             int                    `json:"priorProposals"`
+	AssetSponsorship           *AssetSponsorshipAudit `json:"assetSponsorship,omitempty"`
+	NotVerified                []string               `json:"notVerified"`
 }
 
 type WirePolicy struct {
+	AssetIDActivationMS      int64 `json:"assetIDActivationMS,omitempty"`
 	FreeNetLimit             int64 `json:"freeNetLimit"`
 	UnfreezeDelayDays        int64 `json:"unfreezeDelayDays"`
 	AllowCancelAllUnfreezeV2 int64 `json:"allowCancelAllUnfreezeV2"`
@@ -99,35 +101,39 @@ type wireEvidence struct {
 }
 
 func readWireEvidence(path, digest string) (*wireEvidence, error) {
+	var v wireEvidence
+	if err := readBoundEvidence(path, ".bandwidth.json.gz", digest, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+func readBoundEvidence(path, suffix, digest string, dst any) error {
 	dir, e := os.OpenRoot(filepath.Dir(path))
 	if e != nil {
-		return nil, e
+		return e
 	}
 	defer dir.Close()
-	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)) + ".bandwidth.json.gz"
+	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)) + suffix
 	file, e := dir.Open(name)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	defer file.Close()
 	z, e := gzip.NewReader(file)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	defer z.Close()
 	const limit = 4 << 20
 	data, e := io.ReadAll(io.LimitReader(z, limit+1))
 	if e != nil {
-		return nil, e
+		return e
 	}
 	if len(data) > limit || fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
-		return nil, fmt.Errorf("bandwidth evidence: excessive size or incorrect SHA-256")
+		return fmt.Errorf("%s: excessive evidence or incorrect SHA-256", name)
 	}
-	var v wireEvidence
-	if e = json.Unmarshal(data, &v); e != nil {
-		return nil, e
-	}
-	return &v, nil
+	return json.Unmarshal(data, dst)
 }
 
 // The catalog brackets the historical height with contiguous IDs. Apply only
@@ -159,7 +165,7 @@ func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
 		}
 		for _, v := range r.Parameters {
 			ptr, ok := fields[v.Key]
-			if !ok && v.Key != 9 {
+			if !ok && v.Key != 9 && v.Key != 15 {
 				continue
 			}
 			if r.Expires > parent.Timestamp || parent.Timestamp-r.Expires < 86_400_000 || r.Expires <= last[v.Key] || v.Value < 0 || v.Value > 100_000_000_000 {
@@ -174,6 +180,11 @@ func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
 					return p, fmt.Errorf("invalid TVM proposal")
 				}
 				p.SupportVM = true
+			} else if v.Key == 15 {
+				if v.Value != 1 || p.AssetIDActivationMS != 0 {
+					return p, fmt.Errorf("unresolved asset-ID activation")
+				}
+				p.AssetIDActivationMS = r.Expires
 			} else {
 				*ptr = v.Value
 			}
@@ -382,6 +393,15 @@ func (f *ContractBlockFixture) AuditBandwidth(block *core.Block) (*BandwidthAudi
 			rep.Covered++
 		}
 		vectors = append(vectors, v)
+	}
+	if f.assetEvidence != nil {
+		rep.AssetSponsorship, err = f.auditAssetSponsorship(block, policy)
+		if err != nil {
+			return fail("asset sponsorship: %v", err)
+		}
+		if a := rep.AssetSponsorship; a.SponsorExcluded == a.Transfers {
+			rep.NotVerified[0] = "historical payer free vs staked allocation, raw issuer quotas and recovery (issuer charges excluded separately)"
+		}
 	}
 	return rep, policy, vectors, nil
 }

@@ -19,6 +19,8 @@ type ContractBlockFixture struct {
 	SchemaVersion           int    `json:"schemaVersion"`
 	ReceiptArchiveSHA256    string `json:"receiptArchiveSHA256,omitempty"`
 	BandwidthEvidenceSHA256 string `json:"bandwidthEvidenceSHA256,omitempty"`
+	AssetBandwidthSHA256    string `json:"assetBandwidthSHA256,omitempty"`
+	assetEvidence           *assetHistory
 	wire                    *wireEvidence
 	blockInfos              []blockInfo              // loaded only from the pinned companion; never a source of VM state
 	Network                 string                   `json:"network"`
@@ -136,6 +138,15 @@ func LoadContractBlock(path string) (*ContractBlockFixture, error) {
 		}
 		f.wire, err = readWireEvidence(path, f.BandwidthEvidenceSHA256)
 		if err != nil {
+			return nil, err
+		}
+	}
+	if f.AssetBandwidthSHA256 != "" {
+		if f.wire == nil {
+			return nil, fmt.Errorf("replay: asset evidence requires bound fee policy and receipt archive")
+		}
+		f.assetEvidence = new(assetHistory)
+		if err = readBoundEvidence(path, ".assets.json.gz", f.AssetBandwidthSHA256, f.assetEvidence); err != nil {
 			return nil, err
 		}
 	}

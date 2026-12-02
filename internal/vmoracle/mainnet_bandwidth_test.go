@@ -23,6 +23,9 @@ type wireBill struct {
 	Debit       int64  `json:"debit"`
 	Creation    bool   `json:"creation"`
 	Account     string `json:"account"`
+	Issue       string `json:"issue,omitempty"`
+	Mirror      string `json:"mirror,omitempty"`
+	Issuer      string `json:"issuer,omitempty"`
 	PublicUsage int64  `json:"publicUsage"`
 	PublicSlot  int64  `json:"publicSlot"`
 }

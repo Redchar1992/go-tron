@@ -336,6 +336,14 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 			return nil, errors.New("invalid storage word width")
 		}
 		return v, e
+	case "ai", "ai2":
+		if len(key) == 0 || len(key) > 256 {
+			return nil, errors.New("invalid asset issue key")
+		}
+		if string(group) == "ai2" {
+			return s.raw("asset-issue-v2", key)
+		}
+		return s.raw("asset-issue", key)
 	case "dr":
 		return s.raw("DelegatedResource", key)
 	case "di":

@@ -137,7 +137,10 @@ results and reserves 64 result bytes. For ordinary transactions the entire bill 
 source (stake, then free); otherwise all bytes burn at the dynamic rate. A new account uses
 weighted stake or the fixed `CREATE_ACCOUNT_FEE` bandwidth burn, plus the independent
 `CREATE_NEW_ACCOUNT_FEE_IN_SYSTEM_CONTRACT` activation charge. Native account-name updates are also applied
-through the same revoking actuator path. The fee-receipt callback exposes size,
+through the same revoking actuator path. For a TRC10 transfer to an existing account, the
+issuer pays only if the entire bill fits the asset-wide quota, the holder's asset quota,
+and the issuer's staked bandwidth. Otherwise the ordinary payer path applies. No sponsor
+counters are committed on fallback or rejected transactions. The fee-receipt callback exposes size,
 free/staked usage, net fee, and total native fee. Diagnostic replay explicitly disables this
 path because historical resource windows are not part of the fixture; the separate bandwidth
 audit checks signed inputs, historical prices and native debits without inventing resource stocks.

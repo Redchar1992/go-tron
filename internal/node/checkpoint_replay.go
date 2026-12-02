@@ -75,6 +75,8 @@ func capsuleEqual(k, a, b []byte) bool {
 		x, y = &core.SmartContract{}, &core.SmartContract{}
 	case "ce":
 		x, y = &core.ContractState{}, &core.ContractState{}
+	case "ai", "ai2":
+		x, y = &core.AssetIssueContract{}, &core.AssetIssueContract{}
 	case "w":
 		x, y = &core.Witness{}, &core.Witness{}
 	case "dr":

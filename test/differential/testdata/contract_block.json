@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "assetBandwidthSHA256": "f1c17c4fbcf03d3ac18dec4b2fe27cfb684cac07d81af11efd4a816aa4f95e8c",
   "bandwidthEvidenceSHA256": "bbc02c82e7031bd07934b9388cd8c8925b23bd30e829adcdbc99519a8f30d276",
   "receiptArchiveSHA256": "ed9119f9a3be29ea55a61ef96629ad944c09a4258e67deb22f81aedae86758a6",
   "network": "mainnet",

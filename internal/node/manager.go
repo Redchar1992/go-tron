@@ -1051,6 +1051,8 @@ type transactionFeePlan struct {
 	accountFee int64
 	now        int64
 	params     bandwidth.Params
+
+	assetCharge *bandwidth.AssetCharge
 }
 
 func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan, error) {
@@ -1131,7 +1133,7 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 		creates = !has
 	}
 	if !creates {
-		plan.charge, err = bandwidth.Plan(size, acct, now, params, m.state.Properties.PublicBandwidth)
+		plan.charge, plan.assetCharge, err = m.planExistingBandwidth(tx, size, acct, now, params)
 		if err != nil {
 			return nil, err
 		}
@@ -1157,7 +1159,7 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 }
 
 func (m *Manager) chargeTransactionFee(plan *transactionFeePlan) (bandwidth.Receipt, error) {
-	acct, err := m.state.Accounts.Get(plan.owner)
+	acct, err := m.feeAccount(plan)
 	if err != nil {
 		return bandwidth.Receipt{}, fmt.Errorf("fee payer %x: %w", plan.owner, err)
 	}
@@ -1166,11 +1168,8 @@ func (m *Manager) chargeTransactionFee(plan *transactionFeePlan) (bandwidth.Rece
 		return bandwidth.Receipt{}, fmt.Errorf("fee payer %x balance %d < fee %d", plan.owner, acct.GetBalance(), fee)
 	}
 	acct.Balance -= fee
-	bandwidth.ApplyWithParams(acct, plan.charge, plan.now, plan.params)
-	if pool := plan.charge.PublicAfter; pool != nil {
-		if err := m.state.Properties.SavePublicBandwidth(*pool); err != nil {
-			return bandwidth.Receipt{}, err
-		}
+	if err := m.applyBandwidthPlan(plan, acct); err != nil {
+		return bandwidth.Receipt{}, err
 	}
 	if err := m.state.Accounts.Put(acct); err != nil {
 		return bandwidth.Receipt{}, err
