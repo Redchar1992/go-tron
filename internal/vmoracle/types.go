@@ -15,9 +15,16 @@ import (
 	"github.com/Redchar1992/go-tron/internal/resource"
 )
 
+// HeaderInput carries exact protobuf wires for native TAPOS and signature checks.
+type HeaderInput struct {
+	Block     string   `json:"block"`
+	Ancestors []string `json:"ancestors"`
+}
+
 // Request is one NDJSON request accepted by the persistent jtron-oracle process.
 // Method is reserved for control requests such as "ping"; execution requests set World and Tx.
 type Request struct {
+	Headers    *HeaderInput     `json:"headers,omitempty"`
 	Delegation *DelegationInput `json:"delegation,omitempty"`
 	StorageRow *StorageInput    `json:"storageRow,omitempty"`
 	Method     string           `json:"method,omitempty"`

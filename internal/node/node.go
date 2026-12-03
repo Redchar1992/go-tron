@@ -309,7 +309,7 @@ func (n *Node) configureWitness() error {
 		rules.Schedule = n.manager.ScheduledWitness
 	}
 	if signer != nil {
-		rules.VerifySignature = gotroncrypto.VerifyBlockSignature
+		rules.VerifySignature = gotroncrypto.VerifyTransactionSignature
 	}
 	// Manager validation runs under its chain lock and refreshes the concrete active set at
 	// maintenance boundaries. Keep the live callback only in the producer, whose detached

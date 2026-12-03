@@ -4,6 +4,8 @@ package crypto
 // signature against an individual key's address. This does not resolve an
 // account's permission set or threshold. Rsv.fromSignature and
 // ECKey.signatureToKeyBytes accept both recovery ids and compact headers.
+// BlockCapsule also uses this decoder for the witness signature; signer can be the
+// authorized witness-permission key rather than the account declared in the header.
 // Normalize only the verification copy: the block Merkle leaf uses the wire bytes.
 func VerifyTransactionSignature(digest, signature, signer []byte) bool {
 	if len(signature) != 65 {

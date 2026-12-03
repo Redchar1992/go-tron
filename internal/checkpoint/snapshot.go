@@ -28,13 +28,14 @@ type Anchor struct {
 	Timestamp int64  `json:"timestamp"`
 }
 type Snapshot struct {
-	t        tables
-	anchor   Anchor
-	path     string
-	reads    int
-	fault    error
-	data     *readSet
-	portable bool
+	t            tables
+	anchor       Anchor
+	path         string
+	reads        int
+	fault        error
+	data         *readSet
+	tipSignature []byte
+	portable     bool
 }
 
 func Open(path string, want Anchor) (*Snapshot, error) {
@@ -100,6 +101,12 @@ func (s *Snapshot) Verify() error {
 	}
 	return nil
 }
+
+// MatchesTipSignature checks the captured native block bytes, not its height-prefixed ID.
+func (s *Snapshot) MatchesTipSignature(sig []byte) bool {
+	return len(sig) > 0 && bytes.Equal(sig, s.tipSignature)
+}
+
 func (s *Snapshot) Reads() int   { return s.reads }
 func (s *Snapshot) Fault() error { return s.fault }
 func (s *Snapshot) raw(store string, k []byte) ([]byte, error) {
@@ -146,6 +153,7 @@ func (s *Snapshot) checkAnchor() error {
 	if parent.GetBlockHeader().GetRawData() == nil {
 		return errors.New("missing stored parent header")
 	}
+	s.tipSignature = bytes.Clone(parent.BlockHeader.WitnessSignature)
 	actual, e := block.ID(&parent)
 	if e != nil || !bytes.Equal(actual, id) || parent.BlockHeader.RawData.Timestamp != s.anchor.Timestamp {
 		return errors.New("stored parent header does not hash to state tip")
@@ -263,6 +271,15 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		return nil, errors.New("invalid Go state key")
 	}
 	switch string(group) {
+	case "rb":
+		if len(key) != 2 {
+			return nil, errors.New("invalid recent-block key")
+		}
+		v, err := s.raw("recent-block", key)
+		if err == nil && len(v) != 8 {
+			return nil, errors.New("invalid recent-block hash")
+		}
+		return v, err
 	case "p":
 		if string(key) == "gotron:resource-genesis-time-ms" {
 			return be(0), nil

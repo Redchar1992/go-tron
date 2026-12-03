@@ -38,9 +38,9 @@ type Rules struct {
 	RequireWitness   bool
 	RequireSignature bool
 	// VerifySignature is supplied by the key-management boundary. It receives the
-	// canonical block id, raw witness signature, and witness address; a public node must
+	// SHA-256 of header.raw (not the height-prefixed id), raw signature, and expected signer; a public node must
 	// not treat a non-empty byte slice as proof of authorship.
-	VerifySignature func(blockID, signature, witness []byte) bool
+	VerifySignature func(digest, signature, signer []byte) bool
 }
 
 // ExpectedWitness returns the deterministic slot assignment used by the bring-up scheduler.
@@ -58,7 +58,7 @@ func (r Rules) ExpectedWitness(number int64) []byte {
 }
 
 // ValidateChild checks a candidate block against its canonical parent and the configured
-// schedule. It recomputes the transaction root and block id before returning success.
+// schedule. It recomputes the parent ID, transaction root and (when required) signing digest.
 func (r Rules) ValidateChild(parent, candidate *core.Block, now time.Time) error {
 	if parent == nil || candidate == nil || parent.GetBlockHeader().GetRawData() == nil ||
 		candidate.GetBlockHeader().GetRawData() == nil {
@@ -109,17 +109,29 @@ func (r Rules) ValidateChild(parent, candidate *core.Block, now time.Time) error
 	if !bytes.Equal(root, h.GetTxTrieRoot()) {
 		return fmt.Errorf("consensus: transaction root mismatch: got %x want %x", root, h.GetTxTrieRoot())
 	}
-	candidateID, err := block.ID(candidate)
-	if err != nil {
-		return fmt.Errorf("consensus: candidate id: %w", err)
-	}
 	if r.RequireSignature {
-		if r.VerifySignature == nil {
-			return ErrSignatureVerifierMissing
-		}
-		if !r.VerifySignature(candidateID, candidate.GetBlockHeader().GetWitnessSignature(), h.GetWitnessAddress()) {
-			return ErrSignatureInvalid
-		}
+		// Detached/private schedule validation uses the declared address. Historical
+		// checkpoint validation resolves the effective key from the parent instead.
+		return VerifyWitnessSignature(candidate.BlockHeader, h.GetWitnessAddress(), r.VerifySignature)
+	}
+	return nil
+}
+
+// VerifyWitnessSignature verifies the raw header with an independently supplied key.
+// A signature changes neither the block ID nor the digest; never use the ID as the digest.
+func VerifyWitnessSignature(h *core.BlockHeader, key []byte, verify func([]byte, []byte, []byte) bool) error {
+	if h.GetRawData() == nil || len(h.GetWitnessSignature()) == 0 {
+		return ErrSignatureMissing
+	}
+	if verify == nil {
+		return ErrSignatureVerifierMissing
+	}
+	digest, err := block.HeaderRawHash(h.RawData)
+	if err != nil {
+		return fmt.Errorf("consensus: witness digest: %w", err)
+	}
+	if !verify(digest, h.WitnessSignature, key) {
+		return ErrSignatureInvalid
 	}
 	return nil
 }

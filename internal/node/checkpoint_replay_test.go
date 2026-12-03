@@ -155,6 +155,14 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	transfers := []proto.Message{&core.TransferContract{OwnerAddress: a, ToAddress: b, Amount: 1_000_000}, &core.TriggerSmartContract{OwnerAddress: b, ContractAddress: c}}
 	types := []core.Transaction_Contract_ContractType{core.Transaction_Contract_TransferContract, core.Transaction_Contract_TriggerSmartContract}
 	child := replay.BlockFixture{Number: p.Number + 1, Timestamp: p.Timestamp + 3000, ParentHash: p.BlockID, WitnessAddress: p.WitnessAddress, Version: 37}
+	pid, err := hex.DecodeString(p.BlockID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := crypto.NewBlockSignerHex(strings.Repeat("0a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var wireUnits []int64
 	var rows []map[string]any
 	for i, op := range transfers {
@@ -162,7 +170,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		raw := &core.TransactionRaw{FeeLimit: 10_000_000, Contract: []*core.Transaction_Contract{{Type: types[i], Parameter: param}}}
+		raw := &core.TransactionRaw{RefBlockBytes: pid[6:8], RefBlockHash: pid[8:16], FeeLimit: 10_000_000, Contract: []*core.Transaction_Contract{{Type: types[i], Parameter: param}}}
 		rawBytes := enc(t, raw)
 		sum := sha256.Sum256(rawBytes)
 		id := hex.EncodeToString(sum[:])
@@ -219,9 +227,37 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	// Deliberately poisoned diagnostic world and a one-transaction scope. The
 	// checkpoint path must ignore all of them and execute the funding tx first.
 	f := replay.ContractBlockFixture{SchemaVersion: 1, Network: "mainnet", ReceiptArchiveSHA256: fmt.Sprintf("%x", sum), ParentHeader: &p, Block: child, PreState: &replay.PreState{Accounts: map[string]replay.PreAccount{hex.EncodeToString(c): {Code: "fe"}}}, Scope: replay.ContractBlockScope{ContractTxIDs: []string{child.Transactions[1].TxID}}}
+	digest, err := block.HeaderRawHash(cb.BlockHeader.RawData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := signer.Sign(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WitnessSignature = hex.EncodeToString(sig)
+	cb.BlockHeader.WitnessSignature = sig
 	storeJSON(t, fixture, f)
 	s := nativeStores{"account": {}, "code": {}, "contract": {}, "storage-row": {}}
 	storeAnchor(t, s, pb)
+	s.add("recent-block", pid[6:8], pid[8:16])
+	s.add("properties", []byte("ALLOW_MULTI_SIGN"), n64(1))
+	wit := &core.Account{Address: pb.BlockHeader.RawData.WitnessAddress, WitnessPermission: &core.Permission{Keys: []*core.Key{{Address: signer.Address(), Weight: 1}}}}
+	s.add("account", wit.Address, enc(t, wit))
+	// For the real-target negative control, allow its declared signing key in
+	// this synthetic parent, but never fill any missing TAPOS rows from the archive.
+	mainnet, err := replay.LoadContractBlock("../../test/differential/testdata/contract_block.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared, err := hex.DecodeString(mainnet.Block.WitnessAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(declared, wit.Address) {
+		t.Fatal("control requires distinct producers")
+	}
+	s.add("account", declared, enc(t, &core.Account{Address: declared}))
 	for k, v := range map[string]int64{"ALLOW_CREATION_OF_CONTRACTS": 1, "TRANSACTION_FEE": 2, "FREE_NET_LIMIT": 600, "PUBLIC_NET_LIMIT": 75 + wireUnits[0], "PUBLIC_NET_USAGE": 150, "PUBLIC_NET_TIME": p.Timestamp/3000 - 14_400, "TOTAL_NET_WEIGHT": 0, "TOTAL_NET_LIMIT": 0, "ENERGY_FEE": 100, "TOTAL_ENERGY_WEIGHT": 0, "TOTAL_ENERGY_CURRENT_LIMIT": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_NEW_REWARD": 0, "ALLOW_DYNAMIC_ENERGY": 0, "CHANGE_DELEGATION": 0, "WITNESS_PAY_PER_BLOCK": 0, "NEXT_MAINTENANCE_TIME": p.Timestamp + 86400000} {
 		s.add("properties", []byte(k), n64(v))
 	}
@@ -235,6 +271,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	s.add("storage-row", key, word)
 	saveStores(t, parentDir, s)
 	storeAnchor(t, s, cb)
+	s.add("recent-block", id[6:8], id[8:16])
 	s.add("properties", []byte("PUBLIC_NET_USAGE"), n64(75+wireUnits[0]))
 	s.add("properties", []byte("PUBLIC_NET_TIME"), n64(p.Timestamp/3000))
 	s.add("account", a, enc(t, &core.Account{Address: a, Balance: 1_000_000, FreeNetUsage: 40 + wireUnits[0], LatestConsumeFreeTime: p.Timestamp / 3000, LatestOprationTime: p.Timestamp}))
@@ -251,6 +288,17 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	}
 	if r.ParentReadSet == "" || r.ChildReadSet == "" {
 		t.Fatal("missing portable disk reads")
+	}
+	// The block ID does not commit the signature. Reject a different body of
+	// signature bytes even when the native tip, parent link and Merkle root match.
+	mismatchedBlock := proto.Clone(cb).(*core.Block)
+	mismatchedBlock.BlockHeader.WitnessSignature[0] ^= 1
+	keys := nativeStores{}
+	storeAnchor(t, keys, mismatchedBlock)
+	changedDir := t.TempDir()
+	saveStores(t, changedDir, keys)
+	if bad, e := CheckpointReplayFile(fixture, r.ParentReadSet, changedDir); e == nil || !strings.Contains(e.Error(), "child witness signature") || bad.AcceptedTransactions != 0 {
+		t.Fatalf("accepted substituted native signature: %v", e)
 	}
 	standalone, err := CheckpointReplayFile(fixture, r.ParentReadSet, r.ChildReadSet)
 	if err != nil || standalone.ParentReadKeys != r.ParentReadKeys || standalone.ChildKeysMatched != r.ChildKeysMatched || standalone.BillsMatched != 2 || standalone.Matched != 1 {
@@ -308,6 +356,12 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	real, realErr := CheckpointReplayExport("../../test/differential/testdata/contract_block.json", parentDir, "", export)
 	if realErr == nil || real == nil || real.BlockID == r.BlockID || !real.PreStateAnchorMatched || real.AcceptedTransactions != 0 || real.Checked != 0 {
 		t.Fatalf("missing actual parent state did not fail closed: %+v %v", real, realErr)
+	}
+	if !strings.Contains(realErr.Error(), "TAPOS") {
+		t.Fatalf("real target unexpectedly passed native references: %v", realErr)
+	}
+	if !r.NativeHeaderAdmission || real.NativeHeaderAdmission {
+		t.Fatal("native header admission incorrectly reported")
 	}
 	if real.ParentReadSet == "" || !strings.Contains(real.ReadSetScope, "rejected") {
 		t.Fatal("rejected path lost its input prefix")

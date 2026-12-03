@@ -46,7 +46,7 @@ func (s *BlockSigner) Address() []byte {
 
 // Sign returns TRON's [r || s || recovery-id] 65-byte witness signature format. The
 // underlying secp256k1 library emits [27+recovery-id || r || s], so only the wire order is
-// rearranged; the digest is signed directly (the block id is already SHA-256'd).
+// rearranged; the digest is signed directly (the caller supplies SHA-256(header.raw), not the height-prefixed block ID).
 func (s *BlockSigner) Sign(digest []byte) ([]byte, error) {
 	if s == nil || s.key == nil {
 		return nil, errors.New("crypto: nil block signer")

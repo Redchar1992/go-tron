@@ -32,6 +32,8 @@ go run ./cmd/gotron --contract-replay test/differential/testdata/contract_block.
   --contract-export-readset /tmp/tron-readsets
 ```
 
+Strict replay checks the target header against the parent witness permission and every signed
+TAPOS field against the native `recent-block` table, not the explorer reconstruction.
 The optional second snapshot compares the Go-observed read/write set at block end.
 The optional export is outside both inputs and contains only native rows actually read,
 including explicit absences, complete requested asset prefixes and the header evidence.
@@ -73,7 +75,10 @@ go run ./cmd/gotron --contract-replay test/differential/testdata/contract_block.
 mainnet block. The test recomputes every transaction Merkle leaf (including modern transaction
 `ret` fields), checks the block id and transaction root, links the block to its captured parent
 header (rehashing it independently), and binds 556 archived receipts to the same transaction
-order. The block contains **201 successful and 7 out-of-energy VM receipts**; those are
+order. Its 556 signed TAPOS references match 27 historical rows reconstructed from 1,129
+linked and rehashed headers. Both Go and the v37 JVM verify the raw-header signature
+against the declared producer; this alone does not prove its historical permission or
+schedule. The block contains **201 successful and 7 out-of-energy VM receipts**; those are
 on-chain outcomes, not 208 local executions. The Manager executes indices **1, 5, 6, 54,
 97, 110 and 125** against one evolving state. Transfers 1/54/97 share a sender; 5 and 6
 have separate callers whose parent liquid balances suffice even after the maximum wire charge.

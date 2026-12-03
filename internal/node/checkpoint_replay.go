@@ -22,8 +22,9 @@ import (
 // CheckpointReport deliberately separates execution, receipt comparisons and post-state.
 // Child comparison covers the actual read/write set, not all untouched chain state.
 type CheckpointReport struct {
-	RecallClocksChecked int `json:"recallClocksChecked,omitempty"`
-	RecallClocksMatched int `json:"recallClocksMatched,omitempty"`
+	NativeHeaderAdmission bool `json:"nativeHeaderAdmission"` // effective parent key, signed references and new recent row
+	RecallClocksChecked   int  `json:"recallClocksChecked,omitempty"`
+	RecallClocksMatched   int  `json:"recallClocksMatched,omitempty"`
 	replay.ContractBlockReport
 	ParentReadSet        string   `json:"parentReadSet,omitempty"`
 	ReadSetScope         string   `json:"readSetScope,omitempty"`
@@ -143,14 +144,14 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	if e != nil {
 		return nil, e
 	}
-	b, e := f.Block.Build()
+	b, e := f.SignedBlock()
 	if e != nil {
 		return nil, e
 	}
 	if e = f.Block.Check(b); e != nil {
 		return nil, e
 	}
-	r := &CheckpointReport{ContractBlockReport: replay.ContractBlockReport{BlockID: f.Block.BlockID, BlockNumber: f.Block.Number, BlockTransactions: len(b.Transactions), RootMatched: true}, NotVerified: []string{"witness consensus and state changes outside the observed Go read/write set"}}
+	r := &CheckpointReport{ContractBlockReport: replay.ContractBlockReport{BlockID: f.Block.BlockID, BlockNumber: f.Block.Number, BlockTransactions: len(b.Transactions), RootMatched: true}, NotVerified: []string{"DPoS witness schedule, transaction permission admission and state changes outside the observed Go read/write set"}}
 	if f.ParentHeader == nil || f.ParentHeader.Number != f.Block.Number-1 {
 		return r, errors.New("checkpoint replay requires the immediate parent")
 	}
@@ -164,6 +165,10 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 		return r, errors.New("checkpoint parent does not link to signed target")
 	}
 	r.ParentID = f.ParentHeader.BlockID
+	r.HeaderAdmission, e = f.AuditHeaderAdmission(b)
+	if e != nil {
+		return r, e
+	}
 	vm, cov, bills, e := f.CheckpointOracles()
 	if e != nil {
 		return r, e
@@ -193,11 +198,15 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 			return r, e
 		}
 		defer child.Close()
+		if !child.MatchesTipSignature(b.GetBlockHeader().GetWitnessSignature()) {
+			return r, errors.New("native child witness signature differs from signed target")
+		}
 	} else {
 		r.NotVerified = append(r.NotVerified, "no independent post-block snapshot")
 	}
 	overlay := &checkpointOverlay{Snapshot: p, read: map[string]bool{}, writes: map[string]db.Mutation{}}
 	m := NewManager(db.NewDatabase(overlay), 0)
+	m.checkpointAdmission = true
 	// Start() seeds a genesis maintenance time. A checkpoint already contains
 	// the real parent clock, schedule and stakes; initialize only the fork head.
 	if e = m.khaos.Start(root); e != nil {
@@ -227,6 +236,7 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 		return r, fmt.Errorf("checkpoint block did not apply: %w", e)
 	}
 	r.ParentLinked = true
+	r.NativeHeaderAdmission = true
 	r.AcceptedTransactions = len(b.Transactions)
 	if len(fees) != len(bills) || len(execs) != cov.VMResults {
 		return r, fmt.Errorf("incomplete execution: got %d fee, %d VM receipts; want %d/%d", len(fees), len(execs), len(bills), cov.VMResults)

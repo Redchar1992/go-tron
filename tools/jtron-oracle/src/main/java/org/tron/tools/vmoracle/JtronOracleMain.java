@@ -14,8 +14,6 @@ import org.tron.common.parameter.CommonParameter;
 /** Persistent NDJSON entry point for the java-tron differential VM oracle. */
 public final class JtronOracleMain {
 
-  private static final String JAVA_TRON_VERSION = "GreatVoyage-v4.8.1.1";
-
   private JtronOracleMain() {
   }
 
@@ -40,12 +38,14 @@ public final class JtronOracleMain {
           pong.put("status", "ok");
           pong.put("javaTronRevision", System.getProperty("javaTronRevision", "unknown"));
           pong.put("javaVersion", System.getProperty("java.version"));
-          pong.put("javaTronVersion", JAVA_TRON_VERSION);
+          pong.put("javaTronVersion", System.getProperty("javaTronVersion", "unknown"));
           output.println(gson.toJson(pong));
           continue;
         }
         if (request != null && "storageRow".equals(request.method)) {
           output.println(gson.toJson(StorageOracle.lookup(request.storageRow)));
+        } else if (request != null && "headers".equals(request.method)) {
+          output.println(gson.toJson(org.tron.core.db.HeaderAdmissionProbe.run(request.headers)));
         } else if (request != null && "delegation".equals(request.method)) {
           output.println(gson.toJson(DelegationOracle.run(request.delegation)));
         } else if (request != null && "bandwidth".equals(request.method)) {

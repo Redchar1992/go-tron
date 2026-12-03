@@ -92,10 +92,13 @@ contract-signoff:
 	@GOTRON_CHECKPOINT_CONTROL_REPORT="$(CHECKPOINT_CONTROL_REPORT)" go test ./test/differential ./internal/checkpoint ./internal/node ./internal/replay ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
 
 # The exact consensus-version reference is separate from the compatibility JVM suite.
-.PHONY: oracle-target-v37 capture-fault-principal
+.PHONY: oracle-target-v37 capture-fault-principal capture-recent-headers
+capture-recent-headers:
+	@python3 -B test/differential/capture_recent_headers.py --fetch $(CAPTURE_ARGS)
+
 oracle-target-v37:
 	@test -n "$(JAVA_TRON_V37_ROOT)" || { echo "set JAVA_TRON_V37_ROOT to a clean GreatVoyage-v4.8.2.2 checkout" >&2; exit 2; }
-	@JAVA_TRON_ROOT="$(abspath $(JAVA_TRON_V37_ROOT))" JTRON_ORACLE_CACHE="$(CURDIR)/.cache/jtron-oracle-v37" JTRON_TARGET_V37_INTEGRATION=1 GOTRON_METERING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-metering.json" GOTRON_FAULT_REPORT="$(CURDIR)/.cache/contract-signoff/v37-faults.json" go test -run '^TestJavaOracleTargetV37ContractCohort$$' -count=1 ./internal/vmoracle
+	@JAVA_TRON_ROOT="$(abspath $(JAVA_TRON_V37_ROOT))" JTRON_ORACLE_CACHE="$(CURDIR)/.cache/jtron-oracle-v37" JTRON_TARGET_V37_INTEGRATION=1 GOTRON_HEADER_REPORT="$(CURDIR)/.cache/contract-signoff/v37-headers.json" GOTRON_METERING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-metering.json" GOTRON_FAULT_REPORT="$(CURDIR)/.cache/contract-signoff/v37-faults.json" go test -run '^TestJavaOracleTargetV37ContractCohort$$' -count=1 ./internal/vmoracle
 
 capture-fault-principal:
 	@python3 -B test/differential/capture_fault_principal.py --fetch $(CAPTURE_ARGS)

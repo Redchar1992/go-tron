@@ -71,14 +71,15 @@ type Manager struct {
 	feeAccounting bool
 	// consensusRules is nil for diagnostic replay and legacy callers. A live node may
 	// install it before accepting network blocks to enforce parent/slot/witness invariants.
-	consensusRules  *consensus.Rules
-	shadow          *consensus.Shadow
-	chainMu         sync.RWMutex
-	txMu            sync.Mutex
-	pending         map[string]*core.Transaction
-	transactionSink func(*core.Transaction)
-	journalSink     func(*core.Block) error
-	historicalBlock func([]byte) (*core.Block, error)
+	checkpointAdmission bool // require native parent witness permission and TAPOS ring; not diagnostic provisioning
+	consensusRules      *consensus.Rules
+	shadow              *consensus.Shadow
+	chainMu             sync.RWMutex
+	txMu                sync.Mutex
+	pending             map[string]*core.Transaction
+	transactionSink     func(*core.Transaction)
+	journalSink         func(*core.Block) error
+	historicalBlock     func([]byte) (*core.Block, error)
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
@@ -955,6 +956,11 @@ func (m *Manager) applyOnTop(node, oldHead *khaos.KBlock) error {
 // processBlock applies every transaction in a block to state via the actuator registry.
 // It runs inside an already-open revoking session opened by the caller.
 func (m *Manager) processBlock(b *core.Block) error {
+	if m.checkpointAdmission {
+		if err := m.checkCheckpointAdmission(b); err != nil {
+			return err
+		}
+	}
 	hdr := b.GetBlockHeader().GetRawData()
 	blk := actuator.BlockContext{
 		Number:    hdr.GetNumber(),
@@ -1025,6 +1031,16 @@ func (m *Manager) processBlock(b *core.Block) error {
 		}
 		if err := m.state.Properties.UpdateNextMaintenanceTime(hdr.GetTimestamp()); err != nil {
 			return fmt.Errorf("manager: block %d update-maintenance: %w", block.Number(b), err)
+		}
+	}
+
+	if m.checkpointAdmission {
+		id, err := block.ID(b)
+		if err != nil {
+			return err
+		}
+		if err = m.state.SaveRecentBlock(id); err != nil {
+			return err
 		}
 	}
 

@@ -52,8 +52,8 @@ func TestProducerBuildsAndSignsPrivateBringupBlock(t *testing.T) {
 		Address:       []byte{0x41, 2},
 		AllowUnsigned: false,
 		Rules:         Rules{RequireWitness: true, RequireSignature: true},
-		Signer: func(id []byte) ([]byte, error) {
-			signed = append([]byte(nil), id...)
+		Signer: func(digest []byte) ([]byte, error) {
+			signed = append([]byte(nil), digest...)
 			return []byte("signature"), nil
 		},
 	})
@@ -67,8 +67,16 @@ func TestProducerBuildsAndSignsPrivateBringupBlock(t *testing.T) {
 	if chain.push != 1 || b.GetBlockHeader().GetRawData().GetNumber() != 1 {
 		t.Fatalf("push=%d block=%d, want one block 1", chain.push, b.GetBlockHeader().GetRawData().GetNumber())
 	}
-	if len(signed) != block.HashLen || len(b.GetBlockHeader().GetWitnessSignature()) == 0 {
-		t.Fatalf("signer was not called or signature missing: id=%x sig=%x", signed, b.GetBlockHeader().GetWitnessSignature())
+	digest, err := block.HeaderRawHash(b.BlockHeader.RawData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := block.ID(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(signed, digest) || bytes.Equal(signed, id) || len(b.GetBlockHeader().GetWitnessSignature()) == 0 {
+		t.Fatalf("signer did not receive original raw digest or signature missing: digest=%x sig=%x", signed, b.GetBlockHeader().GetWitnessSignature())
 	}
 	if err := (Rules{RequireWitness: true, RequireSignature: true, VerifySignature: func(_ []byte, signature, _ []byte) bool {
 		return bytes.Equal(signature, []byte("signature"))

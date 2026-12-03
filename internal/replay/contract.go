@@ -16,6 +16,9 @@ import (
 // parent-anchored account and resource snapshots. A passing comparison is not proof that
 // all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
+	HeaderEvidenceSHA256     string `json:"headerEvidenceSHA256,omitempty"`
+	WitnessSignature         string `json:"witnessSignature,omitempty"` // standalone checkpoints without the two-source companion
+	headers                  *headerEvidence
 	FaultPrincipalSHA256     string `json:"faultPrincipalSHA256,omitempty"`
 	principal                *principalHistory
 	DelegationEvidenceSHA256 string `json:"delegationEvidenceSHA256,omitempty"`
@@ -83,6 +86,7 @@ type ContractDivergence struct {
 // can be green while Unverified is non-zero: those are dimensions deliberately deferred by
 // Scope (for example energy before the chainstate fixture exists), not silently passed.
 type ContractBlockReport struct {
+	HeaderAdmission       *HeaderAdmission     `json:"headerAdmission,omitempty"`
 	ZeroBudgetFault       *ZeroBudgetBound     `json:"zeroBudgetFault,omitempty"`
 	DelegationAudit       *DelegationAudit     `json:"delegationAudit,omitempty"`
 	BlockNumber           int64                `json:"blockNumber"`
@@ -128,6 +132,12 @@ func LoadContractBlock(path string) (*ContractBlockFixture, error) {
 	}
 	if f.Receipts == nil {
 		f.Receipts = map[string]Receipt{}
+	}
+	if f.HeaderEvidenceSHA256 != "" {
+		f.headers = new(headerEvidence)
+		if err := readBoundEvidence(path, ".headers.json.gz", f.HeaderEvidenceSHA256, f.headers); err != nil {
+			return nil, err
+		}
 	}
 	if f.ReceiptArchiveSHA256 != "" {
 		if err := validateBulkOverlays(raw); err != nil {

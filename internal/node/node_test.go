@@ -83,11 +83,11 @@ func TestWitnessNodeSignsWithEnvironmentKey(t *testing.T) {
 	if head == nil || len(head.GetBlockHeader().GetWitnessSignature()) == 0 {
 		t.Fatalf("signed head = %+v, want witness signature", head)
 	}
-	id, err := block.ID(head)
+	digest, err := block.HeaderRawHash(head.GetBlockHeader().GetRawData())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !gotroncrypto.VerifyBlockSignature(id, head.GetBlockHeader().GetWitnessSignature(), witness.Bytes()) {
+	if !gotroncrypto.VerifyBlockSignature(digest, head.GetBlockHeader().GetWitnessSignature(), witness.Bytes()) {
 		t.Fatal("node-produced witness signature did not verify")
 	}
 }

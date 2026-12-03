@@ -26,6 +26,32 @@ This ledger describes the first verifiable milestone only. It is intentionally n
   transactions contribute to the root and receipt identity checks and the independent fee audit
   below, not the local execution check.
 
+### Block header and signed TAPOS references (not VM executions)
+
+For target **#86495208**, the 556 signed transactions reference 27 distinct heights.
+The SHA-256-bound companion contains all **1,129** consecutive raw-header projections from
+**#86494079 to #86495207**, not just the 27 referenced hashes. Recompute every header ID,
+walk its parent link from the target, then compare every signed two-byte slot and eight-byte
+hash fragment. Replacing a middle unreferenced header also fails. The actual target signature
+matches on two solid nodes and verifies against the declared address with SHA-256(header.raw):
+the height-prefixed block ID does **not** verify. This is not proof of a historical witness
+permission or scheduled slot.
+
+The pinned v37 JVM receives protobuf headers and the complete signed block, not Go's expected
+rows. Native `Manager.updateRecentBlock` repopulates the table; `validateTapos` accepts all
+556 signed transactions and rejects an altered or missing row. Its child write is
+`cfe8:b6a608a53f567089`. `BlockCapsule.validateSignature` accepts the declared/default-key
+controls and rejects a different assigned key. Neither control reconstructs a parent account.
+Native checkpoint replay separately requires the **actual** parent permission property/account
+and recent-block table. The new child row is revocable, and its independently observed value
+and the stored child signature are checked when a child checkpoint is supplied.
+
+Offline: `make contract-signoff`; native: `JAVA_TRON_V37_ROOT=/path/to/clean/v37 make oracle-target-v37`.
+Opt-in `make capture-recent-headers` caches 23 paged [TRONSCAN block-list](https://docs.tronscan.org/en/api/block/block-list)
+responses and two solid target responses. Rebuild from those raw files with
+`python3 -B test/differential/capture_recent_headers.py --cache-dir <raw-directory> --out <file>`
+(no network without `--fetch`). VM coverage remains **7/208**, not 556/556.
+
 ### Whole-block bandwidth and native fees (556 transactions, not 556 state transitions)
 
 Two FullNodes return the same [block balance trace](https://developers.tron.network/reference/getblockbalance)
@@ -380,14 +406,14 @@ make capture-fault-principal
 `--contract-checkpoint` is a separate full-order execution path, not an option to lend
 the seven scoped calls more resources. It ignores the fixture's partial prestate, scope
 filter and resource overrides, seeds only the fork head (never overwriting the historical
-maintenance time), and reads native account, contract, code, storage, delegation and
-property records. All writes stay in one revocable in-memory block session. It checks
+maintenance time), and reads native account, contract, code, storage, delegation, recent-block
+and property records. All writes stay in one revocable in-memory block session. It checks
 ordered bandwidth and total fees for every transaction and the results, returns, logs,
 payer split and measured energy fields that exist for every VM call. Missing penalty/total
 fields remain unverified. Supplying `--contract-post-checkpoint` also compares the
 **union of the Go-observed reads and writes**, including storage and accounts, to separate
 child state. This is not proof about changes outside that set, per-tx storage deltas
-without independent evidence, the global state root or witness validation.
+without independent evidence, the global state root, transaction authorization or the witness schedule.
 
 - Use an immutable **consolidated LevelDB** directory (full or Lite with both the parent
   body and genesis index retained). The raw latest height, hash and timestamp, block index
@@ -406,7 +432,7 @@ without independent evidence, the global state root or witness validation.
 - The offline acceptance control pairs the **real #86495207 header and body** with explicitly
   controlled balances, a different two-transaction child and an independent child database.
   The first payer exhausts the shared free pool; the next VM payer burns the full wire fee.
-  It checks 26 touched keys including PUBLIC_NET_USAGE/TIME, portable replay, independent
+  It checks 30 touched keys including PUBLIC_NET_USAGE/TIME, witness permission and recent-block rows, portable replay, independent
   end-state mismatch, and rejection of the actual 556-transaction target against those
   fabricated balances. Original JVM `Storage` also checks the sixteen known USDT slot positions
   and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**

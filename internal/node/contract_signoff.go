@@ -32,7 +32,7 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 	if f == nil {
 		return nil, fmt.Errorf("node: nil contract block fixture")
 	}
-	b, err := f.Block.Build()
+	b, err := f.SignedBlock()
 	if err != nil {
 		return nil, err
 	}
@@ -45,6 +45,10 @@ func SignoffContractBlock(f *replay.ContractBlockFixture) (*replay.ContractBlock
 		return report, err
 	}
 	report.RootMatched = true
+	report.HeaderAdmission, err = f.AuditHeaderAdmission(b)
+	if err != nil {
+		return report, err
+	}
 	if f.ParentHeader == nil || f.Block.Number <= 0 || f.ParentHeader.Number != f.Block.Number-1 {
 		return report, fmt.Errorf("node: block %d requires its immediate predecessor header", f.Block.Number)
 	}

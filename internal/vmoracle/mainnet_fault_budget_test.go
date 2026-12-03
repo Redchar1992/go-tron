@@ -235,6 +235,7 @@ func TestJavaOracleTargetV37ContractCohort(t *testing.T) {
 	}
 	defer java.Close()
 	requireReferenceRevision(t, java, revision)
+	t.Run("headers", func(t *testing.T) { checkMainnetHeaderAdmission(t, java, revision) })
 	t.Run("funded", func(t *testing.T) { checkMainnetMetering(t, java, revision) })
 	t.Run("faults", func(t *testing.T) { checkMainnetFaultBudgets(t, java, revision) })
 }

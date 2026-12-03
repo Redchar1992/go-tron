@@ -37,10 +37,10 @@ type PendingChain interface {
 	PendingTransactions() []*core.Transaction
 }
 
-// Signer signs a canonical block id. The returned bytes are copied into
+// Signer signs SHA-256(header.raw), before the height prefix is applied. The returned bytes are copied into
 // BlockHeader.witness_signature; the signer owns key custody and may use HSM/KMS or a
 // local wallet. A nil Signer is never substituted with a placeholder signature.
-type Signer func(blockID []byte) ([]byte, error)
+type Signer func(digest []byte) ([]byte, error)
 
 // ProducerConfig controls the guarded witness scheduler.
 type ProducerConfig struct {
@@ -172,11 +172,11 @@ func (p *Producer) ProduceOnce(now time.Time) (*core.Block, error) {
 		return nil, err
 	}
 	if p.cfg.Signer != nil {
-		id, err := block.ID(candidate)
+		digest, err := block.HeaderRawHash(candidate.GetBlockHeader().GetRawData())
 		if err != nil {
-			return nil, fmt.Errorf("consensus: candidate id: %w", err)
+			return nil, fmt.Errorf("consensus: header digest: %w", err)
 		}
-		signature, err := p.cfg.Signer(append([]byte(nil), id...))
+		signature, err := p.cfg.Signer(digest)
 		if err != nil {
 			return nil, fmt.Errorf("consensus: sign block %d: %w", block.Number(candidate), err)
 		}
