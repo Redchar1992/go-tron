@@ -19,41 +19,54 @@ import (
 // BandwidthAudit is independent of VM execution coverage. Serialized size, the
 // signed transfer value and trace debits are not balances or free/staked quotas.
 type BandwidthAudit struct {
-	Transactions               int                    `json:"transactions"`
-	VMTransactions             int                    `json:"vmTransactions"`
-	NativeTraceTransactions    int                    `json:"nativeTraceTransactions"`
-	Covered                    int                    `json:"covered"`
-	Burned                     int                    `json:"burned"`
-	Activations                int                    `json:"activations"`
-	MultiSignatureTransactions int                    `json:"multiSignatureTransactions"`
-	UniqueTraceSplits          int                    `json:"uniqueTraceSplits"`
-	AmbiguousTraceTxIDs        []string               `json:"ambiguousTraceTxIDs,omitempty"`
-	BillableBytes              int64                  `json:"billableBytes"`
-	NetUsage                   int64                  `json:"netUsage"`
-	NetFeeSun                  int64                  `json:"netFeeSun"`
-	ActivationFeeSun           int64                  `json:"activationFeeSun"`
-	MemoFeeSun                 int64                  `json:"memoFeeSun"`
-	MultiSignFeeSun            int64                  `json:"multiSignFeeSun"`
-	ReceiptEnergyBurnSun       int64                  `json:"receiptEnergyBurnSun"`
-	TraceTotalFeeSun           int64                  `json:"traceTotalFeeSun"`
-	PriorProposals             int                    `json:"priorProposals"`
-	AssetSponsorship           *AssetSponsorshipAudit `json:"assetSponsorship,omitempty"`
-	NotVerified                []string               `json:"notVerified"`
+	Transactions               int                     `json:"transactions"`
+	VMTransactions             int                     `json:"vmTransactions"`
+	NativeTraceTransactions    int                     `json:"nativeTraceTransactions"`
+	Covered                    int                     `json:"covered"`
+	Burned                     int                     `json:"burned"`
+	Activations                int                     `json:"activations"`
+	MultiSignatureTransactions int                     `json:"multiSignatureTransactions"`
+	UniqueTraceSplits          int                     `json:"uniqueTraceSplits"`
+	AmbiguousTraceTxIDs        []string                `json:"ambiguousTraceTxIDs,omitempty"`
+	BillableBytes              int64                   `json:"billableBytes"`
+	NetUsage                   int64                   `json:"netUsage"`
+	NetFeeSun                  int64                   `json:"netFeeSun"`
+	ActivationFeeSun           int64                   `json:"activationFeeSun"`
+	MemoFeeSun                 int64                   `json:"memoFeeSun"`
+	MultiSignFeeSun            int64                   `json:"multiSignFeeSun"`
+	ReceiptEnergyBurnSun       int64                   `json:"receiptEnergyBurnSun"`
+	TraceTotalFeeSun           int64                   `json:"traceTotalFeeSun"`
+	PriorProposals             int                     `json:"priorProposals"`
+	AssetSponsorship           *AssetSponsorshipAudit  `json:"assetSponsorship,omitempty"`
+	OptimizedFeeProjection     *OptimizedFeeProjection `json:"optimizedFeeProjection,omitempty"`
+	NotVerified                []string                `json:"notVerified"`
+}
+
+// Fee-attributable increments only, not historical parent/child stocks. A
+// single native debit need not distinguish paid bandwidth from paid energy.
+type OptimizedFeeProjection struct {
+	TraceFeeBurnSun            int64 `json:"traceFeeBurnSun"`
+	TraceTransactionCostMinSun int64 `json:"traceTransactionCostMinSun"`
+	TraceTransactionCostMaxSun int64 `json:"traceTransactionCostMaxSun"`
+	ReceiptTransactionCostSun  int64 `json:"receiptTransactionCostSun"`
+	TraceCreateAccountCostSun  int64 `json:"traceCreateAccountCostSun"`
 }
 
 type WirePolicy struct {
-	AssetIDActivationMS      int64 `json:"assetIDActivationMS,omitempty"`
-	FreeNetLimit             int64 `json:"freeNetLimit"`
-	UnfreezeDelayDays        int64 `json:"unfreezeDelayDays"`
-	AllowCancelAllUnfreezeV2 int64 `json:"allowCancelAllUnfreezeV2"`
-	SupportVM                bool  `json:"supportVM"`
-	BytePrice                int64 `json:"bytePrice"`
-	CreatePrice              int64 `json:"createPrice"`
-	CreateRate               int64 `json:"createRate"`
-	ActivationFee            int64 `json:"activationFee"`
-	MultiSignFee             int64 `json:"multiSignFee"`
-	MemoFee                  int64 `json:"memoFee"`
-	EnergyPrice              int64 `json:"energyPrice"`
+	AllowTransactionFeePool    int64 `json:"allowTransactionFeePool"`
+	AllowBlackHoleOptimization int64 `json:"allowBlackHoleOptimization"`
+	AssetIDActivationMS        int64 `json:"assetIDActivationMS,omitempty"`
+	FreeNetLimit               int64 `json:"freeNetLimit"`
+	UnfreezeDelayDays          int64 `json:"unfreezeDelayDays"`
+	AllowCancelAllUnfreezeV2   int64 `json:"allowCancelAllUnfreezeV2"`
+	SupportVM                  bool  `json:"supportVM"`
+	BytePrice                  int64 `json:"bytePrice"`
+	CreatePrice                int64 `json:"createPrice"`
+	CreateRate                 int64 `json:"createRate"`
+	ActivationFee              int64 `json:"activationFee"`
+	MultiSignFee               int64 `json:"multiSignFee"`
+	MemoFee                    int64 `json:"memoFee"`
+	EnergyPrice                int64 `json:"energyPrice"`
 }
 type BandwidthVector struct {
 	ID                    string
@@ -140,7 +153,7 @@ func readBoundEvidence(path, suffix, digest string, dst any) error {
 // approved, expired changes, in activation order. Refuse ambiguity at a maintenance boundary.
 func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
 	p := WirePolicy{FreeNetLimit: bandwidth.DefaultFreeNetLimit, BytePrice: 10, CreatePrice: 100000, CreateRate: 1, MultiSignFee: 1000000, EnergyPrice: 10}
-	fields := map[int64]*int64{2: &p.CreatePrice, 3: &p.BytePrice, 7: &p.ActivationFee, 8: &p.CreateRate, 11: &p.EnergyPrice, 23: &p.MultiSignFee, 61: &p.FreeNetLimit, 68: &p.MemoFee, 70: &p.UnfreezeDelayDays, 77: &p.AllowCancelAllUnfreezeV2}
+	fields := map[int64]*int64{2: &p.CreatePrice, 3: &p.BytePrice, 7: &p.ActivationFee, 8: &p.CreateRate, 11: &p.EnergyPrice, 23: &p.MultiSignFee, 48: &p.AllowTransactionFeePool, 49: &p.AllowBlackHoleOptimization, 61: &p.FreeNetLimit, 68: &p.MemoFee, 70: &p.UnfreezeDelayDays, 77: &p.AllowCancelAllUnfreezeV2}
 	last := map[int64]int64{}
 	var created int64
 	if len(h.Proposals) < 2 {
@@ -175,6 +188,9 @@ func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
 				return p, fmt.Errorf("invalid resource window proposal %d", r.ID)
 			}
 			last[v.Key] = r.Expires
+			if (v.Key == 48 || v.Key == 49) && v.Value > 1 {
+				return p, fmt.Errorf("invalid fee disposition proposal %d", r.ID)
+			}
 			if v.Key == 9 {
 				if v.Value != 1 {
 					return p, fmt.Errorf("invalid TVM proposal")
@@ -261,6 +277,9 @@ func (f *ContractBlockFixture) AuditBandwidth(block *core.Block) (*BandwidthAudi
 	}
 	rep := &BandwidthAudit{NativeTraceTransactions: len(traces), PriorProposals: len(h.Proposals) - 1, NotVerified: []string{"historical free, staked or TRC10 issuer pool allocation and recovery", "independent bandwidth/energy split for listed ambiguous single debits", "VM effects and original energy quotas not implied by a native debit"}}
 	vectors := make([]BandwidthVector, 0, len(block.Transactions))
+	if policy.AllowTransactionFeePool == 0 && policy.AllowBlackHoleOptimization == 1 {
+		rep.OptimizedFeeProjection = new(OptimizedFeeProjection)
+	}
 	for i, tx := range block.Transactions {
 		id := f.Block.Transactions[i].TxID
 		r := f.blockInfos[i]
@@ -377,6 +396,24 @@ func (f *ContractBlockFixture) AuditBandwidth(block *core.Block) (*BandwidthAudi
 		actual := wireSplit{r.Resource.NetUsage, r.Resource.NetFee, r.Resource.EnergyFee, r.Fee}
 		if !slices.Contains(candidates, actual) {
 			return fail("receipt differs at %d %s: observed %+v; trace allows %+v", i, id, actual, candidates)
+		}
+		if p := rep.OptimizedFeeProjection; p != nil {
+			lo, hi := candidates[0].netFee, candidates[0].netFee
+			for _, c := range candidates[1:] {
+				lo = min(lo, c.netFee)
+				hi = max(hi, c.netFee)
+			}
+			p.TraceFeeBurnSun += candidates[0].fee
+			if creates {
+				if lo != hi {
+					return fail("ambiguous creation bandwidth at %d", i)
+				}
+				p.TraceCreateAccountCostSun += lo
+			} else {
+				p.TraceTransactionCostMinSun += lo
+				p.TraceTransactionCostMaxSun += hi
+				p.ReceiptTransactionCostSun += actual.netFee
+			}
 		}
 		rep.Transactions++
 		rep.BillableBytes += int64(size)

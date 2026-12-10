@@ -59,6 +59,7 @@ func TestMainnetContractBlockAssetSponsorCheckpoint(t *testing.T) {
 		t.Run(tc, func(t *testing.T) {
 			s := nativeStores{"account": {}, "asset-issue-v2": {}}
 			storeAnchor(t, s, pb)
+			seedFeeControl(s, 73, 41, 29) // controlled parent, not historical fee stocks
 			for k, v := range map[string]int64{"ALLOW_CREATION_OF_CONTRACTS": 1, " ALLOW_SAME_TOKEN_NAME": 1, "TRANSACTION_FEE": 1000, "FREE_NET_LIMIT": 600, "TOTAL_NET_WEIGHT": 1, "TOTAL_NET_LIMIT": n, "UNFREEZE_DELAY_DAYS": 0, "CHANGE_DELEGATION": 0, "WITNESS_PAY_PER_BLOCK": 0, "NEXT_MAINTENANCE_TIME": p.Timestamp + 86400000} {
 				s.add("properties", []byte(k), n64(v))
 			}

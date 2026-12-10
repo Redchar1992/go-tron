@@ -68,6 +68,25 @@ select a budget, activation or resource source.
 | 9 receiver activations / 7 multisignature transactions | 9,000,000 / 7,000,000 SUN respectively; the fixed activation bandwidth burn is separate |
 | 71,057,400 SUN reported energy burn | All components reconcile to **107,149,400 SUN** total native fees |
 
+**What these fees imply for native state at #86495208.** Proposal 52 (fee pool)
+was rejected; proposal 54 enabled optimized burning. Under the
+[v37 fee rules](https://github.com/tronprotocol/java-tron/blob/d5c3d1d1fd0cad12f09c4346d6ac937ab2cbb071/chainbase/src/main/java/org/tron/core/db/BandwidthProcessor.java),
+the **fee contribution** to `BURN_TRX_AMOUNT` is +107,149,400 SUN. Fixed paid
+creation bandwidth contributes +400,000 SUN to `TOTAL_CREATE_ACCOUNT_COST`, not
+the 9,000,000 SUN activation surcharge. The trace constrains ordinary
+`TOTAL_TRANSACTION_COST` to +9,171,000…19,692,000 SUN; the ordered receipts
+report +19,692,000. These are increments, not raw parent/child values or proof
+that a contract caused no additional non-fee burn.
+
+The Manager writes those three counters inside the revocable block session
+when the native properties select optimized burn without pooling. It posts only
+fees actually debited by the Go account/VM processors. Strict replay reads all
+three raw parent stocks and compares all three child rows, including unchanged
+ones, when a child snapshot is supplied. Missing inputs or an unsupported
+fee disposition stop strict replay rather than silently dropping the destination.
+The [release-jar control](tools/jtron-oracle/checks/README.md) uses synthetic
+stocks; neither it nor the trace projection increases the 7/208 execution count.
+
 For **527** transactions the signed inputs and ordered native debits uniquely identify the
 split. For **29**, a single debit equal to the byte price times size can equally be a bandwidth
 burn or an energy burn with covered bandwidth. The receipt selects one; the trace **does

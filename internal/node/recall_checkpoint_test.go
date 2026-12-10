@@ -32,6 +32,7 @@ func TestMainnetContractBlockRetainedRecallExecution(t *testing.T) {
 	p, pb := parentControl(t)
 	s := nativeStores{"account": {}, "DelegatedResource": {}, "DelegatedResourceAccountIndex": {}}
 	storeAnchor(t, s, pb)
+	seedFeeControl(s, 73, 41, 29) // controlled parent, not historical fee stocks
 	for k, v := range map[string]int64{"ALLOW_CREATION_OF_CONTRACTS": 1, "ALLOW_DELEGATE_RESOURCE": 1, "UNFREEZE_DELAY_DAYS": 14, "ALLOW_CANCEL_ALL_UNFREEZE_V2": 1, "TOTAL_ENERGY_CURRENT_LIMIT": 180000000000, "TOTAL_ENERGY_WEIGHT": 20000000000, "TOTAL_NET_LIMIT": 100000, "TOTAL_NET_WEIGHT": 100, "FREE_NET_LIMIT": 600, "PUBLIC_NET_LIMIT": 50000, "PUBLIC_NET_USAGE": 0, "PUBLIC_NET_TIME": 0, "TRANSACTION_FEE": 1000, "WITNESS_PAY_PER_BLOCK": 0, "CHANGE_DELEGATION": 0, "NEXT_MAINTENANCE_TIME": p.Timestamp + 86400000} {
 		s.add("properties", []byte(k), n64(v))
 	}

@@ -971,6 +971,14 @@ func (m *Manager) processBlock(b *core.Block) error {
 	}
 	var receipts []*actuator.Receipt
 	var feeReceipts []bandwidth.Receipt
+	var ledger *feeLedger
+	if m.feeAccounting {
+		var err error
+		ledger, err = openFeeLedger(m.state.Properties, m.checkpointAdmission)
+		if err != nil {
+			return fmt.Errorf("manager: block %d fee ledger: %w", blk.Number, err)
+		}
+	}
 	for i, tx := range b.GetTransactions() {
 		if m.replayFilter != nil && !m.replayFilter(tx) {
 			continue
@@ -992,6 +1000,9 @@ func (m *Manager) processBlock(b *core.Block) error {
 				if err != nil {
 					return fmt.Errorf("manager: block %d tx %d fee charge: %w", block.Number(b), i, err)
 				}
+				if err := ledger.wire(charge, plan.creates); err != nil {
+					return fmt.Errorf("manager: block %d tx %d wire fee ledger: %w", blk.Number, i, err)
+				}
 				feeReceipts = append(feeReceipts, charge)
 			}
 		}
@@ -1002,6 +1013,11 @@ func (m *Manager) processBlock(b *core.Block) error {
 		if res.Unhandled > 0 && !m.lenient {
 			return fmt.Errorf("manager: block %d tx %d contains %d unsupported contract(s)",
 				block.Number(b), i, res.Unhandled)
+		}
+		for _, vm := range res.Receipts {
+			if err := ledger.energy(vm.Energy.EnergyFee); err != nil {
+				return fmt.Errorf("manager: block %d tx %d energy fee ledger: %w", blk.Number, i, err)
+			}
 		}
 		receipts = append(receipts, res.Receipts...)
 	}
@@ -1069,6 +1085,7 @@ type transactionFeePlan struct {
 	params     bandwidth.Params
 
 	assetCharge *bandwidth.AssetCharge
+	creates     bool // classification is independent of the system creation surcharge
 }
 
 func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan, error) {
@@ -1148,6 +1165,7 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 		}
 		creates = !has
 	}
+	plan.creates = creates
 	if !creates {
 		plan.charge, plan.assetCharge, err = m.planExistingBandwidth(tx, size, acct, now, params)
 		if err != nil {

@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -20,11 +21,13 @@ import (
 )
 
 // CheckpointReport deliberately separates execution, receipt comparisons and post-state.
-// Child comparison covers the actual read/write set, not all untouched chain state.
+// Child comparison covers the actual read/write set and the required fee stocks,
+// not all untouched chain state.
 type CheckpointReport struct {
-	NativeHeaderAdmission bool `json:"nativeHeaderAdmission"` // effective parent key, signed references and new recent row
-	RecallClocksChecked   int  `json:"recallClocksChecked,omitempty"`
-	RecallClocksMatched   int  `json:"recallClocksMatched,omitempty"`
+	NativeFeeCounters     []NativeFeeComparison `json:"nativeFeeCounters,omitempty"` // only with independent child input
+	NativeHeaderAdmission bool                  `json:"nativeHeaderAdmission"`       // effective parent key, signed references and new recent row
+	RecallClocksChecked   int                   `json:"recallClocksChecked,omitempty"`
+	RecallClocksMatched   int                   `json:"recallClocksMatched,omitempty"`
 	replay.ContractBlockReport
 	ParentReadSet        string   `json:"parentReadSet,omitempty"`
 	ReadSetScope         string   `json:"readSetScope,omitempty"`
@@ -37,6 +40,13 @@ type CheckpointReport struct {
 	ChildKeysChecked     int      `json:"childKeysChecked"`
 	ChildKeysMatched     int      `json:"childKeysMatched"`
 	NotVerified          []string `json:"notVerified"`
+}
+
+type NativeFeeComparison struct {
+	Property       string `json:"property"`
+	ParentSun      int64  `json:"parentSun"`
+	GoChildSun     int64  `json:"goChildSun"`
+	NativeChildSun int64  `json:"nativeChildSun"`
 }
 
 // The immutable base is only ever read. Committing a successful block here
@@ -97,8 +107,14 @@ func evidenceHash(v []byte, exists bool) string {
 	}
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(v))
 }
-func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *checkpoint.Snapshot) error {
+func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *checkpoint.Snapshot, feeProperties ...string) error {
 	keys := map[string]bool{}
+	feeKeys := map[string]string{}
+	for _, name := range feeProperties {
+		key := "p/" + name
+		keys[key] = true // compare even if the executor accidentally skips both its read and write
+		feeKeys[key] = name
+	}
 	for k := range parent.read {
 		keys[k] = true
 	}
@@ -126,6 +142,18 @@ func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *ch
 			return e
 		}
 		exists := e == nil
+		if name, required := feeKeys[key]; required {
+			base, err := parent.Snapshot.Get(k)
+			if err != nil {
+				return err
+			}
+			if !present || !exists || len(base) != 8 || len(got) != 8 || len(want) != 8 {
+				return fmt.Errorf("incomplete native fee counter %s", name)
+			}
+			report.NativeFeeCounters = append(report.NativeFeeCounters, NativeFeeComparison{
+				Property: name, ParentSun: int64(binary.BigEndian.Uint64(base)), GoChildSun: int64(binary.BigEndian.Uint64(got)), NativeChildSun: int64(binary.BigEndian.Uint64(want)),
+			})
+		}
 		report.ChildKeysChecked++
 		if present == exists && (!present || capsuleEqual(k, got, want)) {
 			report.ChildKeysMatched++
@@ -300,7 +328,7 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 		return r, e
 	}
 	if child != nil {
-		if e = compareChild(r, overlay, child); e != nil {
+		if e = compareChild(r, overlay, child, burnStock, ordinaryNetStock, createNetStock); e != nil {
 			return r, e
 		}
 	}

@@ -36,6 +36,10 @@ func TestMainnetContractBlockBandwidthEvidence(t *testing.T) {
 	if v[47].BurnSun != 100_000 || !v[47].Creates || v[55].Size != 412 || v[5].Size != 345 {
 		t.Fatal("signed fee controls changed")
 	}
+	if p.AllowTransactionFeePool != 0 || p.AllowBlackHoleOptimization != 1 || a.OptimizedFeeProjection == nil ||
+		*a.OptimizedFeeProjection != (OptimizedFeeProjection{TraceFeeBurnSun: 107149400, TraceTransactionCostMinSun: 9171000, TraceTransactionCostMaxSun: 19692000, ReceiptTransactionCostSun: 19692000, TraceCreateAccountCostSun: 400000}) {
+		t.Fatalf("fee postings are deltas, not checkpoint stocks: %+v", a.OptimizedFeeProjection)
+	}
 	if _, e = readWireEvidence(path, strings.Repeat("0", 64)); e == nil {
 		t.Fatal("accepted detached evidence checksum")
 	}
@@ -52,10 +56,21 @@ func TestMainnetContractBlockBandwidthEvidence(t *testing.T) {
 	if e != nil || !slices.Equal(a.AmbiguousTraceTxIDs, alt.AmbiguousTraceTxIDs) || a.TraceTotalFeeSun != alt.TraceTotalFeeSun || a.NetFeeSun == alt.NetFeeSun {
 		t.Fatalf("manufactured certainty by copying a receipt: %+v, %v", alt, e)
 	}
+	wantAlt := *a.OptimizedFeeProjection
+	wantAlt.ReceiptTransactionCostSun -= 345000
+	if alt.OptimizedFeeProjection == nil || *alt.OptimizedFeeProjection != wantAlt {
+		t.Fatalf("trace-derived postings changed with an ambiguous receipt: %+v", alt.OptimizedFeeProjection)
+	}
+	// A counterfactual approved pool must remove this burn-only projection.
+	f.wire.Proposals[51].State = "APPROVED"
+	if other, _, _, err := f.AuditBandwidth(b); err != nil || other.OptimizedFeeProjection != nil {
+		t.Fatalf("incorrectly treated pooled fees as burns: %v", err)
+	}
 
 	mutations := map[string]func(*ContractBlockFixture){
-		"wrong target": func(f *ContractBlockFixture) { f.wire.Trace.Block.Hash = f.ParentHeader.BlockID },
-		"wrong parent": func(f *ContractBlockFixture) { f.wire.Parent = f.Block.BlockID },
+		"invalid burn switch": func(f *ContractBlockFixture) { f.wire.Proposals[53].Parameters[0].Value = 2 },
+		"wrong target":        func(f *ContractBlockFixture) { f.wire.Trace.Block.Hash = f.ParentHeader.BlockID },
+		"wrong parent":        func(f *ContractBlockFixture) { f.wire.Parent = f.Block.BlockID },
 		"missing vote": func(f *ContractBlockFixture) {
 			f.wire.Proposals = append(f.wire.Proposals[:66], f.wire.Proposals[67:]...)
 		},

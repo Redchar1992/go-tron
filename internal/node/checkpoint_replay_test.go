@@ -240,6 +240,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	storeJSON(t, fixture, f)
 	s := nativeStores{"account": {}, "code": {}, "contract": {}, "storage-row": {}}
 	storeAnchor(t, s, pb)
+	seedFeeControl(s, 73, 41, 29)
 	s.add("recent-block", pid[6:8], pid[8:16])
 	s.add("properties", []byte("ALLOW_MULTI_SIGN"), n64(1))
 	wit := &core.Account{Address: pb.BlockHeader.RawData.WitnessAddress, WitnessPermission: &core.Permission{Keys: []*core.Key{{Address: signer.Address(), Weight: 1}}}}
@@ -269,8 +270,10 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	// Java's v0 row key: first 16 bytes of keccak(21-byte address), low 16 of slot.
 	key := append(append([]byte{}, crypto.Keccak256(c)[:16]...), make([]byte, 16)...)
 	s.add("storage-row", key, word)
+	checkFeeParentInputs(t, fixture, s)
 	saveStores(t, parentDir, s)
 	storeAnchor(t, s, cb)
+	seedFeeControl(s, 73+2*wireUnits[1]+6600, 41+2*wireUnits[1], 29)
 	s.add("recent-block", id[6:8], id[8:16])
 	s.add("properties", []byte("PUBLIC_NET_USAGE"), n64(75+wireUnits[0]))
 	s.add("properties", []byte("PUBLIC_NET_TIME"), n64(p.Timestamp/3000))
@@ -289,6 +292,15 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if r.ParentReadSet == "" || r.ChildReadSet == "" {
 		t.Fatal("missing portable disk reads")
 	}
+	wantFees := []NativeFeeComparison{
+		{Property: "BURN_TRX_AMOUNT", ParentSun: 73, GoChildSun: 73 + 2*wireUnits[1] + 6600, NativeChildSun: 73 + 2*wireUnits[1] + 6600},
+		{Property: "TOTAL_CREATE_ACCOUNT_COST", ParentSun: 29, GoChildSun: 29, NativeChildSun: 29},
+		{Property: "TOTAL_TRANSACTION_COST", ParentSun: 41, GoChildSun: 41 + 2*wireUnits[1], NativeChildSun: 41 + 2*wireUnits[1]},
+	}
+	if !reflect.DeepEqual(r.NativeFeeCounters, wantFees) {
+		t.Fatalf("fee stock evidence: %+v, want %+v", r.NativeFeeCounters, wantFees)
+	}
+	checkFeeControl(t, fixture, r.ParentReadSet, s)
 	// The block ID does not commit the signature. Reject a different body of
 	// signature bytes even when the native tip, parent link and Merkle root match.
 	mismatchedBlock := proto.Clone(cb).(*core.Block)
@@ -303,6 +315,9 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	standalone, err := CheckpointReplayFile(fixture, r.ParentReadSet, r.ChildReadSet)
 	if err != nil || standalone.ParentReadKeys != r.ParentReadKeys || standalone.ChildKeysMatched != r.ChildKeysMatched || standalone.BillsMatched != 2 || standalone.Matched != 1 {
 		t.Fatalf("portable replay differs: %+v %v", standalone, err)
+	}
+	if !reflect.DeepEqual(standalone.NativeFeeCounters, wantFees) {
+		t.Fatal("portable fee stock evidence did not round trip")
 	}
 	// The file still has the correct parent and a valid content digest but one
 	// raw account was not captured. It cannot be interpreted as an absent account.
