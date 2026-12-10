@@ -109,6 +109,15 @@ func checkIndexRollback(t *testing.T, p replay.BlockFixture, parent, child *core
 		t.Fatal(e)
 	}
 	id := sha256.Sum256(enc(t, first.RawData))
+	expired := proto.CloneOf(child)
+	expired.Transactions[1].RawData.Expiration = p.Timestamp + 8999
+	signChild(expired)
+	if err := m.PushBlock(expired); err == nil || !strings.Contains(err.Error(), "tx 1: transaction expiration") || len(o.writes) != 0 || m.Head().Num != p.Number || m.db.Depth() != 0 {
+		t.Fatalf("expired second transaction accepted or not rolled back: %v", err)
+	}
+	if err := m.state.RequireUnseenTransaction(id[:]); err != nil {
+		t.Fatal("index survived expiration rejection", err)
+	}
 	e = m.PushBlock(bad)
 	if e == nil || !strings.Contains(e.Error(), "tx 1: duplicate transaction "+hex.EncodeToString(id[:])) || src.Fault() != nil {
 		t.Fatalf("wrong intra-block rejection: %v / %v", e, src.Fault())

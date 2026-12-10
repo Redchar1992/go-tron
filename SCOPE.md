@@ -484,6 +484,28 @@ debit before a subsequent valid block on the same parent. Use
 `make capture-transaction-index` for opt-in recapture, `make contract-signoff` offline,
 or `make oracle-target-v37 JAVA_TRON_V37_ROOT=...` for the JVM report.
 
+### Signed transaction admission: size and expiration
+
+For mainnet **86,495,208**, proposal history enables consensus optimization
+(parameter 88). The parent header anchors the clock. The 556 signed transactions
+expire between **8,000 ms and 86,334,000 ms** after the parent. In normal slots,
+all 556 pass the Go and **v37 java-tron** count, size and expiry checks. Forcing
+a post-maintenance slot rejects the same three transactions in both engines
+(**553/556**); this is a counterfactual test, not a read of historical
+`state_flag`. The original v37 DPoS checker assigns the signed child time slot 1 with
+the normal clock, but slot 0 (inadmissible even with a permissive witness
+schedule) after maintenance. Only the normal clock is compatible with this
+canonical header. The report identifies the three affected transaction IDs.
+
+Strict checkpoint replay reads the parent's optimization switch, timestamp and
+(when optimized) native 4-byte `properties/state_flag`. It validates before
+indexing or charging, rejects unavailable inputs, and writes the child's flag
+from the maintenance boundary. The reference exercises the original
+`Manager.validateCommon`, next-slot clock and maintenance flag writer. There
+are 21 separate count/byte/time controls per policy; passing these checks does
+**not** verify transaction authorization, VM execution, or child-state parity.
+Run `make contract-signoff` for offline coverage, or run `make oracle-target-v37 JAVA_TRON_V37_ROOT=...` for the pinned JVM comparison.
+
 ### Strict native checkpoint replay
 
 `--contract-checkpoint` is a separate full-order execution path, not an option to lend
@@ -515,7 +537,7 @@ without independent evidence, the global state root, transaction authorization o
 - The offline acceptance control pairs the **real #86495207 header and body** with explicitly
   controlled balances, a different two-transaction child and an independent child database.
   The first payer exhausts the shared free pool; the next VM payer burns the full wire fee.
-  It checks 38 touched keys including PUBLIC_NET_USAGE/TIME, the mandatory fee stocks, witness permission, transaction inclusion and both recent rings, portable replay, independent
+  It checks 40 touched keys including the parent admission policy, PUBLIC_NET_USAGE/TIME, the mandatory fee stocks, witness permission, transaction inclusion and both recent rings, portable replay, independent
   end-state mismatch, and rejection of the actual 556-transaction target against those
   fabricated balances. Original JVM `Storage` also checks the sixteen known USDT slot positions
   and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**

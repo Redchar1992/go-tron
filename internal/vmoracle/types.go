@@ -26,16 +26,30 @@ type TxIndexInput struct {
 	Blocks []string `json:"blocks"`
 }
 
+// CommonAdmissionInput carries the signed block, parent header and separate unsigned
+// boundary controls. Padding expands the control wires without bloating the oracle pipe.
+type CommonAdmissionInput struct {
+	Block    string             `json:"block"`
+	Parent   string             `json:"parent"`
+	Controls []AdmissionControl `json:"controls"`
+}
+type AdmissionControl struct {
+	Wire        string `json:"wire"`
+	DataBytes   int    `json:"dataBytes"`
+	ResultBytes int    `json:"resultBytes"`
+}
+
 // Request is one NDJSON control or execution request.
 type Request struct {
-	TxIndex    *TxIndexInput    `json:"txIndex,omitempty"`
-	Headers    *HeaderInput     `json:"headers,omitempty"`
-	Delegation *DelegationInput `json:"delegation,omitempty"`
-	StorageRow *StorageInput    `json:"storageRow,omitempty"`
-	Method     string           `json:"method,omitempty"`
-	Wire       *WireInput       `json:"wire,omitempty"`
-	World      *World           `json:"world,omitempty"`
-	Tx         *Tx              `json:"tx,omitempty"`
+	CommonAdmission *CommonAdmissionInput `json:"commonAdmission,omitempty"`
+	TxIndex         *TxIndexInput         `json:"txIndex,omitempty"`
+	Headers         *HeaderInput          `json:"headers,omitempty"`
+	Delegation      *DelegationInput      `json:"delegation,omitempty"`
+	StorageRow      *StorageInput         `json:"storageRow,omitempty"`
+	Method          string                `json:"method,omitempty"`
+	Wire            *WireInput            `json:"wire,omitempty"`
+	World           *World                `json:"world,omitempty"`
+	Tx              *Tx                   `json:"tx,omitempty"`
 }
 
 // StorageInput asks original Storage to resolve a logical slot into a native DB key.

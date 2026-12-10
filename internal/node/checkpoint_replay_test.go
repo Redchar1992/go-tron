@@ -154,7 +154,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	word[31] = 42
 	transfers := []proto.Message{&core.TransferContract{OwnerAddress: a, ToAddress: b, Amount: 1_000_000}, &core.TriggerSmartContract{OwnerAddress: b, ContractAddress: c}}
 	types := []core.Transaction_Contract_ContractType{core.Transaction_Contract_TransferContract, core.Transaction_Contract_TriggerSmartContract}
-	child := replay.BlockFixture{Number: p.Number + 1, Timestamp: p.Timestamp + 3000, ParentHash: p.BlockID, WitnessAddress: p.WitnessAddress, Version: 37}
+	child := replay.BlockFixture{Number: p.Number + 1, Timestamp: p.Timestamp + 9000, ParentHash: p.BlockID, WitnessAddress: p.WitnessAddress, Version: 37}
 	pid, err := hex.DecodeString(p.BlockID)
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		raw := &core.TransactionRaw{RefBlockBytes: pid[6:8], RefBlockHash: pid[8:16], FeeLimit: 10_000_000, Contract: []*core.Transaction_Contract{{Type: types[i], Parameter: param}}}
+		raw := &core.TransactionRaw{Expiration: p.Timestamp + 60_000, RefBlockBytes: pid[6:8], RefBlockHash: pid[8:16], FeeLimit: 10_000_000, Contract: []*core.Transaction_Contract{{Type: types[i], Parameter: param}}}
 		rawBytes := enc(t, raw)
 		sum := sha256.Sum256(rawBytes)
 		id := hex.EncodeToString(sum[:])
@@ -243,6 +243,8 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	seedFeeControl(s, 73, 41, 29)
 	s.add("recent-block", pid[6:8], pid[8:16])
 	s.add("properties", []byte("ALLOW_MULTI_SIGN"), n64(1))
+	s.add("properties", []byte("state_flag"), []byte{0, 0, 0, 1})
+	s.add("properties", []byte("CONSENSUS_LOGIC_OPTIMIZATION"), n64(1))
 	wit := &core.Account{Address: pb.BlockHeader.RawData.WitnessAddress, WitnessPermission: &core.Permission{Keys: []*core.Key{{Address: signer.Address(), Weight: 1}}}}
 	s.add("account", wit.Address, enc(t, wit))
 	// For the real-target negative control, allow its declared signing key in
@@ -287,9 +289,11 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 			t.Fatalf("missing native index accepted or exported: %v", e)
 		}
 	})
+	checkInclusionPropertyControls(t, fixture, s)
 	checkFeeParentInputs(t, fixture, s)
 	saveStores(t, parentDir, s)
 	storeAnchor(t, s, cb)
+	s.add("properties", []byte("state_flag"), []byte{0, 0, 0, 0}) // the child is not a maintenance block
 	seedFeeControl(s, 73+2*wireUnits[1]+6600, 41+2*wireUnits[1], 29)
 	s.add("recent-block", id[6:8], id[8:16])
 	s.add("properties", []byte("PUBLIC_NET_USAGE"), n64(75+wireUnits[0]))

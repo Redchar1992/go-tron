@@ -982,6 +982,14 @@ func (m *Manager) processBlock(b *core.Block) error {
 	// This path has an authoritative native duplicate index, unlike a partially
 	// provisioned diagnostic or a live database not backfilled with native IDs.
 	var indexedIDs [][]byte
+	var inclusion block.InclusionPolicy
+	if m.checkpointAdmission && len(b.GetTransactions()) != 0 {
+		var err error
+		inclusion, err = m.checkpointInclusionPolicy()
+		if err != nil {
+			return fmt.Errorf("block %d inclusion policy: %w", blk.Number, err)
+		}
+	}
 	for i, tx := range b.GetTransactions() {
 		if m.replayFilter != nil && !m.replayFilter(tx) {
 			continue
@@ -993,7 +1001,13 @@ func (m *Manager) processBlock(b *core.Block) error {
 		}
 		var indexedID []byte
 		if m.checkpointAdmission {
+			if err := inclusion.CheckCounts(tx); err != nil {
+				return fmt.Errorf("block %d tx %d: %w", blk.Number, i, err)
+			}
 			if err := block.CheckTAPOS(tx.GetRawData(), m.state.RecentBlock); err != nil {
+				return fmt.Errorf("block %d tx %d: %w", blk.Number, i, err)
+			}
+			if err := inclusion.CheckCommon(tx); err != nil {
 				return fmt.Errorf("block %d tx %d: %w", blk.Number, i, err)
 			}
 			indexedID = actuator.TxID(tx)
@@ -1062,7 +1076,8 @@ func (m *Manager) processBlock(b *core.Block) error {
 	if err != nil {
 		return fmt.Errorf("manager: block %d next-maintenance: %w", block.Number(b), err)
 	}
-	if hdr.GetTimestamp() >= next {
+	maintenanceDue := hdr.GetTimestamp() >= next
+	if maintenanceDue {
 		if err := m.runMaintenanceUnsafe(); err != nil {
 			return fmt.Errorf("manager: block %d maintenance: %w", block.Number(b), err)
 		}
@@ -1072,6 +1087,15 @@ func (m *Manager) processBlock(b *core.Block) error {
 	}
 
 	if m.checkpointAdmission {
+		// Native MaintenanceManager.applyBlock publishes the flag for the NEXT
+		// block even on a normal slot; the consumed parent flag must not leak.
+		var flag int64
+		if maintenanceDue {
+			flag = 1
+		}
+		if err := m.state.Properties.PutInt64([]byte("state_flag"), flag); err != nil {
+			return err
+		}
 		id, err := block.ID(b)
 		if err != nil {
 			return err

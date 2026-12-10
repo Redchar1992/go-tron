@@ -307,6 +307,13 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		if e != nil {
 			return nil, fmt.Errorf("required historical property %s: %v", name, e)
 		}
+		if name == "state_flag" {
+			// DynamicPropertiesStore saves this one as a signed Java int, not a long.
+			if len(b) != 4 {
+				return nil, fmt.Errorf("property state_flag is not a 4-byte int")
+			}
+			return be(int64(int32(binary.BigEndian.Uint32(b)))), nil
+		}
 		if len(b) != 8 {
 			return nil, fmt.Errorf("property %s is not a long", name)
 		}

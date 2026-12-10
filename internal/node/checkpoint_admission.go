@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 
+	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/crypto"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
@@ -38,4 +39,36 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 		return err
 	}
 	return nil
+}
+
+func (m *Manager) checkpointInclusionPolicy() (block.InclusionPolicy, error) {
+	var p block.InclusionPolicy
+	read := func(key string) (int64, error) {
+		n, ok, e := m.state.Properties.GetInt64([]byte(key))
+		if e != nil {
+			return 0, e
+		}
+		if !ok {
+			return 0, fmt.Errorf("checkpoint: missing %s", key)
+		}
+		return n, nil
+	}
+	head, err := read("LATEST_BLOCK_HEADER_TIMESTAMP")
+	if err != nil {
+		return p, err
+	}
+	p.ParentMS = head
+	opt, e := read("CONSENSUS_LOGIC_OPTIMIZATION")
+	if e != nil {
+		return p, e
+	}
+	p.Optimized = opt == 1
+	if p.Optimized {
+		flag, e := read("state_flag")
+		if e != nil {
+			return p, e
+		}
+		p.AfterMaintenance = flag == 1
+	}
+	return p, nil
 }

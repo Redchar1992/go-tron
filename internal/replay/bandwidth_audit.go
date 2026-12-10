@@ -53,6 +53,7 @@ type OptimizedFeeProjection struct {
 }
 
 type WirePolicy struct {
+	ConsensusLogicOptimization int64 `json:"consensusLogicOptimization"`
 	AllowTransactionFeePool    int64 `json:"allowTransactionFeePool"`
 	AllowBlackHoleOptimization int64 `json:"allowBlackHoleOptimization"`
 	AssetIDActivationMS        int64 `json:"assetIDActivationMS,omitempty"`
@@ -153,7 +154,7 @@ func readBoundEvidence(path, suffix, digest string, dst any) error {
 // approved, expired changes, in activation order. Refuse ambiguity at a maintenance boundary.
 func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
 	p := WirePolicy{FreeNetLimit: bandwidth.DefaultFreeNetLimit, BytePrice: 10, CreatePrice: 100000, CreateRate: 1, MultiSignFee: 1000000, EnergyPrice: 10}
-	fields := map[int64]*int64{2: &p.CreatePrice, 3: &p.BytePrice, 7: &p.ActivationFee, 8: &p.CreateRate, 11: &p.EnergyPrice, 23: &p.MultiSignFee, 48: &p.AllowTransactionFeePool, 49: &p.AllowBlackHoleOptimization, 61: &p.FreeNetLimit, 68: &p.MemoFee, 70: &p.UnfreezeDelayDays, 77: &p.AllowCancelAllUnfreezeV2}
+	fields := map[int64]*int64{2: &p.CreatePrice, 3: &p.BytePrice, 7: &p.ActivationFee, 8: &p.CreateRate, 11: &p.EnergyPrice, 23: &p.MultiSignFee, 48: &p.AllowTransactionFeePool, 49: &p.AllowBlackHoleOptimization, 61: &p.FreeNetLimit, 68: &p.MemoFee, 70: &p.UnfreezeDelayDays, 77: &p.AllowCancelAllUnfreezeV2, 88: &p.ConsensusLogicOptimization}
 	last := map[int64]int64{}
 	var created int64
 	if len(h.Proposals) < 2 {
@@ -188,6 +189,9 @@ func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
 				return p, fmt.Errorf("invalid resource window proposal %d", r.ID)
 			}
 			last[v.Key] = r.Expires
+			if v.Key == 88 && v.Value > 1 {
+				return p, fmt.Errorf("invalid consensus optimization proposal %d", r.ID)
+			}
 			if (v.Key == 48 || v.Key == 49) && v.Value > 1 {
 				return p, fmt.Errorf("invalid fee disposition proposal %d", r.ID)
 			}

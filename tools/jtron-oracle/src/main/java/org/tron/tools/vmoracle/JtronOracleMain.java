@@ -44,6 +44,8 @@ public final class JtronOracleMain {
         }
         if (request != null && "storageRow".equals(request.method)) {
           output.println(gson.toJson(StorageOracle.lookup(request.storageRow)));
+        } else if (request != null && "commonAdmission".equals(request.method)) {
+          output.println(gson.toJson(org.tron.core.db.CommonAdmissionProbe.run(request.commonAdmission)));
         } else if (request != null && "txIndex".equals(request.method)) {
           output.println(gson.toJson(org.tron.core.db.TransactionIndexProbe.run(request.txIndex)));
         } else if (request != null && "headers".equals(request.method)) {
