@@ -89,7 +89,7 @@ capture-archive-prestate:
 
 contract-signoff:
 	@python3 -B -m unittest discover -s test/differential -p 'test_contract_capture.py'
-	@GOTRON_CHECKPOINT_CONTROL_REPORT="$(CHECKPOINT_CONTROL_REPORT)" go test ./test/differential ./internal/checkpoint ./internal/node ./internal/replay ./internal/state ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
+	@GOTRON_CHECKPOINT_CONTROL_REPORT="$(CHECKPOINT_CONTROL_REPORT)" go test ./test/differential ./internal/checkpoint ./internal/consensus ./internal/node ./internal/replay ./internal/state ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
 
 # The exact consensus-version reference is separate from the compatibility JVM suite.
 .PHONY: oracle-target-v37 capture-fault-principal capture-recent-headers capture-internal-actions capture-transaction-index

@@ -271,6 +271,11 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		return nil, errors.New("invalid Go state key")
 	}
 	switch string(group) {
+	case "schedule":
+		if string(key) != "active" {
+			return nil, fmt.Errorf("unknown witness schedule key %q", key)
+		}
+		return s.raw("witness_schedule", []byte("active_witnesses"))
 	case "txi":
 		if len(key) != 32 {
 			return nil, errors.New("invalid transaction index key")

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -242,6 +243,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	storeAnchor(t, s, pb)
 	seedFeeControl(s, 73, 41, 29)
 	s.add("recent-block", pid[6:8], pid[8:16])
+	s.add("witness_schedule", []byte("active_witnesses"), pb.BlockHeader.RawData.WitnessAddress) // controlled single active producer
 	s.add("properties", []byte("ALLOW_MULTI_SIGN"), n64(1))
 	s.add("properties", []byte("state_flag"), []byte{0, 0, 0, 1})
 	s.add("properties", []byte("CONSENSUS_LOGIC_OPTIMIZATION"), n64(1))
@@ -289,9 +291,44 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 			t.Fatalf("missing native index accepted or exported: %v", e)
 		}
 	})
+	checkScheduleControls(t, fixture, s, declared)
 	checkInclusionPropertyControls(t, fixture, s)
 	checkFeeParentInputs(t, fixture, s)
 	saveStores(t, parentDir, s)
+	// Separate negative control: allow the authentic target's slot and producer,
+	// but still omit its TAPOS rows. Neither parent state is historical.
+	realParent := maps.Clone(s)
+	realParent["properties"] = maps.Clone(s["properties"])
+	realParent["witness_schedule"] = maps.Clone(s["witness_schedule"])
+	realParent.add("properties", []byte("state_flag"), []byte{0, 0, 0, 0})
+	signed, e := mainnet.SignedBlock()
+	if e != nil {
+		t.Fatal(e)
+	}
+	hist, e := mainnet.AuditHeaderAdmission(signed)
+	if e != nil || hist == nil || hist.Rotation == nil {
+		t.Fatalf("missing rotation for negative control: %v", e)
+	}
+	inferred, e := hex.DecodeString(hist.Rotation.RawHex)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// Another non-producing seat is wrong, even though the real target's own seat matches.
+	wrong := bytes.Clone(inferred)
+	copy(wrong[:21], inferred[21:42])
+	copy(wrong[21:42], inferred[:21])
+	realParent.add("witness_schedule", []byte("active_witnesses"), wrong)
+	t.Run("native order must match all inferred seats", func(t *testing.T) {
+		dir := t.TempDir()
+		saveStores(t, dir, realParent)
+		r, e := CheckpointReplayFile("../../test/differential/testdata/contract_block.json", dir, "")
+		if e == nil || !strings.Contains(e.Error(), "held-out historical rotation") || r.ParentRotationRowMatched || r.AcceptedTransactions != 0 {
+			t.Fatalf("unrelated seats escaped comparison: %v", e)
+		}
+	})
+	realParent.add("witness_schedule", []byte("active_witnesses"), inferred)
+	realParentDir := t.TempDir()
+	saveStores(t, realParentDir, realParent)
 	storeAnchor(t, s, cb)
 	s.add("properties", []byte("state_flag"), []byte{0, 0, 0, 0}) // the child is not a maintenance block
 	seedFeeControl(s, 73+2*wireUnits[1]+6600, 41+2*wireUnits[1], 29)
@@ -322,6 +359,18 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if r.TransactionIndex == nil || r.TransactionIndex.Posted != 2 || r.TransactionIndex.ChildRowsChecked != 3 || r.TransactionIndex.ChildRowsMatched != 3 || r.TransactionIndex.RecentSlot != hex.EncodeToString(n64(child.Number)[6:]) {
 		t.Fatalf("missing confirmed native index checks: %+v", r.TransactionIndex)
 	}
+	t.Run("different child active schedule", func(t *testing.T) {
+		cut := maps.Clone(s)
+		cut["witness_schedule"] = maps.Clone(s["witness_schedule"])
+		cut.add("witness_schedule", []byte("active_witnesses"), declared)
+		dir := t.TempDir()
+		saveStores(t, dir, cut)
+		r, e := CheckpointReplayFile(fixture, parentDir, dir)
+		want := "postState:" + hex.EncodeToString([]byte(activeScheduleKey))
+		if e == nil || r == nil || r.BillsMatched != 2 || len(r.Divergences) != 1 || r.Divergences[0].Field != want {
+			t.Fatalf("accepted changed child schedule: %v", e)
+		}
+	})
 	checkChildTxIndexControls(t, fixture, parentDir, s, child)
 	checkIndexRollback(t, p, pb, cb, parentDir, signer)
 	checkIndexReadSets(t, fixture, r.ParentReadSet, child.Transactions[0].TxID, cb.Transactions[0])
@@ -404,11 +453,11 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	}
 	// Same authentic block header does not make these controlled balances
 	// genuine parent state. The real target must fail, not use its inline scope.
-	real, realErr := CheckpointReplayExport("../../test/differential/testdata/contract_block.json", parentDir, "", export)
+	real, realErr := CheckpointReplayExport("../../test/differential/testdata/contract_block.json", realParentDir, "", export)
 	if realErr == nil || real == nil || real.BlockID == r.BlockID || !real.PreStateAnchorMatched || real.AcceptedTransactions != 0 || real.Checked != 0 {
 		t.Fatalf("missing actual parent state did not fail closed: %+v %v", real, realErr)
 	}
-	if !strings.Contains(realErr.Error(), "TAPOS") {
+	if !real.ParentRotationRowMatched || !strings.Contains(realErr.Error(), "TAPOS") {
 		t.Fatalf("real target unexpectedly passed native references: %v", realErr)
 	}
 	if !r.NativeHeaderAdmission || real.NativeHeaderAdmission {

@@ -35,8 +35,11 @@ go run ./cmd/gotron --contract-replay test/differential/testdata/contract_block.
   --contract-export-readset /tmp/tron-readsets
 ```
 
-Strict replay checks the target header against the parent witness permission and every signed
-TAPOS field against the native `recent-block` table, not the explorer reconstruction.
+Strict replay checks the producer's turn against the parent's native
+`witness_schedule/active_witnesses`, the signature against the effective witness
+permission, and every signed TAPOS reference against the native `recent-block`
+table. The 27-seat rotation independently inferred from earlier mainnet headers
+is compared with the parent row, never used to replace it.
 Before charging each transaction the strict replay checks the native `trans` table for its raw-data hash.
 Included transactions (even VM failures) post their block height. The optional child also checks
 all inclusion rows and the ordered `recent-transaction` ring capsule, not just VM receipts.

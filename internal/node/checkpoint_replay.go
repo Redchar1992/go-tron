@@ -25,11 +25,12 @@ import (
 // Child comparison covers the actual read/write set and the required fee stocks,
 // not all untouched chain state.
 type CheckpointReport struct {
-	TransactionIndex      *TransactionIndexReport `json:"transactionIndex,omitempty"`
-	NativeFeeCounters     []NativeFeeComparison   `json:"nativeFeeCounters,omitempty"` // only with independent child input
-	NativeHeaderAdmission bool                    `json:"nativeHeaderAdmission"`       // effective parent key, signed references and new recent row
-	RecallClocksChecked   int                     `json:"recallClocksChecked,omitempty"`
-	RecallClocksMatched   int                     `json:"recallClocksMatched,omitempty"`
+	ParentRotationRowMatched bool                    `json:"parentRotationRowMatched,omitempty"`
+	TransactionIndex         *TransactionIndexReport `json:"transactionIndex,omitempty"`
+	NativeFeeCounters        []NativeFeeComparison   `json:"nativeFeeCounters,omitempty"` // only with independent child input
+	NativeHeaderAdmission    bool                    `json:"nativeHeaderAdmission"`       // effective parent key, signed references and new recent row
+	RecallClocksChecked      int                     `json:"recallClocksChecked,omitempty"`
+	RecallClocksMatched      int                     `json:"recallClocksMatched,omitempty"`
 	replay.ContractBlockReport
 	ParentReadSet        string   `json:"parentReadSet,omitempty"`
 	ReadSetScope         string   `json:"readSetScope,omitempty"`
@@ -231,7 +232,7 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	if e = f.Block.Check(b); e != nil {
 		return nil, e
 	}
-	r := &CheckpointReport{ContractBlockReport: replay.ContractBlockReport{BlockID: f.Block.BlockID, BlockNumber: f.Block.Number, BlockTransactions: len(b.Transactions), RootMatched: true}, NotVerified: []string{"DPoS witness schedule, transaction permission admission and state changes outside the observed Go read/write set"}}
+	r := &CheckpointReport{ContractBlockReport: replay.ContractBlockReport{BlockID: f.Block.BlockID, BlockNumber: f.Block.Number, BlockTransactions: len(b.Transactions), RootMatched: true}, NotVerified: []string{"DPoS election history, transaction permission admission and state changes outside the observed Go read/write set"}}
 	if f.ParentHeader == nil || f.ParentHeader.Number != f.Block.Number-1 {
 		return r, errors.New("checkpoint replay requires the immediate parent")
 	}
@@ -285,6 +286,16 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 		r.NotVerified = append(r.NotVerified, "no independent post-block snapshot")
 	}
 	overlay := &checkpointOverlay{Snapshot: p, read: map[string]bool{}, writes: map[string]db.Mutation{}}
+	if a := r.HeaderAdmission; a != nil && a.Rotation != nil {
+		row, err := overlay.Get([]byte(activeScheduleKey))
+		if err != nil {
+			return r, fmt.Errorf("independent parent active_witnesses: %w", err)
+		}
+		if hex.EncodeToString(row) != a.Rotation.RawHex {
+			return r, errors.New("native parent active_witnesses disagrees with held-out historical rotation")
+		}
+		r.ParentRotationRowMatched = true
+	}
 	m := NewManager(db.NewDatabase(overlay), 0)
 	m.checkpointAdmission = true
 	// Start() seeds a genesis maintenance time. A checkpoint already contains

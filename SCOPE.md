@@ -37,8 +37,7 @@ The SHA-256-bound companion contains all **1,129** consecutive raw-header projec
 walk its parent link from the target, then compare every signed two-byte slot and eight-byte
 hash fragment. Replacing a middle unreferenced header also fails. The actual target signature
 matches on two solid nodes and verifies against the declared address with SHA-256(header.raw):
-the height-prefixed block ID does **not** verify. This is not proof of a historical witness
-permission or scheduled slot.
+the height-prefixed block ID does **not** verify. Signature recovery alone proves neither historical permission nor scheduled turn.
 
 The pinned v37 JVM receives protobuf headers and the complete signed block, not Go's expected
 rows. Native `Manager.updateRecentBlock` repopulates the table; `validateTapos` accepts all
@@ -46,7 +45,7 @@ rows. Native `Manager.updateRecentBlock` repopulates the table; `validateTapos` 
 `cfe8:b6a608a53f567089`. `BlockCapsule.validateSignature` accepts the declared/default-key
 controls and rejects a different assigned key. Neither control reconstructs a parent account.
 Native checkpoint replay separately requires the **actual** parent permission property/account
-and recent-block table. The new child row is revocable, and its independently observed value
+and recent-block table, plus the native active-witness order. The new child row is revocable, and its independently observed value
 and the stored child signature are checked when a child checkpoint is supplied.
 
 Offline: `make contract-signoff`; native: `JAVA_TRON_V37_ROOT=/path/to/clean/v37 make oracle-target-v37`.
@@ -54,6 +53,26 @@ Opt-in `make capture-recent-headers` caches 23 paged [TRONSCAN block-list](https
 responses and two solid target responses. Rebuild from those raw files with
 `python3 -B test/differential/capture_recent_headers.py --cache-dir <raw-directory> --out <file>`
 (no network without `--fetch`). VM coverage remains **7/208**, not 556/556.
+
+### Historical producer rotation (not an election replay)
+
+The parent-linked archive has no missing 3-second slots in this interval.
+Under proposal 88, a parent that closed a maintenance round would skip two
+slots. Use **#86494079** only as the time anchor and **#86494080–86494106**
+to infer the ordered 27 addresses. Without using any later producer to assign
+a seat, Go and the pinned v37 `DposService.validBlock` predict **1,102/1,102**
+subsequent headers, including #86495208 at zero-based seat **12**. The original
+`WitnessScheduleStore` encodes the same **567 bytes**; rotating those addresses
+rejects the target. A separate maintenance control checks the two skipped
+wall-clock slots do not advance the producer rotation.
+
+Strict replay reads the actual parent `witness_schedule/active_witnesses` row
+and checks the scheduled **producer**, separately from its signing permission.
+When the complete rotation can also be inferred, it compares **all seats**:
+swapping even two non-producing seats rejects this target. The child comparison
+includes the native row. The observed order is evidence about production, not
+a database backup or proof of the votes behind the election; it is never used
+to fill a missing checkpoint key.
 
 ### Whole-block bandwidth and native fees (556 transactions, not 556 state transitions)
 
@@ -498,7 +517,7 @@ schedule) after maintenance. Only the normal clock is compatible with this
 canonical header. The report identifies the three affected transaction IDs.
 
 Strict checkpoint replay reads the parent's optimization switch, timestamp and
-(when optimized) native 4-byte `properties/state_flag`. It validates before
+(when optimized) native 4-byte `properties/state_flag` for transaction expiry. The DPoS header check also needs this flag on pre-optimization non-genesis slots. It validates before
 indexing or charging, rejects unavailable inputs, and writes the child's flag
 from the maintenance boundary. The reference exercises the original
 `Manager.validateCommon`, next-slot clock and maintenance flag writer. There
@@ -518,7 +537,7 @@ payer split and measured energy fields that exist for every VM call. Missing pen
 fields remain unverified. Supplying `--contract-post-checkpoint` also compares the
 **union of the Go-observed reads and writes**, including storage and accounts, to separate
 child state. This is not proof about changes outside that set, per-tx storage deltas
-without independent evidence, the global state root, transaction authorization or the witness schedule.
+without independent evidence, the global state root, transaction authorization or historical election results beyond the checked rotation.
 
 - Use an immutable **consolidated LevelDB** directory (full or Lite with both the parent
   body and genesis index retained). The raw latest height, hash and timestamp, block index
@@ -537,7 +556,7 @@ without independent evidence, the global state root, transaction authorization o
 - The offline acceptance control pairs the **real #86495207 header and body** with explicitly
   controlled balances, a different two-transaction child and an independent child database.
   The first payer exhausts the shared free pool; the next VM payer burns the full wire fee.
-  It checks 40 touched keys including the parent admission policy, PUBLIC_NET_USAGE/TIME, the mandatory fee stocks, witness permission, transaction inclusion and both recent rings, portable replay, independent
+  It checks 41 touched keys including the active-witness order, parent admission policy, PUBLIC_NET_USAGE/TIME, the mandatory fee stocks, witness permission, transaction inclusion and both recent rings, portable replay, independent
   end-state mismatch, and rejection of the actual 556-transaction target against those
   fabricated balances. Original JVM `Storage` also checks the sixteen known USDT slot positions
   and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**

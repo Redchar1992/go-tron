@@ -10,6 +10,8 @@ import (
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
+const activeScheduleKey = "schedule/active"
+
 // Called inside the revoking session, before tx 0: a child permission update
 // must not authorize the header being checked. No default for a missing property.
 func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
@@ -41,7 +43,7 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 	return nil
 }
 
-func (m *Manager) checkpointInclusionPolicy() (block.InclusionPolicy, error) {
+func (m *Manager) checkpointInclusionPolicy(checkSchedule bool) (block.InclusionPolicy, error) {
 	var p block.InclusionPolicy
 	read := func(key string) (int64, error) {
 		n, ok, e := m.state.Properties.GetInt64([]byte(key))
@@ -63,7 +65,7 @@ func (m *Manager) checkpointInclusionPolicy() (block.InclusionPolicy, error) {
 		return p, e
 	}
 	p.Optimized = opt == 1
-	if p.Optimized {
+	if p.Optimized || checkSchedule {
 		flag, e := read("state_flag")
 		if e != nil {
 			return p, e
@@ -71,4 +73,19 @@ func (m *Manager) checkpointInclusionPolicy() (block.InclusionPolicy, error) {
 		p.AfterMaintenance = flag == 1
 	}
 	return p, nil
+}
+
+func (m *Manager) checkNativeSchedule(h *core.BlockHeaderRaw, p block.InclusionPolicy) error {
+	raw, err := m.db.Get([]byte(activeScheduleKey))
+	if err != nil {
+		return fmt.Errorf("checkpoint: read witness_schedule/active_witnesses: %w", err)
+	}
+	want, err := consensus.MainnetScheduledWitness(raw, p.ParentMS, h.Timestamp, p.Optimized, p.AfterMaintenance)
+	if err != nil {
+		return fmt.Errorf("checkpoint: witness schedule: %w", err)
+	}
+	if !bytes.Equal(want, h.WitnessAddress) {
+		return fmt.Errorf("checkpoint: unscheduled producer %x, expected %x", h.WitnessAddress, want)
+	}
+	return nil
 }

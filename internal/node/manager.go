@@ -983,11 +983,18 @@ func (m *Manager) processBlock(b *core.Block) error {
 	// provisioned diagnostic or a live database not backfilled with native IDs.
 	var indexedIDs [][]byte
 	var inclusion block.InclusionPolicy
-	if m.checkpointAdmission && len(b.GetTransactions()) != 0 {
+	// Native validBlock bypasses the schedule only for the first child of genesis.
+	checkSchedule := hdr.Number > 1
+	if m.checkpointAdmission && (checkSchedule || len(b.GetTransactions()) != 0) {
 		var err error
-		inclusion, err = m.checkpointInclusionPolicy()
+		inclusion, err = m.checkpointInclusionPolicy(checkSchedule)
 		if err != nil {
 			return fmt.Errorf("block %d inclusion policy: %w", blk.Number, err)
+		}
+		if checkSchedule {
+			if err := m.checkNativeSchedule(hdr, inclusion); err != nil {
+				return fmt.Errorf("block %d: %w", blk.Number, err)
+			}
 		}
 	}
 	for i, tx := range b.GetTransactions() {

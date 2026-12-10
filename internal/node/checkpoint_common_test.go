@@ -20,7 +20,8 @@ func checkInclusionPropertyControls(t *testing.T, fixture string, good nativeSto
 		{"missing optimization switch", "CONSENSUS_LOGIC_OPTIMIZATION", nil, nil},
 		{"missing maintenance flag", "state_flag", n64(1), nil},
 		{"long instead of native int", "state_flag", n64(1), n64(0)},
-		{"legacy does not need maintenance flag", "", n64(0), nil},
+		{"legacy schedule still needs maintenance flag", "state_flag", n64(0), nil},
+		{"legacy schedule with native flag", "", n64(0), []byte{0, 0, 0, 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := maps.Clone(good)
@@ -84,6 +85,35 @@ func TestMainnetContractBlockChildMaintenanceFlag(t *testing.T) {
 			n, ok, e := props.GetInt64([]byte("state_flag"))
 			if e != nil || !ok || n != tc.want {
 				t.Fatalf("child flag %d (present=%t): %v; want %d", n, ok, e, tc.want)
+			}
+		})
+	}
+}
+
+// The child and its valid witness-permission signature do not change.
+func checkScheduleControls(t *testing.T, fixture string, good nativeStores, other []byte) {
+	t.Helper()
+	for _, tc := range []struct {
+		name, why string
+		row       []byte
+	}{
+		{"signed but out of turn", "unscheduled producer", other},
+		{"missing parent rotation", "active_witnesses", nil},
+		{"torn native rotation", "active_witnesses", other[:20]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := maps.Clone(good)
+			src["witness_schedule"] = maps.Clone(good["witness_schedule"])
+			if tc.row == nil {
+				delete(src["witness_schedule"], "active_witnesses")
+			} else {
+				src.add("witness_schedule", []byte("active_witnesses"), tc.row)
+			}
+			dir := t.TempDir()
+			saveStores(t, dir, src)
+			r, e := CheckpointReplayFile(fixture, dir, "")
+			if e == nil || !strings.Contains(e.Error(), tc.why) || r == nil || r.AcceptedTransactions != 0 || r.BillsChecked != 0 {
+				t.Fatalf("invalid parent schedule accepted: %v", e)
 			}
 		})
 	}

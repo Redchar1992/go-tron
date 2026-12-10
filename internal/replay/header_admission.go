@@ -22,13 +22,14 @@ type headerEvidence struct {
 
 // HeaderAdmission measures cryptographic block/reference checks, not contract execution or DPoS.
 type HeaderAdmission struct {
-	AncestorHeaders                 int    `json:"ancestorHeaders"`
-	OldestHeight                    int64  `json:"oldestHeight"`
-	DistinctReferences              int    `json:"distinctReferences"`
-	TAPOSMatched                    int    `json:"taposMatched"`
-	WitnessDigest                   string `json:"witnessDigest"`
-	SignatureMatchesDeclaredWitness bool   `json:"signatureMatchesDeclaredWitness"`
-	Scope                           string `json:"scope"`
+	Rotation                        *WitnessRotation `json:"observedRotation,omitempty"`
+	AncestorHeaders                 int              `json:"ancestorHeaders"`
+	OldestHeight                    int64            `json:"oldestHeight"`
+	DistinctReferences              int              `json:"distinctReferences"`
+	TAPOSMatched                    int              `json:"taposMatched"`
+	WitnessDigest                   string           `json:"witnessDigest"`
+	SignatureMatchesDeclaredWitness bool             `json:"signatureMatchesDeclaredWitness"`
+	Scope                           string           `json:"scope"`
 }
 
 func (h *headerEvidence) signature(f *ContractBlockFixture) (string, error) {
@@ -149,5 +150,5 @@ func (f *ContractBlockFixture) AuditHeaderAdmission(b *core.Block) (*HeaderAdmis
 	if err != nil {
 		return nil, err
 	}
-	return &HeaderAdmission{AncestorHeaders: len(h.Headers), OldestHeight: oldest, DistinctReferences: len(rows), TAPOSMatched: len(b.Transactions), WitnessDigest: hex.EncodeToString(digest), SignatureMatchesDeclaredWitness: true, Scope: "Rehashed ancestry and signature against declared address only; not parent witness permission, schedule, native checkpoint, or transaction execution."}, nil
+	return &HeaderAdmission{Rotation: f.observedRotation(), AncestorHeaders: len(h.Headers), OldestHeight: oldest, DistinctReferences: len(rows), TAPOSMatched: len(b.Transactions), WitnessDigest: hex.EncodeToString(digest), SignatureMatchesDeclaredWitness: true, Scope: "Rehashed ancestry and signature against declared address. Rotation, when present, is inferred from earlier production, not a native checkpoint, permission record, election or VM execution."}, nil
 }

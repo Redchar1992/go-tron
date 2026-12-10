@@ -26,11 +26,13 @@ import org.tron.protos.Protocol;
 public final class HeaderAdmissionProbe {
   public static final class Input {
     String block;
+    boolean rotation;
     List<String> ancestors; // serialized headers, parent first
   }
 
   public static final class Result {
     String blockID, childKey, childValue;
+    WitnessRotationProbe.Result rotation;
     int ancestors, distinctReferences, matched;
     boolean wrongRowRejected, missingRowRejected;
     boolean declaredKeyMatched, defaultPermissionMatched, differentPermissionRejected;
@@ -71,15 +73,18 @@ public final class HeaderAdmissionProbe {
     Result r = new Result();
     r.blockID = Hex.toHexString(target.getBlockId().getBytes());
     BlockCapsule prev = null;
+    List<BlockCapsule> history = new java.util.ArrayList<>();
     for (int i = in.ancestors.size()-1; i >= 0; --i) {
       Protocol.BlockHeader h = Protocol.BlockHeader.parseFrom(Hex.decode(in.ancestors.get(i)));
       BlockCapsule b = new BlockCapsule(Protocol.Block.newBuilder().setBlockHeader(h).build());
       if (prev != null) { requireParent(prev,b); }
+      if (in.rotation) { history.add(b); }
       manager.updateRecentBlock(b);
       prev = b;
       r.ancestors++;
     }
     requireParent(prev,target);
+    if (in.rotation) { history.add(target); r.rotation = WitnessRotationProbe.check(history); }
     Mockito.when(chain.getHeadBlockId()).thenReturn(prev.getBlockId());
     Mockito.when(chain.getSolidBlockId()).thenReturn(prev.getBlockId());
     Set<String> used = new HashSet<>();

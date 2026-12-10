@@ -17,6 +17,7 @@ import (
 
 // HeaderInput carries exact protobuf wires for native TAPOS and signature checks.
 type HeaderInput struct {
+	Rotation  bool     `json:"rotation,omitempty"`
 	Block     string   `json:"block"`
 	Ancestors []string `json:"ancestors"`
 }

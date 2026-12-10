@@ -61,7 +61,7 @@ func checkMainnetHeaderAdmission(t *testing.T, java *OracleClient, revision stri
 		}
 		return hex.EncodeToString(v)
 	}
-	in := HeaderInput{Block: wire(b)}
+	in := HeaderInput{Block: wire(b), Rotation: revision == historicalV37Revision}
 	file, err := os.Open(prefix + ".headers.json.gz")
 	if err != nil {
 		t.Fatal(err)
@@ -84,12 +84,28 @@ func checkMainnetHeaderAdmission(t *testing.T, java *OracleClient, revision stri
 		in.Ancestors = append(in.Ancestors, wire(header))
 	}
 	var native struct {
+		Rotation *struct {
+			RawHex, Key                                  string
+			HeldOut, TargetIndex                         int
+			WrongOrderRejected, MaintenanceOffsetMatched bool
+		}
 		BlockID, ChildKey, ChildValue                                                                                   string
 		Ancestors, DistinctReferences, Matched                                                                          int
 		WrongRowRejected, MissingRowRejected, DeclaredKeyMatched, DefaultPermissionMatched, DifferentPermissionRejected bool
 	}
 	if err = java.roundTrip(Request{Method: "headers", Headers: &in}, &native); err != nil {
 		t.Fatal(err)
+	}
+	if in.Rotation {
+		w := a.Rotation
+		if w == nil {
+			t.Fatal("missing Go rotation")
+		}
+		r := native.Rotation
+		if r == nil || r.RawHex != w.RawHex || r.Key != "active_witnesses" || r.HeldOut != w.HeldOut || r.TargetIndex != w.TargetIndex || (!r.WrongOrderRejected || !r.MaintenanceOffsetMatched) {
+			t.Fatalf("original v37 rotation differs: %+v", r)
+		}
+		t.Logf("v37 WitnessScheduleStore wrote %d bytes; DposService validated %d held-out producers in order, target seat %d; wrong order rejected", len(r.RawHex)/2, r.HeldOut, r.TargetIndex)
 	}
 	id, err := block.ID(b)
 	if err != nil {
@@ -104,7 +120,7 @@ func checkMainnetHeaderAdmission(t *testing.T, java *OracleClient, revision stri
 		!native.WrongRowRejected || !native.MissingRowRejected || !native.DeclaredKeyMatched || !native.DefaultPermissionMatched || !native.DifferentPermissionRejected {
 		t.Fatalf("incorrect native admission: %+v", native)
 	}
-	t.Logf("original JVM %s: %d linked headers, %d/%d signed TAPOS, %d refs, native child row %s:%s; header signature matches declared key, not an independent parent permission/schedule", revision, native.Ancestors, native.Matched, len(b.Transactions), native.DistinctReferences, native.ChildKey, native.ChildValue)
+	t.Logf("original JVM %s: %d linked headers, %d/%d signed TAPOS, %d refs, native child row %s:%s; header signature matches declared key, not an independent parent permission", revision, native.Ancestors, native.Matched, len(b.Transactions), native.DistinctReferences, native.ChildKey, native.ChildValue)
 	if path := os.Getenv("GOTRON_HEADER_REPORT"); path != "" {
 		if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
