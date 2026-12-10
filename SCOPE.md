@@ -22,7 +22,10 @@ This ledger describes the first verifiable milestone only. It is intentionally n
   receipts. Ten balance writes reconcile to independent holder ledgers; one allowance write
   matches signed intent and history since activation. A seventh execution, failure **125**, matches its first-op fault, empty result and rollback as detailed below. Removing transfer 1 breaks transfers
   54 and 97, not the independent transfers or approval.
-- The report lists the **201 other VM transactions** as skipped, not matched. The 348 native
+- The ordered Manager report lists the **201 other VM transactions** as skipped, not matched.
+  One of those, **131**, is separately reproduced on Go TVM and historical v37 java-tron
+  under an independently bounded budget (below). This gives **8 distinct VM outcomes**
+  with two different scopes, not 8 ordered Manager executions. The 348 native
   transactions contribute to the root and receipt identity checks and the independent fee audit
   below, not the local execution check.
 
@@ -251,7 +254,42 @@ than the independently metered execution. The executed path contains neither GAS
 subcall; additional unmeasured stake is unnecessary to reproduce its effects. This does not
 mean the actual fee was burned. At index 131 the other holder had **811,801 SUN** (8,118
 units) and a signed incoming delegation of **30,436,881,227 staked SUN**. Principal alone
-does not determine available energy; this second approval remains **excluded**.
+does not determine available energy. Index 131 remains **excluded from the ordered Manager run**.
+
+#### A separate, bounded replay of approval 131
+
+The two public sources use different identifiers. For all seven signed blocks of the holders’
+lifetimes, join the [TRONSCAN pages](https://docs.tronscan.org/en/api/transactions-and-transfers/internal-transaction)
+by parent transaction hash to the [SQD archive](https://sqd.dev/chains/tron/) by signed position.
+The 217 actions (216 calls, one creation) agree on internal hash, caller, recipient, type, rejection and
+value; neither holder appears. The pages close at 30/27/24/3/67/48/18 rows. Two other signed blocks,
+one before and one after this interval, cross-check that **both** publishers include actual
+`delegateResourceOfEnergy` internals, including their non-zero principals. This is a check of
+published index coverage, **not** a native proof of absence: the two publishers may share upstream data.
+
+- Funding control **110**, a distinct fresh holder, had only **28,401 TRX** of signed energy
+  principal. Its confirmed receipt charged **99,764** to the caller's stake, with no origin energy
+  or energy fee. At 3.5 Energy/TRX that stake could supply at most 99,404 including a unit of
+  rounding. Density therefore exceeded 3.5 under the indexed history. Between 110 and 131
+  the signed operations consist only of transfers, delegations/returns or direct USDT transfer/approval;
+  none has internal actions. Native delegation reallocates weight; the [v37 transaction loop](https://github.com/tronprotocol/java-tron/blob/d5c3d1d1fd0cad12f09c4346d6ac937ab2cbb071/framework/src/main/java/org/tron/core/db/Manager.java#L1897-L1914) updates the adaptive limit **after** processing the transactions.
+- For **131**, round the signed principal down to **30,436 TRX**: stake alone guarantees
+  **106,526 Energy**, below its signed fee cap. Its own receipt is not used to derive the
+  allowance, available budget, or dynamic factor. Trace every TVM storage read and exclude
+  budget-sensitive opcodes, child frames, or external state reads. At the conservative rate with
+  **zero spendable TRX**, and again at a higher modeled rate with the actual liquid balance,
+  Go and the original v37 JVM return one, emit the same Approval and write the single derived
+  allowance to **100,000,000**. Both match the held-out receipt: **22,688 base + 77,076
+  penalty = 99,764 Energy**. The allowance is a signed-history/runtime derivation, not a raw
+  post-state query. Request USDT words 2, 10 and
+  `4bf042ca084510156788fc46396b5417bc623db6b68ab2af2edf280827adc2e7`
+  for this call; only the last is additional to the Manager’s 16 observed keys.
+  No invented global stocks enter the Manager fixture.
+- This is an additional VM outcome under the published-history assumption, **not** exact
+  historical resource stocks/fee attribution, a checkpoint, or full-block execution.
+  Run `go test ./internal/vmoracle -run 'TestMainnetContractBlock(BoundedApproval|FundingGuardrails|RejectsIncompleteActionIndexes)'`
+  offline; `make oracle-target-v37 JAVA_TRON_V37_ROOT=...` adds the pinned JVM and writes
+  `.cache/contract-signoff/v37-bounded-approval.json`.
 
 ### Resource clock and raw checkpoint inputs
 
@@ -389,6 +427,7 @@ python3 test/differential/capture_transfer_funding.py --fetch \
 make capture-contract-history
 make capture-resource-history
 make capture-approval-history
+make capture-internal-actions
 make capture-bandwidth-history
 make capture-asset-bandwidth
 make capture-delegation-clocks

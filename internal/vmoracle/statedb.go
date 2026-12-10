@@ -18,7 +18,15 @@ import (
 // netWrites re-reads.
 type trackingStateDB struct {
 	tvm.StateDB
+	read   func([]byte, [32]byte)
 	writes map[string]map[[32]byte]struct{}
+}
+
+func (t *trackingStateDB) GetStorage(addr []byte, key [32]byte) ([32]byte, bool) {
+	if t.read != nil {
+		t.read(addr, key)
+	}
+	return t.StateDB.GetStorage(addr, key)
 }
 
 func (t *trackingStateDB) SetStorage(addr []byte, key [32]byte, value [32]byte) {

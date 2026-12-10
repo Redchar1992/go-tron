@@ -228,7 +228,7 @@ func TestJavaOracleTargetV37ContractCohort(t *testing.T) {
 	if os.Getenv("JTRON_TARGET_V37_INTEGRATION") != "1" {
 		t.Skip("requires clean java-tron GreatVoyage-v4.8.2.2")
 	}
-	const revision = "d5c3d1d1fd0cad12f09c4346d6ac937ab2cbb071"
+	const revision = historicalV37Revision
 	java, e := NewOracleClientFromEnv()
 	if e != nil {
 		t.Fatal(e)
@@ -236,6 +236,7 @@ func TestJavaOracleTargetV37ContractCohort(t *testing.T) {
 	defer java.Close()
 	requireReferenceRevision(t, java, revision)
 	t.Run("headers", func(t *testing.T) { checkMainnetHeaderAdmission(t, java, revision) })
+	t.Run("bounded-approval", func(t *testing.T) { checkBoundedApproval(t, java) })
 	t.Run("funded", func(t *testing.T) { checkMainnetMetering(t, java, revision) })
 	t.Run("faults", func(t *testing.T) { checkMainnetFaultBudgets(t, java, revision) })
 }

@@ -27,6 +27,12 @@ func Execute(w World, tx Tx) (Execution, error) {
 }
 
 func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Execution, error) {
+	return executeObserved(w, tx, trace, nil)
+}
+
+// The optional read observer covers opcode reads including SSTORE's original-value
+// check. It never supplies or overrides state, and is not part of the node path.
+func executeObserved(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64), read func([]byte, [32]byte)) (Execution, error) {
 	owner, err := decodeAddr(tx.Owner)
 	if err != nil {
 		return Execution{}, fmt.Errorf("owner: %w", err)
@@ -42,7 +48,7 @@ func executeTraced(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64)) (Ex
 	if err != nil {
 		return Execution{}, err
 	}
-	sdb := &trackingStateDB{StateDB: mem, writes: map[string]map[[32]byte]struct{}{}}
+	sdb := &trackingStateDB{StateDB: mem, read: read, writes: map[string]map[[32]byte]struct{}{}}
 
 	// Resolve the tx shape.
 	var contractAddr, code, input []byte

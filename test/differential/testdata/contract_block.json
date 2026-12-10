@@ -26,6 +26,8 @@
     "resourceSHA256": "90a305266c9ffa42ae4d18591354c5e4d83912e3da1ba5c6aad3acc660fd50d6",
     "approvalEvidence": "contract_block_approvals.json.gz",
     "approvalSHA256": "d4b9b6e15c63736dd294323085f369cfac1bbc6a07946d348a7be424b063b3e6",
+    "internalActions": "contract_block.internal-actions.json.gz",
+    "internalActionsSHA256": "2003f24796ae6a57ab2308d5db853397886038d79efe2f58cf4adc1a721b0a5d",
     "liquidHolderEvidence": "contract_block_liquid_holders.json",
     "liquidFunding": "contract_block_liquid.json",
     "liquidSHA256": "663d59bf6b6bc5121ade70d71d0f879000fe500ba7a630f9293046f549acf975",

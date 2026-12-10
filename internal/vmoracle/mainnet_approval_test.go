@@ -66,9 +66,18 @@ func readApprovalInput(t *testing.T, path, digest string, out any) {
 	}
 }
 
+type approvalInterval struct {
+	fixture    *replay.ContractBlockFixture
+	windows    []historyWindow
+	accounts   []approvalAccount
+	grantedSUN map[string]int64
+	price      int64
+}
+
 // The two accounts first appear within six blocks of the target. Inspect every signed
 // transaction and receipt in the interval, not just a negative address-index query.
-func TestMainnetContractBlockApprovalHistory(t *testing.T) {
+func verifiedApprovalInterval(t *testing.T) approvalInterval {
+	t.Helper()
 	f, h := readContractHistory(t)
 	resources := readResourceHistory(t, f)
 	dir := filepath.Join(repoRoot(t), "test", "differential", "testdata")
@@ -92,11 +101,14 @@ func TestMainnetContractBlockApprovalHistory(t *testing.T) {
 	windows := append(slices.Concat(ah.Earlier, h.Prior), historyWindow{f.Block, target})
 	blockByHeight := map[int64]replay.BlockFixture{}
 	tracked := map[string]bool{}
+	holderCall := map[string]string{}
+	principals := map[string]int64{}
 	for n, a := range ah.Accounts {
 		if a.Index != []int{110, 131}[n] || len(a.Owner) != 42 || a.Owner[:2] != "41" || tracked[a.Owner] {
 			t.Fatal("wrong approval cohort")
 		}
 		tracked[a.Owner] = true
+		holderCall[a.Owner] = f.Block.Transactions[a.Index].TxID
 	}
 	byID := map[string]*core.Transaction{}
 	activity := map[string][]approvalActivity{}
@@ -156,7 +168,7 @@ func TestMainnetContractBlockApprovalHistory(t *testing.T) {
 					t.Fatal("malformed USDT Approval in full interval")
 				}
 				who := "41" + log.Topics[1][24:]
-				if tracked[who] {
+				if tracked[who] && id != holderCall[who] {
 					grants[who] = append(grants[who], id)
 				}
 			}
@@ -177,7 +189,7 @@ func TestMainnetContractBlockApprovalHistory(t *testing.T) {
 		id := f.Block.Transactions[a.Index].TxID
 		last := len(a.History) - 1
 		url := "https://api.trongrid.io/v1/accounts/" + owner + "/transactions?only_confirmed=true&min_timestamp=0&max_timestamp=" + strconv.FormatInt(f.Block.Timestamp, 10) + "&order_by=block_timestamp%2Casc&limit=200"
-		if a.HistoryURL != url || a.PageSize == nil || *a.PageSize != len(a.History) || a.HasNext == nil || *a.HasNext || last != 2+n || !slices.Equal(activity[owner], a.History) || a.History[last].TxID != id || !slices.Equal(grants[owner], []string{id}) {
+		if a.HistoryURL != url || a.PageSize == nil || *a.PageSize != len(a.History) || a.HasNext == nil || *a.HasNext || last != 2+n || !slices.Equal(activity[owner], a.History) || a.History[last].TxID != id || len(grants[owner]) != 0 {
 			t.Fatalf("wrong or incomplete activity/approval interval at %d", a.Index)
 		}
 		first := a.History[0]
@@ -218,8 +230,9 @@ func TestMainnetContractBlockApprovalHistory(t *testing.T) {
 				if j != 1 || hex.EncodeToString(op.ReceiverAddress) != owner || op.Balance != []int64{28_401_000_000, 30_436_881_227}[n] || positions[link.TxID] != []int{66, 52}[n] || op.Resource != core.ResourceCode_ENERGY {
 					t.Fatal("wrong incoming delegation; principal is not available quota")
 				}
+				principals[owner] = op.Balance
 			case *core.TriggerSmartContract:
-				if j != last || len(tx.Signature) != 1 || !crypto.VerifyTransactionSignature(actuator.TxID(tx), tx.Signature[0], op.OwnerAddress) || hex.EncodeToString(op.OwnerAddress) != owner || hex.EncodeToString(op.ContractAddress) != historicalUSDT || len(op.Data) != 68 || hex.EncodeToString(op.Data[:4]) != "095ea7b3" || !bytes.Equal(op.Data[4:16], make([]byte, 12)) || op.CallValue != 0 || op.CallTokenValue != 0 {
+				if j != last || len(tx.Signature) != 1 || !crypto.VerifyTransactionSignature(actuator.TxID(tx), tx.Signature[0], op.OwnerAddress) || hex.EncodeToString(op.OwnerAddress) != owner || hex.EncodeToString(op.ContractAddress) != historicalUSDT || len(op.Data) != 68 || hex.EncodeToString(op.Data[:4]) != "095ea7b3" || !bytes.Equal(op.Data[4:16], make([]byte, 12)) || op.CallValue != 0 || op.CallTokenValue != 0 || op.TokenId != 0 {
 					t.Fatal("not the holder's signed zero-value approve")
 				}
 				signedCall = op
@@ -229,12 +242,6 @@ func TestMainnetContractBlockApprovalHistory(t *testing.T) {
 		}
 		if signedCall == nil {
 			t.Fatal("expected a signed approve")
-		}
-		wantTopics := []string{approvalTopic, fmt.Sprintf("%064s", owner[2:]), hex.EncodeToString(signedCall.Data[4:36])}
-		row := infos[id]
-		amount := hex.EncodeToString(signedCall.Data[36:])
-		if len(row.Log) != 1 || row.Log[0].Address != historicalUSDT[2:] || !slices.Equal(row.Log[0].Topics, wantTopics) || row.Log[0].Data != amount || !slices.Equal(row.ContractResult, []string{fmt.Sprintf("%064x", 1)}) {
-			t.Fatal("independent target Approval event/return disagrees with signed intent")
 		}
 		historicalHeader(t, a.BalanceAnchor)
 		if a.Query.Account.Address != owner || a.Query.Block != (historyID{f.ParentHeader.Number, f.ParentHeader.BlockID}) || len(a.Balances) != 2 || !reflect.DeepEqual(a.Balances[0], a.Balances[1]) || a.Balances[0].Balance == nil || a.Balances[0].Block != (historyID{a.BalanceAnchor.Number, a.BalanceAnchor.BlockID}) || blockByHeight[a.BalanceAnchor.Number].BlockID != a.BalanceAnchor.BlockID {
@@ -255,30 +262,46 @@ func TestMainnetContractBlockApprovalHistory(t *testing.T) {
 		if cap != []int64{100_000, 8118}[n] || slices.Contains(f.Scope.ContractTxIDs, id) != (n == 0) {
 			t.Fatalf("scope must follow independent funding, not the receipt: %d", a.Index)
 		}
-		if n == 0 {
-			if f.PreState.Accounts[owner].Balance != liquid {
-				t.Fatal("fixture does not use historical balance")
-			}
-			verifyApprovalSlot(t, f, id, owner, hex.EncodeToString(signedCall.Data[16:36]), amount, cap)
+		if n == 0 && f.PreState.Accounts[owner].Balance != liquid {
+			t.Fatal("fixture does not use historical balance")
 		}
 	}
-	t.Log("2,592 prior receipt identities, six linked blocks, 556 target rows; both callers' signed history from creation. Index 110 funded independently, index 131 not signed off.")
+	return approvalInterval{f, windows, ah.Accounts, principals, price}
+}
+
+func TestMainnetContractBlockApprovalHistory(t *testing.T) {
+	interval := verifiedApprovalInterval(t)
+	f := interval.fixture
+	for n, a := range interval.accounts {
+		row := interval.windows[len(interval.windows)-1].Infos[a.Index]
+		id, owner := f.Block.Transactions[a.Index].TxID, a.Owner
+		_, tx, e := signedContractBlockWorld(f, id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		data, e := hex.DecodeString(tx.Data)
+		if e != nil || len(data) != 68 {
+			t.Fatal("malformed approval")
+		}
+		approvalTopic := fmt.Sprintf("%x", crypto.Keccak256([]byte("Approval(address,address,uint256)")))
+		wantTopics := []string{approvalTopic, fmt.Sprintf("%064s", owner[2:]), hex.EncodeToString(data[4:36])}
+		amount := hex.EncodeToString(data[36:])
+		if len(row.Log) != 1 || row.Log[0].Address != historicalUSDT[2:] || !slices.Equal(row.Log[0].Topics, wantTopics) || row.Log[0].Data != amount || !slices.Equal(row.ContractResult, []string{fmt.Sprintf("%064x", 1)}) {
+			t.Fatal("independent target Approval event/return disagrees with signed intent")
+		}
+		if n == 0 {
+			verifyApprovalSlot(t, f, id, owner, hex.EncodeToString(data[16:36]), amount, *a.Balances[0].Balance/interval.price)
+		}
+	}
+	t.Log("2,592 prior receipt identities and 556 target rows; direct history and initial allowances for both holders")
 }
 
 // Solidity allowed[owner][spender], mapping at seed 1. Bind both key order and
 // the write to observable behavior of the actual deployed runtime on disposable worlds.
 func verifyApprovalSlot(t *testing.T, f *replay.ContractBlockFixture, id, owner, spender, amount string, cap int64) {
 	t.Helper()
-	word := func(addr string) []byte {
-		b, e := hex.DecodeString(addr)
-		if e != nil || len(b) != 20 {
-			t.Fatal("not a 20-byte address")
-		}
-		return append(make([]byte, 12), b...)
-	}
-	seed := make([]byte, 32)
-	seed[31] = 1
-	key := hex.EncodeToString(crypto.Keccak256(append(word(spender), crypto.Keccak256(append(word(owner[2:]), seed...))...)))
+	word := func(addr string) []byte { return approvalAddressWord(t, addr) }
+	key := approvalKey(t, owner, spender)
 	zero := fmt.Sprintf("%064x", 0)
 	w, tx, r, e := contractBlockOracleInputFor(f, id)
 	if e != nil {
@@ -335,4 +358,21 @@ func verifyApprovalSlot(t *testing.T, f *replay.ContractBlockFixture, id, owner,
 		acc.Storage[key] = replacement
 		read(owner[2:], spender, replacement)
 	}
+}
+
+func approvalAddressWord(t *testing.T, addr string) []byte {
+	t.Helper()
+	b, e := hex.DecodeString(addr)
+	if e != nil || len(b) != 20 {
+		t.Fatal("not a 20-byte address")
+	}
+	return append(make([]byte, 12), b...)
+}
+
+func approvalKey(t *testing.T, owner, spender string) string {
+	t.Helper()
+	seed := make([]byte, 32)
+	seed[31] = 1
+	inner := crypto.Keccak256(append(approvalAddressWord(t, owner[2:]), seed...))
+	return hex.EncodeToString(crypto.Keccak256(append(approvalAddressWord(t, spender), inner...)))
 }

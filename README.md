@@ -6,7 +6,10 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 > transactions reproduce the block root and match the ordered receipt archive. The Manager replays **7 of 208
 > contract transactions** in block order: five successful USDT transfers, one approval and one zero-budget failure.
 > Ten balance writes and one allowance write match independent historical evidence;
-> Go and pinned java-tron agree on all six VM energy totals. All 16 observed storage words are supplied.
+> Go and pinned java-tron agree on all six VM energy totals. All 16 observed Manager storage words are supplied.
+> Separately, [approval 131](SCOPE.md#a-separate-bounded-replay-of-approval-131) matches the v37 JVM and mainnet
+> receipt under a stake-only lower bound derived from two published internal-action indexes. This is an eighth
+> distinct VM outcome, not an eighth ordered Manager execution or an archive-backed whole-block sign-off.
 > All 556 transactions also reconcile to independent native balance operations (107,149,400 SUN
 > in fees). Of those, 527 fee splits are uniquely identifiable and 29 are not. This is **not**
 > full historical execution or proof of who supplied the resource units; see [scope](SCOPE.md).

@@ -71,6 +71,7 @@ func TestJavaOracleMainnetContractBlock(t *testing.T) {
 }
 
 const mainnetOracleRevision = "a79693e4508c05650cc474f23e7f97451d2861ec"
+const historicalV37Revision = "d5c3d1d1fd0cad12f09c4346d6ac937ab2cbb071"
 
 // Do not sign off against a constant version label or a locally patched VM.
 func requireMainnetReference(t testing.TB, client *OracleClient) {
@@ -96,8 +97,25 @@ func contractBlockOracleInput(f *replay.ContractBlockFixture) (World, Tx, replay
 }
 
 func contractBlockOracleInputFor(f *replay.ContractBlockFixture, target string) (World, Tx, replay.Receipt, error) {
+	world, tx, err := signedContractBlockWorld(f, target)
+	if err != nil {
+		return World{}, Tx{}, replay.Receipt{}, err
+	}
+	receipts, _, err := f.ResolvedReceipts()
+	if err != nil {
+		return World{}, Tx{}, replay.Receipt{}, err
+	}
+	receipt, ok := receiptForContractID(receipts, tx.TxID)
+	if !ok {
+		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("no receipt for scoped tx %s", target)
+	}
+	return world, tx, receipt, nil
+}
+
+// Construct execution inputs without looking up the transaction's expected receipt.
+func signedContractBlockWorld(f *replay.ContractBlockFixture, target string) (World, Tx, error) {
 	if f.PreState == nil {
-		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("contract fixture has no prestate")
+		return World{}, Tx{}, fmt.Errorf("contract fixture has no prestate")
 	}
 	target = strings.TrimPrefix(strings.TrimPrefix(target, "0x"), "0X")
 	var fixtureTx replay.TxFixture
@@ -109,11 +127,11 @@ func contractBlockOracleInputFor(f *replay.ContractBlockFixture, target string) 
 		}
 	}
 	if !found {
-		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("scoped tx %s is not in block", target)
+		return World{}, Tx{}, fmt.Errorf("scoped tx %s is not in block", target)
 	}
 	full, err := fixtureTx.BuildTx()
 	if err != nil {
-		return World{}, Tx{}, replay.Receipt{}, err
+		return World{}, Tx{}, err
 	}
 	var trigger *core.TriggerSmartContract
 	for _, contract := range full.GetRawData().GetContract() {
@@ -122,12 +140,12 @@ func contractBlockOracleInputFor(f *replay.ContractBlockFixture, target string) 
 		}
 		trigger = new(core.TriggerSmartContract)
 		if err := proto.Unmarshal(contract.GetParameter().GetValue(), trigger); err != nil {
-			return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("decode trigger: %w", err)
+			return World{}, Tx{}, fmt.Errorf("decode trigger: %w", err)
 		}
 		break
 	}
 	if trigger == nil {
-		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("scoped tx %s is not TriggerSmartContract", target)
+		return World{}, Tx{}, fmt.Errorf("scoped tx %s is not TriggerSmartContract", target)
 	}
 	accounts := make(map[string]Account, len(f.PreState.Accounts))
 	for address, account := range f.PreState.Accounts {
@@ -156,28 +174,28 @@ func contractBlockOracleInputFor(f *replay.ContractBlockFixture, target string) 
 	}
 	if checkpoint := f.DynamicEnergy; checkpoint != nil {
 		if err := checkpoint.Validate(); err != nil {
-			return World{}, Tx{}, replay.Receipt{}, err
+			return World{}, Tx{}, err
 		}
 		if f.ParentHeader == nil || checkpoint.Number != f.ParentHeader.Number || !strings.EqualFold(strings.TrimPrefix(checkpoint.BlockID, "0x"), f.ParentHeader.BlockID) {
-			return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("dynamic energy checkpoint is not at the captured parent")
+			return World{}, Tx{}, fmt.Errorf("dynamic energy checkpoint is not at the captured parent")
 		}
 		if _, ok := checkpoint.Contracts[hex.EncodeToString(trigger.GetContractAddress())]; !ok {
-			return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("dynamic energy checkpoint missing the triggered contract")
+			return World{}, Tx{}, fmt.Errorf("dynamic energy checkpoint missing the triggered contract")
 		}
 		world.DynamicEnergy = checkpoint.Params
 		world.ContractEnergy = checkpoint.Contracts
 	}
 	if s := f.ChainState; s != nil {
 		if f.Network != "mainnet" || f.ParentHeader == nil || s.Number != f.ParentHeader.Number || !strings.EqualFold(strings.TrimPrefix(s.BlockID, "0x"), f.ParentHeader.BlockID) || s.BlockID == "" {
-			return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("resource snapshot is not at the captured mainnet parent")
+			return World{}, Tx{}, fmt.Errorf("resource snapshot is not at the captured mainnet parent")
 		}
 		parent, err := f.ParentHeader.CapturedHeader()
 		if err != nil {
-			return World{}, Tx{}, replay.Receipt{}, err
+			return World{}, Tx{}, err
 		}
 		parentID, err := block.IDFromHeaderRaw(parent.RawData)
 		if err != nil || hex.EncodeToString(parentID) != f.ParentHeader.BlockID || f.ParentHeader.BlockID != f.Block.ParentHash || f.ParentHeader.Number+1 != f.Block.Number || f.ParentHeader.Timestamp < 0 {
-			return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("resource clock not bound to the signed parent header")
+			return World{}, Tx{}, fmt.Errorf("resource clock not bound to the signed parent header")
 		}
 		world.Block.ResourceParentTimestamp = &f.ParentHeader.Timestamp
 		world.DynamicProps = DynamicProps{TotalEnergyWeight: s.DynamicProps.TotalEnergyWeight, TotalEnergyCurrentLimit: s.DynamicProps.TotalEnergyCurrentLimit, EnergyFee: s.DynamicProps.EnergyFee,
@@ -185,14 +203,14 @@ func contractBlockOracleInputFor(f *replay.ContractBlockFixture, target string) 
 		for address, res := range s.Accounts {
 			account := world.Accounts[address]
 			if pre, exists := f.PreState.Accounts[address]; exists && pre.Balance != res.Balance {
-				return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("conflicting snapshot balances for %s", address)
+				return World{}, Tx{}, fmt.Errorf("conflicting snapshot balances for %s", address)
 			}
 			account.Balance, account.EnergyStake, account.FrozenV2Energy = res.Balance, res.FrozenBalanceForEnergy, res.FrozenV2Energy
 			account.AcquiredDelegatedEnergy, account.AcquiredDelegatedV2Energy = res.AcquiredDelegatedEnergy, res.AcquiredDelegatedV2Energy
 			account.EnergyUsage, account.LatestConsumeSlot = res.EnergyUsage, res.LatestConsumeTimeForEnergy
 			account.EnergyWindowSize, account.EnergyWindowOptimized = res.EnergyWindowSize, res.EnergyWindowOptimized
 			if _, err := account.frozenEnergySun(); err != nil || account.EnergyUsage < 0 || account.LatestConsumeSlot < 0 || account.LatestConsumeSlot > resource.HeadSlot(f.ParentHeader.Timestamp, 0) || account.EnergyWindowSize < 0 {
-				return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("invalid resource state for %s", address)
+				return World{}, Tx{}, fmt.Errorf("invalid resource state for %s", address)
 			}
 			world.Accounts[address] = account
 		}
@@ -207,15 +225,7 @@ func contractBlockOracleInputFor(f *replay.ContractBlockFixture, target string) 
 		FeeLimit:  feeLimit,
 		TxID:      target,
 	}
-	receipts, _, err := f.ResolvedReceipts()
-	if err != nil {
-		return World{}, Tx{}, replay.Receipt{}, err
-	}
-	receipt, ok := receiptForContractID(receipts, target)
-	if !ok {
-		return World{}, Tx{}, replay.Receipt{}, fmt.Errorf("no receipt for scoped tx %s", target)
-	}
-	return world, tx, receipt, nil
+	return world, tx, nil
 }
 
 // A subsequent archive fixture must not silently take the old base-only oracle path.

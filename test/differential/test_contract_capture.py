@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import capture_archive_prestate as archive
 import capture_contract_block as capture
 import capture_holder_ledger as ledger
+import capture_internal_actions as actions
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -122,3 +123,23 @@ class CaptureTest(unittest.TestCase):
         for value in ("0x", "f" * 65, "zz", None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 archive.word(value)
+
+    def test_partial_action_stream_is_not_cached_as_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            c = actions.Capture(Path(td), True)
+            with patch.object(actions, "fetch_sqd", return_value=b'{"header":{"number":10}}\n'):
+                with self.assertRaisesRegex(ValueError, "partial"):
+                    actions.stream(c, 10, 11)
+            self.assertEqual(list(Path(td).iterdir()), [])
+
+    def test_action_capture_obeys_advertised_backoff_without_retrying_denied_requests(self):
+        with patch.object(actions.subprocess, "check_output", side_effect=[b"busy\n529|10", b"ok\n200|"]) as http:
+            with patch.object(actions.time, "sleep") as sleep:
+                self.assertEqual(actions.fetch_sqd(actions.query(10, 11)), b"ok")
+                sleep.assert_called_once_with(10)
+                self.assertEqual(http.call_count, 2)
+        for status in (b"401|", b"429|60", b"529|120"):
+            with self.subTest(status=status), patch.object(actions.subprocess, "check_output", return_value=b"error\n"+status) as http:
+                with self.assertRaises(ValueError):
+                    actions.fetch_sqd(actions.query(10, 11))
+                self.assertEqual(http.call_count, 1)
