@@ -459,6 +459,31 @@ make capture-fault-principal
   A zero exit on the mixed fixture means its **scoped checks**
   passed; the report still lists `block:prestate`, seven unverified full bills, the unmeasured fault base energy, and the skipped IDs.
 
+### Transaction inclusion and rollover of the native recent-transaction index
+
+For target **#86495208**, Go and the original v37 JVM generate the same 556
+`trans[SHA256(raw_data)]` rows, each with value `000000000527cfe8`
+(eight-byte big-endian block height). Signatures and `ret` affect the Merkle leaf,
+not this key. The independent [SQD TRON archive](https://sqd.dev/chains/tron/)
+positions agree with the rehashed native bodies and the target’s complete receipt archive.
+At native `recent-transaction[cfe8]` the new JSON capsule is **37,287 bytes**,
+SHA-256 `0696c4bae5131e1f682ac282c67796ea10bf026e16edba31465dfa27ac591c3a`.
+The signed block **#86429672** occupied the same 16-bit slot with **324** IDs:
+the new ordered list replaces it, it does not append to it.
+
+The pinned JVM executes the original `Manager.validateDup`, `TransactionStore.put`
+and `Manager.updateRecentTransaction` with a controlled backing KV. This verifies
+the bytes and duplicate-check behavior, **not** that the actual native parent had
+no such IDs. It adds **no** VM executions. The portable/LevelDB path must actually
+read the parent index, do per-transaction admission before fees, and compare the
+inclusion and ring rows with the independent child. A previously indexed transaction
+or second inclusion in the same block rejects the block; a consensus-included
+`OUT_OF_ENERGY` still gets an index. Omitted portable points are unknown, not absences.
+The disk control also proves that rejection of tx 1 revokes tx 0’s index and account
+debit before a subsequent valid block on the same parent. Use
+`make capture-transaction-index` for opt-in recapture, `make contract-signoff` offline,
+or `make oracle-target-v37 JAVA_TRON_V37_ROOT=...` for the JVM report.
+
 ### Strict native checkpoint replay
 
 `--contract-checkpoint` is a separate full-order execution path, not an option to lend
@@ -490,7 +515,7 @@ without independent evidence, the global state root, transaction authorization o
 - The offline acceptance control pairs the **real #86495207 header and body** with explicitly
   controlled balances, a different two-transaction child and an independent child database.
   The first payer exhausts the shared free pool; the next VM payer burns the full wire fee.
-  It checks 30 touched keys including PUBLIC_NET_USAGE/TIME, witness permission and recent-block rows, portable replay, independent
+  It checks 38 touched keys including PUBLIC_NET_USAGE/TIME, the mandatory fee stocks, witness permission, transaction inclusion and both recent rings, portable replay, independent
   end-state mismatch, and rejection of the actual 556-transaction target against those
   fabricated balances. Original JVM `Storage` also checks the sixteen known USDT slot positions
   and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**

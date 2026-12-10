@@ -979,6 +979,9 @@ func (m *Manager) processBlock(b *core.Block) error {
 			return fmt.Errorf("manager: block %d fee ledger: %w", blk.Number, err)
 		}
 	}
+	// This path has an authoritative native duplicate index, unlike a partially
+	// provisioned diagnostic or a live database not backfilled with native IDs.
+	var indexedIDs [][]byte
 	for i, tx := range b.GetTransactions() {
 		if m.replayFilter != nil && !m.replayFilter(tx) {
 			continue
@@ -986,6 +989,16 @@ func (m *Manager) processBlock(b *core.Block) error {
 		if m.lenient {
 			if err := m.provisionReplay(tx); err != nil {
 				return fmt.Errorf("manager: block %d tx %d provision: %w", block.Number(b), i, err)
+			}
+		}
+		var indexedID []byte
+		if m.checkpointAdmission {
+			if err := block.CheckTAPOS(tx.GetRawData(), m.state.RecentBlock); err != nil {
+				return fmt.Errorf("block %d tx %d: %w", blk.Number, i, err)
+			}
+			indexedID = actuator.TxID(tx)
+			if err := m.state.RequireUnseenTransaction(indexedID); err != nil {
+				return fmt.Errorf("block %d tx %d: %w", blk.Number, i, err)
 			}
 		}
 		if m.feeAccounting {
@@ -1018,6 +1031,14 @@ func (m *Manager) processBlock(b *core.Block) error {
 			if err := ledger.energy(vm.Energy.EnergyFee); err != nil {
 				return fmt.Errorf("manager: block %d tx %d energy fee ledger: %w", blk.Number, i, err)
 			}
+		}
+		if m.checkpointAdmission {
+			// Native processTransaction posts even an included OUT_OF_ENERGY
+			// receipt. An actual rejection above, or a later block failure, does not commit it.
+			if err := m.state.IndexTransaction(blk.Number, indexedID); err != nil {
+				return err
+			}
+			indexedIDs = append(indexedIDs, indexedID)
 		}
 		receipts = append(receipts, res.Receipts...)
 	}
@@ -1056,6 +1077,9 @@ func (m *Manager) processBlock(b *core.Block) error {
 			return err
 		}
 		if err = m.state.SaveRecentBlock(id); err != nil {
+			return err
+		}
+		if err = m.state.SaveRecentTransactions(blk.Number, indexedIDs); err != nil {
 			return err
 		}
 	}

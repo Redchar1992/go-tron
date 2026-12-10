@@ -21,9 +21,14 @@ type HeaderInput struct {
 	Ancestors []string `json:"ancestors"`
 }
 
-// Request is one NDJSON request accepted by the persistent jtron-oracle process.
-// Method is reserved for control requests such as "ping"; execution requests set World and Tx.
+// TxIndexInput carries signed block bytes, never expected index rows.
+type TxIndexInput struct {
+	Blocks []string `json:"blocks"`
+}
+
+// Request is one NDJSON control or execution request.
 type Request struct {
+	TxIndex    *TxIndexInput    `json:"txIndex,omitempty"`
 	Headers    *HeaderInput     `json:"headers,omitempty"`
 	Delegation *DelegationInput `json:"delegation,omitempty"`
 	StorageRow *StorageInput    `json:"storageRow,omitempty"`

@@ -12,6 +12,7 @@ final class OracleTypes {
 
   static final class Request {
     String method;
+    org.tron.core.db.TransactionIndexProbe.Input txIndex;
     org.tron.core.db.HeaderAdmissionProbe.Input headers;
     BandwidthOracle.Input wire;
     DelegationOracle.Input delegation;

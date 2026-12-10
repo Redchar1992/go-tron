@@ -18,16 +18,18 @@ import (
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
+	"github.com/Redchar1992/go-tron/internal/state"
 )
 
 // CheckpointReport deliberately separates execution, receipt comparisons and post-state.
 // Child comparison covers the actual read/write set and the required fee stocks,
 // not all untouched chain state.
 type CheckpointReport struct {
-	NativeFeeCounters     []NativeFeeComparison `json:"nativeFeeCounters,omitempty"` // only with independent child input
-	NativeHeaderAdmission bool                  `json:"nativeHeaderAdmission"`       // effective parent key, signed references and new recent row
-	RecallClocksChecked   int                   `json:"recallClocksChecked,omitempty"`
-	RecallClocksMatched   int                   `json:"recallClocksMatched,omitempty"`
+	TransactionIndex      *TransactionIndexReport `json:"transactionIndex,omitempty"`
+	NativeFeeCounters     []NativeFeeComparison   `json:"nativeFeeCounters,omitempty"` // only with independent child input
+	NativeHeaderAdmission bool                    `json:"nativeHeaderAdmission"`       // effective parent key, signed references and new recent row
+	RecallClocksChecked   int                     `json:"recallClocksChecked,omitempty"`
+	RecallClocksMatched   int                     `json:"recallClocksMatched,omitempty"`
 	replay.ContractBlockReport
 	ParentReadSet        string   `json:"parentReadSet,omitempty"`
 	ReadSetScope         string   `json:"readSetScope,omitempty"`
@@ -107,7 +109,51 @@ func evidenceHash(v []byte, exists bool) string {
 	}
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(v))
 }
-func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *checkpoint.Snapshot, feeProperties ...string) error {
+
+// Summarize only actual writes committed to the revocable overlay. Mandatory
+// keys follow the signed block, never the set the Go implementation happened to touch.
+type TransactionIndexReport struct {
+	Posted           int    `json:"posted"`
+	RecentSlot       string `json:"recentSlot"`
+	RecentSHA256     string `json:"recentSHA256"`
+	ChildRowsChecked int    `json:"childRowsChecked"`
+	ChildRowsMatched int    `json:"childRowsMatched"`
+}
+
+func requireIndexWrites(o *checkpointOverlay, b *core.Block) (*TransactionIndexReport, map[string]bool, error) {
+	n := block.Number(b)
+	ids := make([][]byte, 0, len(b.Transactions))
+	required := map[string]bool{}
+	check := func(k, v []byte) error {
+		m, ok := o.writes[string(k)]
+		if !ok || m.Delete || !bytes.Equal(m.Value, v) || required[string(k)] {
+			return fmt.Errorf("missing, duplicate or wrong transaction-index write %x", k)
+		}
+		required[string(k)] = true
+		return nil
+	}
+	height := binary.BigEndian.AppendUint64(nil, uint64(n))
+	for _, tx := range b.Transactions {
+		id := actuator.TxID(tx)
+		k, e := state.TransactionIndexKey(id)
+		if e != nil {
+			return nil, nil, e
+		}
+		if e = check(k, height); e != nil {
+			return nil, nil, e
+		}
+		ids = append(ids, id)
+	}
+	slot, v, e := state.RecentTransactionRow(n, ids)
+	if e != nil {
+		return nil, nil, e
+	}
+	if e = check(state.RecentTransactionKey(slot), v); e != nil {
+		return nil, nil, e
+	}
+	return &TransactionIndexReport{Posted: len(ids), RecentSlot: hex.EncodeToString(slot), RecentSHA256: fmt.Sprintf("%x", sha256.Sum256(v))}, required, nil
+}
+func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *checkpoint.Snapshot, indexKeys map[string]bool, feeProperties ...string) error {
 	keys := map[string]bool{}
 	feeKeys := map[string]string{}
 	for _, name := range feeProperties {
@@ -153,6 +199,12 @@ func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *ch
 			report.NativeFeeCounters = append(report.NativeFeeCounters, NativeFeeComparison{
 				Property: name, ParentSun: int64(binary.BigEndian.Uint64(base)), GoChildSun: int64(binary.BigEndian.Uint64(got)), NativeChildSun: int64(binary.BigEndian.Uint64(want)),
 			})
+		}
+		if indexKeys[key] {
+			report.TransactionIndex.ChildRowsChecked++
+			if present && exists && bytes.Equal(got, want) {
+				report.TransactionIndex.ChildRowsMatched++
+			}
 		}
 		report.ChildKeysChecked++
 		if present == exists && (!present || capsuleEqual(k, got, want)) {
@@ -327,8 +379,13 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	if e = m.db.CommitAllAtomic(nil); e != nil {
 		return r, e
 	}
+	var indexKeys map[string]bool
+	r.TransactionIndex, indexKeys, e = requireIndexWrites(overlay, b)
+	if e != nil {
+		return r, e
+	}
 	if child != nil {
-		if e = compareChild(r, overlay, child, burnStock, ordinaryNetStock, createNetStock); e != nil {
+		if e = compareChild(r, overlay, child, indexKeys, burnStock, ordinaryNetStock, createNetStock); e != nil {
 			return r, e
 		}
 	}

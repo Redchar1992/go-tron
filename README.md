@@ -37,6 +37,9 @@ go run ./cmd/gotron --contract-replay test/differential/testdata/contract_block.
 
 Strict replay checks the target header against the parent witness permission and every signed
 TAPOS field against the native `recent-block` table, not the explorer reconstruction.
+Before charging each transaction the strict replay checks the native `trans` table for its raw-data hash.
+Included transactions (even VM failures) post their block height. The optional child also checks
+all inclusion rows and the ordered `recent-transaction` ring capsule, not just VM receipts.
 The optional second snapshot compares the Go-observed read/write set at block end.
 The optional export is outside both inputs and contains only native rows actually read,
 including explicit absences, complete requested asset prefixes and the header evidence.

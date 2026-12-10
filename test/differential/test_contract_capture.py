@@ -11,6 +11,7 @@ import capture_archive_prestate as archive
 import capture_contract_block as capture
 import capture_holder_ledger as ledger
 import capture_internal_actions as actions
+import capture_transaction_index as tx_index
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -143,3 +144,23 @@ class CaptureTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     actions.fetch_sqd(actions.query(10, 11))
                 self.assertEqual(http.call_count, 1)
+
+    def test_transaction_index_refuses_foreign_or_misordered_positions_offline(self):
+        raws = ["0a", "0b"]
+        ids = [hashlib.sha256(bytes.fromhex(x)).hexdigest() for x in raws]
+        block = dict(number=10, blockID="aa"*32, parentHash="bb"*32, timestamp=30,
+                     transactions=[dict(txID=tid, rawDataHex=x) for tid, x in zip(ids, raws)])
+        header = dict(number=10, hash=block["blockID"], parentHash=block["parentHash"], timestamp=30)
+        rows = [dict(transactionIndex=i, hash=tid) for i, tid in enumerate(ids)]
+        with tempfile.TemporaryDirectory() as td:
+            cache = tx_index.Capture(Path(td), False)
+            path = Path(td) / cache.key(tx_index.PORTAL, tx_index.query(10))
+            for h, r, valid in ((header, rows, True), (header, rows[:1], False),
+                                (header, rows[::-1], False), ({**header, "number": 11}, rows, False)):
+                with self.subTest(rows=r, header=h):
+                    path.write_text(json.dumps(dict(header=h, transactions=r)))
+                    if valid:
+                        self.assertEqual(tx_index.signed_positions(cache, block)["transactions"], rows)
+                    else:
+                        with self.assertRaises(ValueError):
+                            tx_index.signed_positions(cache, block)

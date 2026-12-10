@@ -271,6 +271,18 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		return nil, errors.New("invalid Go state key")
 	}
 	switch string(group) {
+	case "txi":
+		if len(key) != 32 {
+			return nil, errors.New("invalid transaction index key")
+		}
+		// Native has() also rejects a present legacy full transaction capsule.
+		// Do not reinterpret an unknown read-set point as an absent transaction.
+		return s.raw("trans", key)
+	case "rti":
+		if len(key) != 2 {
+			return nil, errors.New("invalid recent-transaction slot")
+		}
+		return s.raw("recent-transaction", key)
 	case "rb":
 		if len(key) != 2 {
 			return nil, errors.New("invalid recent-block key")

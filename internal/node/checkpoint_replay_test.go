@@ -270,6 +270,23 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	// Java's v0 row key: first 16 bytes of keccak(21-byte address), low 16 of slot.
 	key := append(append([]byte{}, crypto.Keccak256(c)[:16]...), make([]byte, 16)...)
 	s.add("storage-row", key, word)
+	// A complete, empty native transaction table is different from missing input.
+	s["trans"] = map[string][]byte{}
+	s.add("recent-transaction", n64(child.Number)[6:], []byte(fmt.Sprintf(`{"num":%d,"transactionIds":[]}`, child.Number-65536)))
+	t.Run("missing native trans table is not evidence of absence", func(t *testing.T) {
+		cut := nativeStores{}
+		for k, v := range s {
+			if k != "trans" {
+				cut[k] = v
+			}
+		}
+		path := t.TempDir()
+		saveStores(t, path, cut)
+		r, e := CheckpointReplayExport(fixture, path, "", t.TempDir())
+		if e == nil || !strings.Contains(e.Error(), `required java-tron store "trans"`) || r.ParentReadSet != "" || r.AcceptedTransactions != 0 {
+			t.Fatalf("missing native index accepted or exported: %v", e)
+		}
+	})
 	checkFeeParentInputs(t, fixture, s)
 	saveStores(t, parentDir, s)
 	storeAnchor(t, s, cb)
@@ -279,6 +296,15 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	s.add("properties", []byte("PUBLIC_NET_TIME"), n64(p.Timestamp/3000))
 	s.add("account", a, enc(t, &core.Account{Address: a, Balance: 1_000_000, FreeNetUsage: 40 + wireUnits[0], LatestConsumeFreeTime: p.Timestamp / 3000, LatestOprationTime: p.Timestamp}))
 	s.add("account", b, enc(t, &core.Account{Address: b, Balance: 1_000_000 - 2*wireUnits[1] - 6600, LatestOprationTime: p.Timestamp, AccountResource: &core.Account_AccountResource{LatestConsumeTimeForEnergy: p.Timestamp / 3000}}))
+	for _, tf := range child.Transactions {
+		key, err := hex.DecodeString(tf.TxID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.add("trans", key, n64(child.Number))
+	}
+	ring := []byte(fmt.Sprintf(`{"num":%d,"transactionIds":["%s","%s"]}`, child.Number, child.Transactions[0].TxID, child.Transactions[1].TxID))
+	s.add("recent-transaction", n64(child.Number)[6:], ring)
 	saveStores(t, childDir, s)
 	before := fileTree(t, dir)
 	export := t.TempDir()
@@ -289,6 +315,12 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if r.AcceptedTransactions != 2 || r.BillsMatched != 2 || r.Checked != 1 || r.Matched != 1 || !r.ParentLinked || r.ParentReadKeys == 0 || r.ChildKeysChecked == 0 || r.ChildKeysChecked != r.ChildKeysMatched || len(r.SkippedContractTxIDs) != 0 {
 		t.Fatalf("wrong strict coverage %+v", r)
 	}
+	if r.TransactionIndex == nil || r.TransactionIndex.Posted != 2 || r.TransactionIndex.ChildRowsChecked != 3 || r.TransactionIndex.ChildRowsMatched != 3 || r.TransactionIndex.RecentSlot != hex.EncodeToString(n64(child.Number)[6:]) {
+		t.Fatalf("missing confirmed native index checks: %+v", r.TransactionIndex)
+	}
+	checkChildTxIndexControls(t, fixture, parentDir, s, child)
+	checkIndexRollback(t, p, pb, cb, parentDir, signer)
+	checkIndexReadSets(t, fixture, r.ParentReadSet, child.Transactions[0].TxID, cb.Transactions[0])
 	if r.ParentReadSet == "" || r.ChildReadSet == "" {
 		t.Fatal("missing portable disk reads")
 	}

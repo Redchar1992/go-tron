@@ -152,7 +152,7 @@ func TestMainnetContractBlockAssetSponsorCheckpoint(t *testing.T) {
 					t.Fatal(err)
 				}
 				r := new(CheckpointReport)
-				err = compareChild(r, overlay, post)
+				err = compareChild(r, overlay, post, nil)
 				post.Close()
 				if err != nil {
 					t.Fatal(err)

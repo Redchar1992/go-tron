@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 
-	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/crypto"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
@@ -37,11 +36,6 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 	}
 	if err := consensus.VerifyWitnessSignature(h, key, crypto.VerifyTransactionSignature); err != nil {
 		return err
-	}
-	for i, tx := range b.GetTransactions() {
-		if err := block.CheckTAPOS(tx.GetRawData(), m.state.RecentBlock); err != nil {
-			return fmt.Errorf("block %d tx %d: %w", block.Number(b), i, err)
-		}
 	}
 	return nil
 }
