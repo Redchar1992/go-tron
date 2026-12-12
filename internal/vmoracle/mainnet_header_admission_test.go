@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/Redchar1992/go-tron/internal/block"
@@ -85,6 +86,7 @@ func checkMainnetHeaderAdmission(t *testing.T, java *OracleClient, revision stri
 	}
 	var native struct {
 		Rotation *struct {
+			ParentProduction, ChildProduction            *replay.ProductionWindow
 			RawHex, Key                                  string
 			HeldOut, TargetIndex                         int
 			WrongOrderRejected, MaintenanceOffsetMatched bool
@@ -105,6 +107,10 @@ func checkMainnetHeaderAdmission(t *testing.T, java *OracleClient, revision stri
 		if r == nil || r.RawHex != w.RawHex || r.Key != "active_witnesses" || r.HeldOut != w.HeldOut || r.TargetIndex != w.TargetIndex || (!r.WrongOrderRejected || !r.MaintenanceOffsetMatched) {
 			t.Fatalf("original v37 rotation differs: %+v", r)
 		}
+		if r.ParentProduction == nil || r.ChildProduction == nil || !reflect.DeepEqual(r.ParentProduction, w.ParentProduction) || !reflect.DeepEqual(r.ChildProduction, w.ChildProduction) {
+			t.Fatal("historical v37 production windows differ")
+		}
+		t.Logf("129 held-out DPoS applications: parent/child latest height + slot for all 27, 128 filled slots, solid %d -> %d (not historical cumulative counters)", r.ParentProduction.SolidHeight, r.ChildProduction.SolidHeight)
 		t.Logf("v37 WitnessScheduleStore wrote %d bytes; DposService validated %d held-out producers in order, target seat %d; wrong order rejected", len(r.RawHex)/2, r.HeldOut, r.TargetIndex)
 	}
 	id, err := block.ID(b)

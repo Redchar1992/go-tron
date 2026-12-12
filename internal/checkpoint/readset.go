@@ -27,13 +27,16 @@ type rawRow struct {
 	Value []byte `json:"value"`
 }
 type readSet struct {
-	Version     int                 `json:"version"`
-	Anchor      Anchor              `json:"stateTip"`
-	Points      map[string][]byte   `json:"points"`
-	AssetRanges map[string][]rawRow `json:"completeAccountAssetPrefixes"`
+	WitnessRange *witnessRange       `json:"completeWitnessRange,omitempty"`
+	Version      int                 `json:"version"`
+	Anchor       Anchor              `json:"stateTip"`
+	Points       map[string][]byte   `json:"points"`
+	AssetRanges  map[string][]rawRow `json:"completeAccountAssetPrefixes"`
 }
 
-func newReadSet(a Anchor) *readSet         { return &readSet{1, a, map[string][]byte{}, map[string][]rawRow{}} }
+func newReadSet(a Anchor) *readSet {
+	return &readSet{Version: 1, Anchor: a, Points: map[string][]byte{}, AssetRanges: map[string][]rawRow{}}
+}
 func rawKey(table string, k []byte) string { return table + ":" + hex.EncodeToString(k) }
 func (r *readSet) point(key string) ([]byte, error) {
 	b, ok := r.Points[key]

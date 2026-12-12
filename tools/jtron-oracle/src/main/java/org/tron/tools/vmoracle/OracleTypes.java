@@ -11,6 +11,7 @@ final class OracleTypes {
   }
 
   static final class Request {
+    org.tron.core.db.RewardProbe.Input rewards;
     String method;
     org.tron.core.db.CommonAdmissionProbe.Input commonAdmission;
     org.tron.core.db.TransactionIndexProbe.Input txIndex;

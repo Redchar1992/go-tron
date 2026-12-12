@@ -25,6 +25,7 @@ import (
 // Child comparison covers the actual read/write set and the required fee stocks,
 // not all untouched chain state.
 type CheckpointReport struct {
+	Settlement               *CheckpointSettlement   `json:"settlement,omitempty"`
 	ParentRotationRowMatched bool                    `json:"parentRotationRowMatched,omitempty"`
 	TransactionIndex         *TransactionIndexReport `json:"transactionIndex,omitempty"`
 	NativeFeeCounters        []NativeFeeComparison   `json:"nativeFeeCounters,omitempty"` // only with independent child input
@@ -55,11 +56,25 @@ type NativeFeeComparison struct {
 // The immutable base is only ever read. Committing a successful block here
 // collects its writes in RAM so they can be compared to a separate child checkpoint.
 type checkpointOverlay struct {
+	scannedWitnesses bool
 	*checkpoint.Snapshot
 	read   map[string]bool
 	writes map[string]db.Mutation
 }
 
+func (o *checkpointOverlay) Scan(prefix []byte) ([]db.KVPair, error) {
+	rows, err := o.Snapshot.Scan(prefix)
+	if err != nil {
+		return nil, err
+	}
+	if string(prefix) == "w/" {
+		o.scannedWitnesses = true
+	}
+	for _, row := range rows {
+		o.read[string(row.Key)] = true
+	}
+	return rows, nil
+}
 func (o *checkpointOverlay) Get(key []byte) ([]byte, error) {
 	o.read[string(key)] = true
 	return o.Snapshot.Get(key)
@@ -157,6 +172,16 @@ func requireIndexWrites(o *checkpointOverlay, b *core.Block) (*TransactionIndexR
 func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *checkpoint.Snapshot, indexKeys map[string]bool, feeProperties ...string) error {
 	keys := map[string]bool{}
 	feeKeys := map[string]string{}
+	if parent.scannedWitnesses {
+		// Compare both complete ranges, including an unexpected child-only candidate.
+		rows, e := child.Scan([]byte("w/"))
+		if e != nil {
+			return e
+		}
+		for _, row := range rows {
+			keys[string(row.Key)] = true
+		}
+	}
 	for _, name := range feeProperties {
 		key := "p/" + name
 		keys[key] = true // compare even if the executor accidentally skips both its read and write
@@ -255,7 +280,8 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 		return r, e
 	}
 	r.ReceiptOracle = cov
-	r.BandwidthAudit, _, _, e = f.AuditBandwidth(b)
+	var policy replay.WirePolicy
+	r.BandwidthAudit, policy, _, e = f.AuditBandwidth(b)
 	if e != nil {
 		return r, e
 	}
@@ -308,6 +334,8 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	m.SetReceiptSink(func(_ int64, rs []*actuator.Receipt) { execs = rs })
 	m.SetFeeReceiptSink(func(_ int64, rs []bandwidth.Receipt) { fees = rs })
 	// No leniency, synthetic funding, state provider, ID filter or target-derived input.
+	var settlement *CheckpointSettlement
+	m.settlementSink = func(s *CheckpointSettlement) { settlement = s }
 	e = m.PushBlock(b)
 	r.ParentReadKeys = len(overlay.read)
 	if err := p.Fault(); err != nil {
@@ -325,6 +353,23 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 			r.ReadSetScope = "verified input prefix of a rejected block"
 		}
 		return r, fmt.Errorf("checkpoint block did not apply: %w", e)
+	}
+	if settlement == nil {
+		return r, errors.New("missing checkpoint block settlement")
+	}
+	r.Settlement = settlement
+	if r.BandwidthAudit != nil && !settlement.matches(policy) {
+		return r, errors.New("native reward policy disagrees with approved parent proposals")
+	}
+	if a := r.HeaderAdmission; a != nil && a.Rotation != nil && a.Rotation.ParentProduction != nil {
+		base := state.New(db.NewDatabase(overlay))
+		if err := verifyProductionWindow(base, a.Rotation.ParentProduction); err != nil {
+			return r, fmt.Errorf("parent production: %w", err)
+		}
+		if err := verifyProductionWindow(m.state, a.Rotation.ChildProduction); err != nil {
+			return r, fmt.Errorf("child production: %w", err)
+		}
+		settlement.ProductionWindowsMatched = true
 	}
 	r.ParentLinked = true
 	r.NativeHeaderAdmission = true

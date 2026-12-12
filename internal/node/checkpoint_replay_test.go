@@ -263,9 +263,10 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 		t.Fatal("control requires distinct producers")
 	}
 	s.add("account", declared, enc(t, &core.Account{Address: declared}))
-	for k, v := range map[string]int64{"ALLOW_CREATION_OF_CONTRACTS": 1, "TRANSACTION_FEE": 2, "FREE_NET_LIMIT": 600, "PUBLIC_NET_LIMIT": 75 + wireUnits[0], "PUBLIC_NET_USAGE": 150, "PUBLIC_NET_TIME": p.Timestamp/3000 - 14_400, "TOTAL_NET_WEIGHT": 0, "TOTAL_NET_LIMIT": 0, "ENERGY_FEE": 100, "TOTAL_ENERGY_WEIGHT": 0, "TOTAL_ENERGY_CURRENT_LIMIT": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_NEW_REWARD": 0, "ALLOW_DYNAMIC_ENERGY": 0, "CHANGE_DELEGATION": 0, "WITNESS_PAY_PER_BLOCK": 0, "NEXT_MAINTENANCE_TIME": p.Timestamp + 86400000} {
+	for k, v := range map[string]int64{"ALLOW_CREATION_OF_CONTRACTS": 1, "TRANSACTION_FEE": 2, "FREE_NET_LIMIT": 600, "PUBLIC_NET_LIMIT": 75 + wireUnits[0], "PUBLIC_NET_USAGE": 150, "PUBLIC_NET_TIME": p.Timestamp/3000 - 14_400, "TOTAL_NET_WEIGHT": 0, "TOTAL_NET_LIMIT": 0, "ENERGY_FEE": 100, "TOTAL_ENERGY_WEIGHT": 0, "TOTAL_ENERGY_CURRENT_LIMIT": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_NEW_REWARD": 0, "ALLOW_DYNAMIC_ENERGY": 0, "NEXT_MAINTENANCE_TIME": p.Timestamp + 86400000} {
 		s.add("properties", []byte(k), n64(v))
 	}
+	seedSettlementControl(t, s, pb, wit, declared)
 	for _, x := range []*core.Account{{Address: a, Balance: 2_000_000, FreeNetUsage: 80, LatestConsumeFreeTime: p.Timestamp/3000 - 14_400}, {Address: b}, {Address: c, Type: core.AccountType_Contract}} {
 		s.add("account", x.Address, enc(t, x))
 	}
@@ -291,6 +292,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 			t.Fatalf("missing native index accepted or exported: %v", e)
 		}
 	})
+	checkSettlementRollback(t, p, pb, cb, s)
 	checkScheduleControls(t, fixture, s, declared)
 	checkInclusionPropertyControls(t, fixture, s)
 	checkFeeParentInputs(t, fixture, s)
@@ -330,6 +332,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	realParentDir := t.TempDir()
 	saveStores(t, realParentDir, realParent)
 	storeAnchor(t, s, cb)
+	finishSettlementControl(t, s, cb, wit, declared)
 	s.add("properties", []byte("state_flag"), []byte{0, 0, 0, 0}) // the child is not a maintenance block
 	seedFeeControl(s, 73+2*wireUnits[1]+6600, 41+2*wireUnits[1], 29)
 	s.add("recent-block", id[6:8], id[8:16])
@@ -371,6 +374,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 			t.Fatalf("accepted changed child schedule: %v", e)
 		}
 	})
+	checkSettlementControl(t, fixture, r, s)
 	checkChildTxIndexControls(t, fixture, parentDir, s, child)
 	checkIndexRollback(t, p, pb, cb, parentDir, signer)
 	checkIndexReadSets(t, fixture, r.ParentReadSet, child.Transactions[0].TxID, cb.Transactions[0])
@@ -401,8 +405,8 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if err != nil || standalone.ParentReadKeys != r.ParentReadKeys || standalone.ChildKeysMatched != r.ChildKeysMatched || standalone.BillsMatched != 2 || standalone.Matched != 1 {
 		t.Fatalf("portable replay differs: %+v %v", standalone, err)
 	}
-	if !reflect.DeepEqual(standalone.NativeFeeCounters, wantFees) {
-		t.Fatal("portable fee stock evidence did not round trip")
+	if !reflect.DeepEqual(standalone.Settlement, r.Settlement) || !reflect.DeepEqual(standalone.NativeFeeCounters, wantFees) {
+		t.Fatal("portable fee and reward evidence did not round trip")
 	}
 	// The file still has the correct parent and a valid content digest but one
 	// raw account was not captured. It cannot be interpreted as an absent account.
@@ -424,22 +428,10 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if err = json.Unmarshal(pack["points"], &points); err != nil {
 		t.Fatal(err)
 	}
+	checkRewardReadSet(t, fixture, pack, points)
 	delete(points, "account:"+hex.EncodeToString(b))
 	pack["points"], _ = json.Marshal(points)
-	incomplete, _ := json.Marshal(pack)
-	bad := filepath.Join(export, fmt.Sprintf("%x.readset.json.gz", sha256.Sum256(incomplete)))
-	o, err := os.Create(bad)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gz := gzip.NewWriter(o)
-	if _, err = gz.Write(incomplete); err != nil {
-		t.Fatal(err)
-	}
-	if err = gz.Close(); err != nil {
-		t.Fatal(err)
-	}
-	o.Close()
+	bad := writeControlReadSet(t, pack)
 	if _, err = CheckpointReplayFile(fixture, bad, ""); err == nil || !strings.Contains(err.Error(), "unknown checkpoint point") {
 		t.Fatalf("uncaptured account accepted: %v", err)
 	}

@@ -18,6 +18,8 @@ func checkInclusionPropertyControls(t *testing.T, fixture string, good nativeSto
 		opt, flag []byte
 	}{
 		{"missing optimization switch", "CONSENSUS_LOGIC_OPTIMIZATION", nil, nil},
+		{"invalid optimization switch", "CONSENSUS_LOGIC_OPTIMIZATION", n64(2), nil},
+		{"invalid maintenance flag", "state_flag", n64(1), []byte{0, 0, 0, 2}},
 		{"missing maintenance flag", "state_flag", n64(1), nil},
 		{"long instead of native int", "state_flag", n64(1), n64(0)},
 		{"legacy schedule still needs maintenance flag", "state_flag", n64(0), nil},

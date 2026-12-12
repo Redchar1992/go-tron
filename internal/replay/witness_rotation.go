@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"github.com/Redchar1992/go-tron/internal/consensus"
 )
@@ -11,11 +12,13 @@ import (
 // WitnessRotation is an inference from canonical headers. RawHex predicts the
 // native witness_schedule/active_witnesses row; it is not a database read.
 type WitnessRotation struct {
-	FirstCalibration int64  `json:"firstCalibration"`
-	LastCalibration  int64  `json:"lastCalibration"`
-	HeldOut          int    `json:"heldOut"`
-	TargetIndex      int    `json:"targetIndex"`
-	RawHex           string `json:"rawHex"`
+	ParentProduction *ProductionWindow `json:"inferredParentProduction,omitempty"`
+	ChildProduction  *ProductionWindow `json:"inferredChildProduction,omitempty"`
+	FirstCalibration int64             `json:"firstCalibration"`
+	LastCalibration  int64             `json:"lastCalibration"`
+	HeldOut          int               `json:"heldOut"`
+	TargetIndex      int               `json:"targetIndex"`
+	RawHex           string            `json:"rawHex"`
 }
 
 // observedRotation runs only after AuditHeaderAdmission has rehashed the entire
@@ -79,6 +82,35 @@ func inferWitnessRotation(rows []BlockFixture) (*WitnessRotation, error) {
 		r.HeldOut++
 		r.TargetIndex = idx
 	}
+	if r.HeldOut >= 129 {
+		r.ParentProduction = productionWindow(rows[:len(rows)-1])
+		r.ChildProduction = productionWindow(rows)
+	}
 	r.RawHex = hex.EncodeToString(raw)
 	return r, nil
+}
+
+// ProductionWindow is conditional on the gap-free rotation, not a native read.
+// No starting vote totals, cumulative production counts or cursor are implied.
+type ProductionWindow struct {
+	Latest      map[string]ProductionStamp `json:"latest"`
+	FilledSlots string                     `json:"filledSlots"`
+	SolidHeight int64                      `json:"solidHeight"`
+}
+
+type ProductionStamp struct {
+	Height int64 `json:"height"`
+	Slot   int64 `json:"slot"`
+}
+
+// Only called after at least 128 consecutive held-out turns. The last 27
+// headers contain each active address once, in ascending production order.
+// v37's 70% solid threshold selects zero-based position 8 in this set.
+func productionWindow(rows []BlockFixture) *ProductionWindow {
+	last := rows[len(rows)-consensus.MaxActiveWitnesses:]
+	w := &ProductionWindow{Latest: map[string]ProductionStamp{}, FilledSlots: strings.Repeat("1", 128), SolidHeight: last[8].Number}
+	for _, b := range last {
+		w.Latest[b.WitnessAddress] = ProductionStamp{Height: b.Number, Slot: b.Timestamp / 3000}
+	}
+	return w
 }

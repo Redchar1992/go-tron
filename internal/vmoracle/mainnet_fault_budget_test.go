@@ -238,6 +238,7 @@ func TestJavaOracleTargetV37ContractCohort(t *testing.T) {
 	t.Run("headers", func(t *testing.T) { checkMainnetHeaderAdmission(t, java, revision) })
 	t.Run("bounded-approval", func(t *testing.T) { checkBoundedApproval(t, java) })
 	t.Run("common-admission", func(t *testing.T) { checkCommonAdmission(t, java) })
+	t.Run("rewards", func(t *testing.T) { checkRewardControls(t, java) })
 	t.Run("transaction-index", func(t *testing.T) { checkHistoricalTxIndex(t, java) })
 	t.Run("funded", func(t *testing.T) { checkMainnetMetering(t, java, revision) })
 	t.Run("faults", func(t *testing.T) { checkMainnetFaultBudgets(t, java, revision) })

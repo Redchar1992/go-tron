@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -206,23 +205,7 @@ func checkIndexReadSets(t *testing.T, fixture, parent, id string, signed *core.T
 			if e != nil {
 				t.Fatal(e)
 			}
-			raw, e := json.Marshal(pack)
-			if e != nil {
-				t.Fatal(e)
-			}
-			dir := t.TempDir()
-			path := filepath.Join(dir, fmt.Sprintf("%x.readset.json.gz", sha256.Sum256(raw)))
-			var sealed bytes.Buffer
-			out := gzip.NewWriter(&sealed)
-			if _, e = out.Write(raw); e != nil {
-				t.Fatal(e)
-			}
-			if e = out.Close(); e != nil {
-				t.Fatal(e)
-			}
-			if e = os.WriteFile(path, sealed.Bytes(), 0600); e != nil {
-				t.Fatal(e)
-			}
+			path := writeControlReadSet(t, pack)
 			r, e := CheckpointReplayExport(fixture, path, "", t.TempDir())
 			if e == nil || !strings.Contains(e.Error(), want) || r.AcceptedTransactions != 0 || r.BillsChecked != 0 || r.TransactionIndex != nil || (r.ParentReadSet == "") != tc.missing {
 				t.Fatalf("incorrect strict admission/coverage: err=%v applied=%d bills=%d prefix=%q", e, r.AcceptedTransactions, r.BillsChecked, r.ParentReadSet)

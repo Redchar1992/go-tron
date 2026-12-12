@@ -110,6 +110,18 @@ func (s *PropertyStore) GetInt64(key []byte) (int64, bool, error) {
 	return int64(binary.BigEndian.Uint64(b)), true, nil
 }
 
+// RequireInt64 reads historical state without using a genesis default.
+func (s *PropertyStore) RequireInt64(name string) (int64, error) {
+	n, ok, err := s.GetInt64([]byte(name))
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, fmt.Errorf("checkpoint: missing %s", name)
+	}
+	return n, nil
+}
+
 // getOr returns the property's stored value, or def when it is unset.
 func (s *PropertyStore) getOr(key []byte, def int64) (int64, error) {
 	v, ok, err := s.GetInt64(key)

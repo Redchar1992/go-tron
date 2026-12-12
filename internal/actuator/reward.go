@@ -14,7 +14,7 @@ import (
 // This file is go-tron's MortgageService — the DPoS reward settlement layer — plus the
 // WithdrawBalanceContract actuator that draws an account's accrued allowance into its balance.
 //
-// The whole subsystem is dormant until proposal #34 (allowChangeDelegation) activates: while
+// The cycle subsystem is dormant until allowChangeDelegation activates: while
 // OFF, PayBlockReward mints nothing per-cycle, cycles never advance (Manager.RunMaintenance),
 // and WithdrawReward is a no-op — so WithdrawBalance pays out only the pre-accrued allowance,
 // matching a from-genesis java-tron node. Once ON, each produced block funds the current
@@ -24,10 +24,13 @@ import (
 // MortgageService.{payBlockReward,payReward,withdrawReward,queryReward,computeReward} and
 // WithdrawBalanceActuator.
 //
-// DEFERRED (documented at each site): payStandbyWitness (needs the top-127 standby set from SR
-// election), the !allowChangeDelegation direct-allowance block reward (needs coinbase-account
-// provisioning + full-state replay), the guard-representative withdraw rejection (go-tron does
-// not model genesis GRs), and the allowOldRewardOpt fast path (an optimization, not a rule).
+// The native standby and direct-allowance branches are checkpoint-only:
+// see SettleCheckpointRewards. Diagnostic replay lacks a full candidate set.
+// Genesis GR withdrawal rules and the allowOldRewardOpt fast path remain out of scope.
+
+func rewardBrokerage(pct int, value int64) int64 {
+	return int64(float64(pct) / 100 * float64(value))
+}
 
 // votePair is a flattened (witness, voteCount) — the shape computeReward consumes, from either
 // the live account's votes or a cycle's stored AccountVote snapshot.
@@ -87,7 +90,7 @@ func payReward(st *state.State, witnessAddr []byte, value int64) error {
 	if err != nil {
 		return err
 	}
-	brokerageAmount := int64(float64(brokerage) / 100 * float64(value))
+	brokerageAmount := rewardBrokerage(brokerage, value)
 	value -= brokerageAmount
 	if err := st.Delegation.AddReward(cycle, witnessAddr, value); err != nil {
 		return err

@@ -74,6 +74,35 @@ includes the native row. The observed order is evidence about production, not
 a database backup or proof of the votes behind the election; it is never used
 to fill a missing checkpoint key.
 
+### Post-transaction production and rewards (not a state sign-off)
+
+- **Header evidence.** The original v37 `StatisticManager` and `DposService`
+  applied **129** held-out headers ending at #86495208, using the inferred
+  rotation and no election. The first 128 replace every entry of an initially
+  empty fill ring. At the parent and child, all 128 entries are filled and
+  the most recent height and absolute slot for every active producer match
+  the last 27 headers. The 70% rule yields **86495189 → 86495190**. The
+  rotation does not establish the historical cursor, cumulative counters,
+  votes, allowances or reward balances. The strict path checks these inferred
+  production fields against the parent and Go result; it never seeds them.
+- **Reward policy.** The approved proposals in the pinned archive enable
+  delegation and optimized witness sorting. Proposal 102 sets the producer
+  and standby budgets to **8,000,000** and **128,000,000 SUN**. The strict
+  path reads the actual properties and checks them against the proposal
+  history. With fee pooling off, it pays the producer, then up to 127 positive
+  vote candidates, using the cycle-specific brokerage on each separate share.
+  The standby ranking is not the active 27-seat producer schedule.
+- **Controlled JVM checks.** `make oracle-target-v37` also runs native
+  `Manager.payReward`, `MortgageService`, `WitnessStore` and `DelegationStore`
+  with explicitly modeled opening stocks. In the 128-candidate target-policy
+  case Go and Java match each allowance, reward key and final pool, witness
+  capsule, slot ring, cursor and solid height. Standby payouts sum to
+  127,999,981 SUN **for these synthetic votes only**. Other cases exercise
+  126/127 recipients and separate truncation, the old tie order with 133
+  missed slots, zero votes, zero shares and direct allowance payment.
+  See `.cache/contract-signoff/v37-rewards.json`. None count as additional
+  historical transaction executions.
+
 ### Whole-block bandwidth and native fees (556 transactions, not 556 state transitions)
 
 Two FullNodes return the same [block balance trace](https://developers.tron.network/reference/getblockbalance)
@@ -549,6 +578,9 @@ without independent evidence, the global state root, transaction authorization o
   and, if needed, consolidate on a **different copy** with java-tron's Lite snapshot toolkit.
 - State inside a native backup is trusted operator input. Neither the mainnet header nor
   a read-set content hash authenticates account contents. The latter protects transport.
+  A standby scan requires the full `witness` table. Portable exports bind the
+  sorted 21-byte keys and SHA-256 of each native value to a count and digest;
+  the child comparison also detects added or missing unpaid candidates.
   Omitted point/range reads are distinct from known absent records. A changed execution
   path can require another read from the complete backup; never fabricate the missing row.
   An ordinary execution rejection can export its verified input **prefix** to reproduce the
@@ -556,7 +588,10 @@ without independent evidence, the global state root, transaction authorization o
 - The offline acceptance control pairs the **real #86495207 header and body** with explicitly
   controlled balances, a different two-transaction child and an independent child database.
   The first payer exhausts the shared free pool; the next VM payer burns the full wire fee.
-  It checks 41 touched keys including the active-witness order, parent admission policy, PUBLIC_NET_USAGE/TIME, the mandatory fee stocks, witness permission, transaction inclusion and both recent rings, portable replay, independent
+  It compares 54 keys, including the active-witness order, parent admission policy,
+  PUBLIC_NET_USAGE/TIME, fee stocks, witness permission, transaction inclusion,
+  recent rings, the full candidate range, rewards, slots and solid height.
+  It also checks late rejection rollback, portable replay, independent
   end-state mismatch, and rejection of the actual 556-transaction target against those
   fabricated balances. Original JVM `Storage` also checks the sixteen known USDT slot positions
   and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**

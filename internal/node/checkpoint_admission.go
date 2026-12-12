@@ -45,16 +45,7 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 
 func (m *Manager) checkpointInclusionPolicy(checkSchedule bool) (block.InclusionPolicy, error) {
 	var p block.InclusionPolicy
-	read := func(key string) (int64, error) {
-		n, ok, e := m.state.Properties.GetInt64([]byte(key))
-		if e != nil {
-			return 0, e
-		}
-		if !ok {
-			return 0, fmt.Errorf("checkpoint: missing %s", key)
-		}
-		return n, nil
-	}
+	read := m.state.Properties.RequireInt64
 	head, err := read("LATEST_BLOCK_HEADER_TIMESTAMP")
 	if err != nil {
 		return p, err
@@ -64,11 +55,17 @@ func (m *Manager) checkpointInclusionPolicy(checkSchedule bool) (block.Inclusion
 	if e != nil {
 		return p, e
 	}
+	if opt != 0 && opt != 1 {
+		return p, fmt.Errorf("invalid CONSENSUS_LOGIC_OPTIMIZATION %d", opt)
+	}
 	p.Optimized = opt == 1
 	if p.Optimized || checkSchedule {
 		flag, e := read("state_flag")
 		if e != nil {
 			return p, e
+		}
+		if flag != 0 && flag != 1 {
+			return p, fmt.Errorf("invalid state_flag %d", flag)
 		}
 		p.AfterMaintenance = flag == 1
 	}

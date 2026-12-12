@@ -56,14 +56,15 @@ type appliedRef struct {
 
 // Manager drives the block/transaction pipeline over state + db + khaos.
 type Manager struct {
-	db            *db.Database
-	state         *state.State
-	khaos         *khaos.KhaosDB
-	applied       []appliedRef // head branch above the committed base; aligned with db sessions
-	lenient       bool         // replay-provisioning: auto-fund missing TransferContract owners
-	receiptSink   func(blockNum int64, receipts []*actuator.Receipt)
-	feeSink       func(blockNum int64, receipts []bandwidth.Receipt)
-	stateProvider actuator.StateProvider
+	db             *db.Database
+	state          *state.State
+	khaos          *khaos.KhaosDB
+	applied        []appliedRef // head branch above the committed base; aligned with db sessions
+	lenient        bool         // replay-provisioning: auto-fund missing TransferContract owners
+	receiptSink    func(blockNum int64, receipts []*actuator.Receipt)
+	feeSink        func(blockNum int64, receipts []bandwidth.Receipt)
+	settlementSink func(*CheckpointSettlement)
+	stateProvider  actuator.StateProvider
 	// replayFilter narrows execution for a mid-chain differential fixture to the transactions
 	// whose historical pre-state was captured. Block roots are still checked over the complete
 	// transaction list; skipped transactions are an explicit scope choice, not a silent no-op.
@@ -1063,18 +1064,27 @@ func (m *Manager) processBlock(b *core.Block) error {
 		}
 		receipts = append(receipts, res.Receipts...)
 	}
-	// Block reward: credit the producing witness's per-block pay into the current cycle's reward
-	// pool (java-tron Manager.payReward(block), run after the block's txs and before maintenance).
-	// No-op unless allowChangeDelegation, so from-genesis replay is unchanged. DEFERRED:
-	// payStandbyWitness (needs the top-127 standby set from SR election) and java-tron's
-	// !allowChangeDelegation branch that credits the producer's allowance directly every block
-	// (needs coinbase-account provisioning + full-state replay, which go-tron does not do yet).
-	pay, err := m.state.Properties.WitnessPayPerBlock()
-	if err != nil {
-		return fmt.Errorf("manager: block %d witness-pay: %w", block.Number(b), err)
-	}
-	if err := actuator.PayBlockReward(m.state, hdr.GetWitnessAddress(), pay); err != nil {
-		return fmt.Errorf("manager: block %d block-reward: %w", block.Number(b), err)
+	// Native post-genesis blocks settle against the actual candidate set,
+	// inside the same revocable session as all transaction and index writes.
+	var settlement *CheckpointSettlement
+	if m.checkpointAdmission && checkSchedule {
+		if ledger == nil {
+			return fmt.Errorf("manager: native checkpoint requires strict fee ledger")
+		}
+		var err error
+		settlement, err = m.settleCheckpoint(hdr, inclusion)
+		if err != nil {
+			return fmt.Errorf("manager: block %d settlement: %w", hdr.Number, err)
+		}
+	} else {
+		// Diagnostic and genesis paths do not have native standby state.
+		pay, err := m.state.Properties.WitnessPayPerBlock()
+		if err != nil {
+			return fmt.Errorf("manager: block %d witness-pay: %w", hdr.Number, err)
+		}
+		if err = actuator.PayBlockReward(m.state, hdr.WitnessAddress, pay); err != nil {
+			return fmt.Errorf("manager: block %d block-reward: %w", hdr.Number, err)
+		}
 	}
 	// DPoS maintenance / vote tally: when this block crosses NEXT_MAINTENANCE_TIME, apply the
 	// accumulated votes to witness counts and advance the schedule — after the block's txs,
@@ -1103,6 +1113,16 @@ func (m *Manager) processBlock(b *core.Block) error {
 		if err := m.state.Properties.PutInt64([]byte("state_flag"), flag); err != nil {
 			return err
 		}
+		if settlement != nil {
+			raw, e := m.db.Get([]byte(activeScheduleKey))
+			if e != nil {
+				return e
+			}
+			settlement.Stats.SolidHeight, e = consensus.AdvanceCheckpointSolid(m.state, raw, hdr.Number)
+			if e != nil {
+				return fmt.Errorf("manager: block %d solid height: %w", hdr.Number, e)
+			}
+		}
 		id, err := block.ID(b)
 		if err != nil {
 			return err
@@ -1121,6 +1141,9 @@ func (m *Manager) processBlock(b *core.Block) error {
 	// so a revoked block rolls the property back too.
 	if err := m.state.Properties.SaveLatestBlockHeaderTimestamp(hdr.GetTimestamp()); err != nil {
 		return fmt.Errorf("manager: block %d header timestamp: %w", block.Number(b), err)
+	}
+	if settlement != nil && m.settlementSink != nil {
+		m.settlementSink(settlement)
 	}
 	if m.receiptSink != nil && len(receipts) > 0 {
 		m.receiptSink(blk.Number, receipts)

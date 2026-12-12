@@ -43,9 +43,14 @@ is compared with the parent row, never used to replace it.
 Before charging each transaction the strict replay checks the native `trans` table for its raw-data hash.
 Included transactions (even VM failures) post their block height. The optional child also checks
 all inclusion rows and the ordered `recent-transaction` ring capsule, not just VM receipts.
-The optional second snapshot compares the Go-observed read/write set at block end.
+At block end the strict path settles producer and top-127 standby rewards from the
+native witness, account and delegation stores, then updates production, missed slots
+and the solid height. It checks the recent production window against linked headers.
+The optional second snapshot compares the Go-observed read/write set, including the
+complete candidate range in both directions.
 The optional export is outside both inputs and contains only native rows actually read,
-including explicit absences, complete requested asset prefixes and the header evidence.
+including explicit absences, requested asset prefixes, the complete witness range
+when scanned, and header evidence. Point-only exports cannot stand in for a range.
 To repeat without shipping a multi-terabyte database, use the two
 `<sha256>.readset.json.gz` paths printed in the report in place of the directories.
 A missing key in a portable set is an error, not a zero. Current/head data cannot stand

@@ -42,6 +42,7 @@ type AdmissionControl struct {
 
 // Request is one NDJSON control or execution request.
 type Request struct {
+	Rewards         *RewardInput          `json:"rewards,omitempty"`
 	CommonAdmission *CommonAdmissionInput `json:"commonAdmission,omitempty"`
 	TxIndex         *TxIndexInput         `json:"txIndex,omitempty"`
 	Headers         *HeaderInput          `json:"headers,omitempty"`

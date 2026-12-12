@@ -7,6 +7,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import org.tron.core.capsule.WitnessCapsule;
+import org.tron.protos.Protocol;
 import org.bouncycastle.util.encoders.Hex;
 import org.mockito.Mockito;
 import org.tron.consensus.ConsensusDelegate;
@@ -22,6 +26,7 @@ import org.tron.core.store.WitnessScheduleStore;
  * checker are original java-tron. Not an export from a historical database. */
 final class WitnessRotationProbe {
   static final class Result {
+    ProductionWindow parentProduction, childProduction;
     String rawHex, key;
     int heldOut, targetIndex;
     boolean wrongOrderRejected, maintenanceOffsetMatched;
@@ -81,6 +86,33 @@ final class WitnessRotationProbe {
       if (!dpos.validBlock(blocks.get(i))) { throw new IllegalArgumentException("wrong held-out witness"); }
       r.heldOut++;
     }
+    // A whole 128-slot warm-up overwrites the entire initial ring. After
+    // 27 distinct turns the latest heights and slots no longer depend on
+    // initial witness counters. Only compare those observable fields.
+    if (r.heldOut >= 129) {
+      Map<String, WitnessCapsule> ws = new TreeMap<>();
+      for (ByteString addr : store.getActiveWitnesses()) {
+        ws.put(Hex.toHexString(addr.toByteArray()), new WitnessCapsule(
+            Protocol.Witness.newBuilder().setAddress(addr).build()));
+      }
+      DynamicPropertiesStore stats = Mockito.mock(DynamicPropertiesStore.class,
+          Mockito.CALLS_REAL_METHODS);
+      Map<String, BytesCapsule> properties = RewardProbe.recordProperties(stats);
+      stats.saveBlockFilledSlots(new int[128]);
+      stats.saveBlockFilledSlotsIndex(37); // arbitrary: a complete wrap replaces every entry
+      RewardProbe.Result trace = new RewardProbe.Result();
+      DposService recorder = RewardProbe.recordProduction(ws, delegate, stats, trace);
+      for (int i = blocks.size() - 129; i < blocks.size(); i++) {
+        parent[0] = blocks.get(i - 1);
+        if (!recorder.applyBlock(blocks.get(i))) {
+          throw new IllegalStateException("DPoS window rejected");
+        }
+        if (i == blocks.size() - 2) {
+          r.parentProduction = new ProductionWindow(ws, properties, trace.solid);
+        }
+      }
+      r.childProduction = new ProductionWindow(ws, properties, trace.solid);
+    }
     BlockCapsule target = blocks.get(blocks.size()-1);
     r.targetIndex = store.getActiveWitnesses().indexOf(target.getWitnessAddress());
     // The first post-maintenance block is still one seat after the parent:
@@ -97,6 +129,29 @@ final class WitnessRotationProbe {
     store.saveActiveWitnesses(seats);
     r.wrongOrderRejected = !dpos.validBlock(target);
     return r;
+  }
+
+  static final class ProductionStamp {
+    final long height, slot;
+
+    ProductionStamp(WitnessCapsule w) {
+      height = w.getLatestBlockNum();
+      slot = w.getLatestSlotNum();
+    }
+  }
+
+  static final class ProductionWindow {
+    final Map<String, ProductionStamp> latest = new TreeMap<>();
+    final String filledSlots;
+    final long solidHeight;
+
+    ProductionWindow(Map<String, WitnessCapsule> witnesses, Map<String, BytesCapsule> properties,
+        long height) {
+      witnesses.forEach((id, w) -> latest.put(id, new ProductionStamp(w)));
+      filledSlots = new String(properties.get("BLOCK_FILLED_SLOTS").getData(),
+          StandardCharsets.US_ASCII);
+      solidHeight = height;
+    }
   }
 
   private static void inject(Class<?> owner, Object obj, String name, Object value) throws Exception {

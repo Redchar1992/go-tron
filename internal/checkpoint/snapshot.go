@@ -28,14 +28,15 @@ type Anchor struct {
 	Timestamp int64  `json:"timestamp"`
 }
 type Snapshot struct {
-	t            tables
-	anchor       Anchor
-	path         string
-	reads        int
-	fault        error
-	data         *readSet
-	tipSignature []byte
-	portable     bool
+	witnessesScanned bool
+	t                tables
+	anchor           Anchor
+	path             string
+	reads            int
+	fault            error
+	data             *readSet
+	tipSignature     []byte
+	portable         bool
 }
 
 func Open(path string, want Anchor) (*Snapshot, error) {
@@ -111,6 +112,13 @@ func (s *Snapshot) Reads() int   { return s.reads }
 func (s *Snapshot) Fault() error { return s.fault }
 func (s *Snapshot) raw(store string, k []byte) ([]byte, error) {
 	key := rawKey(store, k)
+	if store == "witness" && s.witnessesScanned {
+		// Only a verified complete range proves absence of a child-only key.
+		if s.data.Points[key] == nil {
+			return nil, db.ErrNotFound
+		}
+		return s.data.point(key)
+	}
 	if s.portable {
 		return s.data.point(key)
 	}
@@ -312,10 +320,16 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		if e != nil {
 			return nil, fmt.Errorf("required historical property %s: %v", name, e)
 		}
-		if name == "state_flag" {
-			// DynamicPropertiesStore saves this one as a signed Java int, not a long.
+		if name == "BLOCK_FILLED_SLOTS" {
+			if len(b) != 128 || len(bytes.Trim(b, "01")) != 0 {
+				return nil, errors.New("invalid native BLOCK_FILLED_SLOTS")
+			}
+			return b, nil
+		}
+		if name == "state_flag" || name == "BLOCK_FILLED_SLOTS_INDEX" {
+			// DynamicPropertiesStore saves these as a signed Java int, not a long.
 			if len(b) != 4 {
-				return nil, fmt.Errorf("property state_flag is not a 4-byte int")
+				return nil, fmt.Errorf("property %s is not a 4-byte int", name)
 			}
 			return be(int64(int32(binary.BigEndian.Uint32(b)))), nil
 		}
@@ -425,7 +439,11 @@ func (s *Snapshot) reward(key []byte) ([]byte, error) {
 		if len(v) != 4 {
 			return nil, errors.New("invalid brokerage")
 		}
-		return be(int64(int32(binary.BigEndian.Uint32(v)))), nil
+		pct := int64(int32(binary.BigEndian.Uint32(v)))
+		if pct < 0 || pct > 100 {
+			return nil, fmt.Errorf("invalid brokerage %d", pct)
+		}
+		return be(pct), nil
 	}
 	if string(tag) != "a" && string(tag) != "v" && len(v) != 8 {
 		return nil, errors.New("invalid delegation counter")
@@ -442,12 +460,18 @@ func (s *Snapshot) Has(k []byte) (bool, error) {
 func (s *Snapshot) Put([]byte, []byte) error { return readOnly }
 func (s *Snapshot) Delete([]byte) error      { return readOnly }
 
-// The target is not a maintenance block. Refuse an unimplemented full-store
-// scan rather than return an empty witness/vote set and produce a false match.
+// Standby rewards require all candidates. Never approximate other scans
+// (including maintenance votes) with empty ranges.
 func (s *Snapshot) Scan(prefix []byte) ([]db.KVPair, error) {
-	e := fmt.Errorf("unsupported checkpoint range scan %x", prefix)
-	if s.fault == nil {
+	var rows []db.KVPair
+	var e error
+	if string(prefix) == "w/" {
+		rows, e = s.scanWitnesses()
+	} else {
+		e = fmt.Errorf("unsupported checkpoint range scan %x", prefix)
+	}
+	if e != nil && s.fault == nil {
 		s.fault = e
 	}
-	return nil, e
+	return rows, e
 }
