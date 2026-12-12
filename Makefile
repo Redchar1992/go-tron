@@ -92,12 +92,15 @@ contract-signoff:
 	@GOTRON_CHECKPOINT_CONTROL_REPORT="$(CHECKPOINT_CONTROL_REPORT)" go test ./test/differential ./internal/actuator ./internal/tvm ./internal/checkpoint ./internal/consensus ./internal/node ./internal/replay ./internal/state ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
 
 # The exact consensus-version reference is separate from the compatibility JVM suite.
-.PHONY: oracle-target-v37 capture-ordered-transfers capture-active-transfers capture-dual-transfers capture-fault-principal capture-recent-headers capture-hash-history capture-internal-actions capture-transaction-index
+.PHONY: oracle-target-v37 capture-ordered-transfers capture-active-transfers capture-dual-transfers capture-single-transfers capture-fault-principal capture-recent-headers capture-hash-history capture-internal-actions capture-transaction-index
 capture-transaction-index:
 	@python3 -B test/differential/capture_transaction_index.py --fetch $(CAPTURE_ARGS)
 
 capture-internal-actions:
 	@python3 -B test/differential/capture_internal_actions.py --fetch $(CAPTURE_ARGS)
+
+capture-single-transfers:
+	@python3 -B test/differential/capture_ordered_transfers.py --singles --fetch $(CAPTURE_ARGS)
 
 capture-dual-transfers:
 	@python3 -B test/differential/capture_ordered_transfers.py --dual --fetch $(CAPTURE_ARGS)

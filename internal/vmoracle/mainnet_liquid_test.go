@@ -76,6 +76,7 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 			OrderedFunding, OrderedSHA256, OrderedHolderEvidence, OrderedHolderSHA256 string
 			ActiveFunding, ActiveSHA256, ActiveHolderEvidence, ActiveHolderSHA256     string
 			DualFunding, DualSHA256, DualHolderEvidence, DualHolderSHA256             string
+			SinglesFunding, SinglesSHA256, SinglesHolderEvidence, SinglesHolderSHA256 string
 		}
 	}
 	if err = json.Unmarshal(raw, &meta); err != nil {
@@ -104,6 +105,8 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 		{"contract_block_ordered", m.OrderedFunding, m.OrderedSHA256, m.OrderedHolderEvidence, m.OrderedHolderSHA256, []int{30, 254}, 29},
 		{"contract_block_active", m.ActiveFunding, m.ActiveSHA256, m.ActiveHolderEvidence, m.ActiveHolderSHA256, []int{10, 32, 40, 41, 74, 315, 468}, 17},
 		{"contract_block_dual", m.DualFunding, m.DualSHA256, m.DualHolderEvidence, m.DualHolderSHA256, []int{55}, 7},
+		{"contract_block_singles", m.SinglesFunding, m.SinglesSHA256, m.SinglesHolderEvidence, m.SinglesHolderSHA256,
+			[]int{9, 169, 213, 215, 225, 260, 297, 386, 424, 521, 523, 549}, 12},
 	} {
 		if g.filename != g.name+".json" || g.ledger != g.name+"_holders.json" {
 			t.Fatal("missing bound liquid funding companion")
@@ -152,7 +155,8 @@ func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f
 	headers := map[historyID]bool{}
 	active := manifest == "contract_block_active_holders"
 	dual := manifest == "contract_block_dual_holders"
-	if active || dual || manifest == "contract_block_ordered_holders" {
+	singles := manifest == "contract_block_singles_holders"
+	if active || dual || singles || manifest == "contract_block_ordered_holders" {
 		depth := 1129
 		if active {
 			// Same token, UTC cutoff and page filter as the ordered group's
@@ -161,9 +165,9 @@ func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f
 			if evidence.HashHistorySHA256 == "" || evidence.HashHistorySHA256 != f.HashHistorySHA256 || evidence.IndexControl != nil {
 				t.Fatal("missing extended ancestry or unexpected account index control")
 			}
-		} else if dual {
+		} else if dual || singles {
 			if evidence.IndexControl != nil || evidence.HashHistorySHA256 != "" {
-				t.Fatal("unexpected extra dual sources")
+				t.Fatal("unexpected extra sources for recent senders")
 			}
 		} else {
 			checkLifetimeControl(t, evidence.IndexControl, evidence.Cases[0].Owner, f.Block.Timestamp)

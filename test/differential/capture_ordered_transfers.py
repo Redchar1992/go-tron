@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import time
+from collections import Counter
 from pathlib import Path
 
 from Crypto.Hash import keccak
@@ -14,16 +15,18 @@ from Crypto.Hash import keccak
 from capture_contract_block import block_fixture, header_fixture
 from capture_contract_corpus import base58_hex
 from capture_contract_history import Capture, PRIMARY
-from capture_holder_ledger import ROOT, TOKEN, generate, lifetime_query
+from capture_holder_ledger import ROOT, TOKEN, first_day_rows, generate, lifetime_query
 from capture_transfer_funding import address58, capture
 from capture_transfer_window import corroborate
 
+SINGLES = (9, 169, 213, 215, 225, 260, 297, 386, 424, 521, 523, 549)
 DUAL = (55, 114, 156, 232, 400, 499, 555)
 # First signed positions, per-owner call counts, distinct holders and signatures per transfer.
 GROUPS = {
     "ordered": ((30, 254), [2, 27], 27, 1),
     "active": ((10, 32, 40, 41, 74, 315, 468), [2, 2, 2, 2, 2, 5, 2], 24, 1),
     "dual": ((DUAL[0],), [len(DUAL)], 8, 2),
+    "singles": (SINGLES, [1]*len(SINGLES), 2*len(SINGLES), 1),
 }
 CONTRACT = base58_hex(TOKEN)
 
@@ -60,17 +63,29 @@ def select(block, *, group="ordered"):
     first, sizes, holder_count, signature_count = GROUPS[group]
     owners = [call(block["transactions"][i])["owner_address"] for i in first]
     calls, holders = [], set(owners)
+    touches = Counter()
     for i, tx in enumerate(block["transactions"]):
         op = call(tx)
         owner = op.get("owner_address")
+        if group == "singles":
+            # Count even unselected transactions. An unrelated transfer
+            # into a watched slot would defeat single-call isolation.
+            for c in tx["raw_data"]["contract"]:
+                payer = c.get("parameter", {}).get("value", {}).get("owner_address")
+                if payer:
+                    touches[payer] += 1
+            if op.get("contract_address") == CONTRACT and op.get("data", "").startswith("a9059cbb"):
+                touches[destination(op["data"])] += 1
         if owner not in owners:
             continue
         data = op["data"]
         recipient = destination(data)
+        prefixed = ((group == "active" and i not in (468, 472))
+                    or (group == "singles" and i == 215))
         signatures = [bytes.fromhex(s) for s in tx["signature"]]
         if (op["contract_address"] != CONTRACT or op.get("call_value")
                 or tx["raw_data"]["contract"][0].get("Permission_id")
-                or data[30:32] != ("41" if group == "active" and i not in (468, 472) else "00")
+                or data[30:32] != ("41" if prefixed else "00")
                 or op.get("call_token_value") or tx["raw_data"].get("data")
                 or len(signatures) != signature_count or len(set(signatures)) != signature_count
                 or any(len(s) != 65 for s in signatures) or tx["raw_data"]["fee_limit"] <= 0
@@ -85,6 +100,8 @@ def select(block, *, group="ordered"):
     if (len(holders) != holder_count or [len(run) for run in runs] != sizes
             or tuple(run[0] for run in runs) != first or (group == "dual" and tuple(runs[0]) != DUAL)):
         raise ValueError("incomplete signed sequences")
+    if group == "singles" and any(touches[a] != 1 for a in holders):
+        raise ValueError("another signed action touches an independent holder")
     return calls, holders
 
 
@@ -158,6 +175,21 @@ def index_control(cache, holder, day):
     return dict(query=query, pageSize=5, hasNext=True, first=row, info=info, header=header)
 
 
+def bind_first_day_prefix(cache, manifest, target_ms):
+    """Prove the opening independently of the target-day suffix."""
+    day = manifest["dayStart"]
+    for holder in manifest["holders"]:
+        if "firstDay" not in holder:
+            continue
+        address = holder["address"]
+        url = lifetime_query(address, day, before_ms=target_ms)
+        rows = first_day_rows(cache.read(url), address, day)
+        prior = [row for row in holder["firstDay"]["transfers"] if row["timestamp"] < target_ms]
+        if rows != prior:
+            raise ValueError("pre-target history differs from the complete day")
+        holder["beforeTarget"] = dict(query=url, pageSize=len(rows), hasNext=False, transfers=rows)
+
+
 def build(cache, out, *, group="ordered"):
     data = ROOT / "test/differential/testdata"
     f = json.loads((data / "contract_block.json").read_bytes())
@@ -166,7 +198,7 @@ def build(cache, out, *, group="ordered"):
         raise ValueError("not the signed target")
     calls, holders = select(full, group=group)
     active = group == "active"
-    overlap = group in ("active", "dual")
+    overlap = group in ("active", "dual", "singles")
     name = "contract_block_" + group
     # Reuse the independently pinned, same-token, same-day non-transfer controls.
     shared = (data / "contract_block_liquid_holders.json").read_bytes()
@@ -175,6 +207,8 @@ def build(cache, out, *, group="ordered"):
     manifest, body = generate(f, sorted(map(address58, holders)), 86483008, 86512008,
                               1500 if active else 5000, cache, allow_first_day=group != "dual",
                               controls=json.loads(shared), incoming_step=4500 if active else None)
+    if group == "singles":
+        bind_first_day_prefix(cache, manifest, f["block"]["timestamp"])
     out.mkdir(exist_ok=True, parents=True)
     if overlap:
         window = corroborate(cache, holders, f["block"], body)
@@ -189,8 +223,8 @@ def build(cache, out, *, group="ordered"):
     guard_from = 86494958 if overlap else None
     if active:
         older = gzip.decompress((data / "contract_block.hash-history.json.gz").read_bytes())
-    # The parent transfer for the dual signer is inside the independently
-    # covered blacklist interval; never shrink it to fit a selected sender.
+    # Never shrink the independently covered blacklist interval to fit
+    # a selected sender. Each preceding transfer must lie inside it.
     funding = capture(f, list(GROUPS[group][0]), cache, ledger,
                       recent=recent, older=older, preceding=True, guard_from=guard_from)
     # Bind the header companions instead of duplicating thousands of headers.
@@ -225,6 +259,8 @@ if __name__ == "__main__":
                          help="seven high-activity callers and SQD overlap")
     cohorts.add_argument("--dual", dest="group", action="store_const", const="dual",
                          help="seven two-signature transfers from one payer")
+    cohorts.add_argument("--singles", dest="group", action="store_const", const="singles",
+                         help="independent one-action senders with preceding evidence")
     p.set_defaults(group="ordered")
     args = p.parse_args()
     build(PacedCapture(args.cache_dir, args.fetch), args.out_dir, group=args.group)

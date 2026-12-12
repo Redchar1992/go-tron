@@ -167,9 +167,14 @@ def nontransfer_checks(cache, b, day):
     return captured
 
 
-def lifetime_query(holder, day):
+def lifetime_query(holder, day, *, before_ms=None):
+    end = (day + DAY)*1000
+    if before_ms is not None:
+        if not day*1000 < before_ms <= end:
+            raise ValueError("lifetime cutoff outside holder day")
+        end = before_ms
     params = dict(only_confirmed="true", contract_address=TOKEN, min_timestamp=0,
-                  max_timestamp=(day + DAY)*1000-1, order_by="block_timestamp,asc", limit=5)
+                  max_timestamp=end-1, order_by="block_timestamp,asc", limit=5)
     return f"https://api.trongrid.io/v1/accounts/{holder}/transactions/trc20?" + urlencode(params)
 
 

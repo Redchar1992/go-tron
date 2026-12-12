@@ -256,7 +256,7 @@ func checkMainnetMetering(t *testing.T, java *OracleClient, revision string) {
 		}
 		t.Logf("holdout #%d: base=%d penalty=%d total=%d; %d ordered storage write(s)", index, a.Base, a.Penalty, a.Total, writes)
 	}
-	if count != len(successIDs) || count != 59 || len(liquid) != 0 {
+	if count != len(successIDs) || count != 71 || len(liquid) != 0 {
 		t.Fatal("missing cohort execution")
 	}
 	checkDualDebits(t, measurements)

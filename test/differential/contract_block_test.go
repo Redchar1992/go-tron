@@ -19,7 +19,7 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Block.Transactions) != 556 || len(f.Scope.ContractTxIDs) != 60 || !f.Scope.CompareBaseEnergy || !f.Scope.CompareStorage || !f.Scope.RequireKnownStorage || !f.Scope.CompareReturn || !f.Scope.CompareLogs {
+	if len(f.Block.Transactions) != 556 || len(f.Scope.ContractTxIDs) != 72 || !f.Scope.CompareBaseEnergy || !f.Scope.CompareStorage || !f.Scope.RequireKnownStorage || !f.Scope.CompareReturn || !f.Scope.CompareLogs {
 		t.Fatal("pinned transaction coverage or scope changed")
 	}
 	r, err := node.SignoffContractBlock(f)
@@ -33,7 +33,7 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 	if c == nil || c.Transactions != 556 || c.VMResults != 208 || c.Outcomes["SUCCESS"] != 201 || c.Outcomes["OUT_OF_ENERGY"] != 7 || len(c.Outcomes) != 2 {
 		t.Fatalf("unexpected bulk receipt coverage: %+v", c)
 	}
-	if r.BlockTransactions != 556 || r.ContractTxs != 208 || len(r.SkippedContractTxIDs) != 148 || r.Checked != 60 || r.Matched != 60 {
+	if r.BlockTransactions != 556 || r.ContractTxs != 208 || len(r.SkippedContractTxIDs) != 136 || r.Checked != 72 || r.Matched != 72 {
 		t.Fatalf("unexpected execution coverage: %+v", r)
 	}
 	deferFields := []string{"block:prestate"}
@@ -41,10 +41,11 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 	indices := append(slices.Clone(orderedTransfers), 1, 5, 6, 54, 97, 110, 125)
 	indices = append(indices, activeTransfers...)
 	indices = append(indices, dualTransfers...)
+	indices = append(indices, singleTransfers...)
 	slices.Sort(indices)
 	// These are held-out mainnet expectations only. No receipt chooses a
 	// transfer, initializes storage, or supplies its execution budget.
-	zeroRecipients := []int{5, 10, 40, 41, 77, 97, 254, 272, 295, 316, 317, 347, 354, 356, 357, 359, 361, 377, 380, 396, 401, 402, 410, 444, 461, 468, 472}
+	zeroRecipients := []int{5, 10, 40, 41, 77, 97, 213, 225, 254, 260, 272, 295, 316, 317, 347, 354, 356, 357, 359, 361, 377, 380, 396, 401, 402, 410, 424, 444, 461, 468, 472, 523}
 	for i, index := range indices {
 		id := f.Block.Transactions[index].TxID
 		if id != f.Scope.ContractTxIDs[i] {
@@ -75,7 +76,7 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 			missing = append(missing, read.Slot)
 		}
 	}
-	if len(r.StorageReads) != 85 || len(missing) != 0 {
+	if len(r.StorageReads) != 121 || len(missing) != 0 {
 		t.Fatalf("archive inputs changed: %+v", r.StorageReads)
 	}
 	t.Logf("block %d: 556 receipt identities; VM results %v; Manager executed %d/%d, matched=%d; %d/%d storage inputs missing; full fees unverified", r.BlockNumber, c.Outcomes, r.Checked, r.ContractTxs, r.Matched, len(missing), len(r.StorageReads))
@@ -123,7 +124,7 @@ func TestMainnetContractBlockNeedsEarlierSenderWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r.Checked != 59 || r.Matched != 59-len(tc.later) || len(r.Divergences) != len(tc.later) {
+			if r.Checked != 71 || r.Matched != 71-len(tc.later) || len(r.Divergences) != len(tc.later) {
 				t.Fatalf("dropped predecessor falsely signed off: %+v", r)
 			}
 			for i, d := range r.Divergences {
@@ -155,7 +156,7 @@ func TestMainnetContractBlockNeedsEarlierRecipientWrites(t *testing.T) {
 			energy = energy || d.Field == "baseEnergy" && d.Got == "29650" && d.Want == "14650"
 		}
 	}
-	if !energy || !storage || r.Checked != 59 {
+	if !energy || !storage || r.Checked != 71 {
 		t.Fatalf("lost recipient dependency: energy=%t storage=%t checked=%d", energy, storage, r.Checked)
 	}
 }
@@ -198,7 +199,7 @@ func TestMainnetContractBlockOrderedDepletion(t *testing.T) {
 				changed = true
 			}
 		}
-		if r.Checked != 60 || (r.Matched == 60) != (delta == 0) || failed != (delta < 0) || changed != (delta != 0) {
+		if r.Checked != 72 || (r.Matched == 72) != (delta == 0) || failed != (delta < 0) || changed != (delta != 0) {
 			t.Fatalf("delta=%d checked=%d matched=%d failed=%t changed=%t", delta, r.Checked, r.Matched, failed, changed)
 		}
 		t.Logf("sender delta %+d: matched %d/%d, final result mismatch=%t, final write mismatch=%t", delta, r.Matched, r.Checked, failed, changed)

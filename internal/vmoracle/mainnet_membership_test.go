@@ -112,7 +112,8 @@ func checkMembership(t *testing.T, dir, manifest, manifestSHA string, f *replay.
 	defer z.Close()
 	active := manifest == "contract_block_active_holders"
 	dual := manifest == "contract_block_dual_holders"
-	preceding := dual || active || manifest == "contract_block_ordered_holders"
+	singles := manifest == "contract_block_singles_holders"
+	preceding := dual || active || singles || manifest == "contract_block_ordered_holders"
 	transfers := m.Follows
 	if preceding {
 		transfers = m.Precedes
@@ -199,12 +200,12 @@ func checkMembership(t *testing.T, dir, manifest, manifestSHA string, f *replay.
 		first = min(first, r.BlockNumber)
 		last = max(last, r.BlockNumber)
 	}
-	if active || dual {
+	if active || dual || singles {
 		// The earlier ordered cohort already bounds the entire interval.
 		// Its first block must be at least as old as every new guard transfer.
 		const lower = 86494958
 		if first < lower {
-			t.Fatal("active caller precedes covered blacklist interval")
+			t.Fatal("caller precedes covered blacklist interval")
 		}
 		first = lower
 	}

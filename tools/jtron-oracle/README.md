@@ -24,7 +24,7 @@ The common-admission probe also executes Manager.consumeMultiSignFee for
 all 556 signed transactions at a controlled post-bandwidth balance, plus
 nine balance and signature-count controls. It checks the actual native
 receipt, account debit, writes and burn, not a historical balance snapshot.
-The 59 successful holdouts, independently bounded first-op fault and 85 physical
+The 71 successful holdouts, independently bounded first-op fault and 121 physical
 storage keys have separate reports under `.cache/contract-signoff/v37-{metering,faults,storage-keys}.json`.
 The two metering controls are not holdouts. The storage check verifies key derivation
 on controlled values, not native parent data or a full-block sign-off.
