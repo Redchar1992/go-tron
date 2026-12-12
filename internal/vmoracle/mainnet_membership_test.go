@@ -22,15 +22,61 @@ import (
 	"github.com/Redchar1992/go-tron/internal/replay"
 )
 
-type membershipEvidence struct {
-	RPC     string
-	Follows []struct {
-		Owner  string
-		Tx     replay.TxFixture
-		Header replay.BlockFixture
-		Info   historyInfo
+// The account-history endpoint must expose events older than this UTC
+// day with the same filter and indicate continuation for a full page.
+type lifetimeControl struct {
+	Query    string
+	PageSize int
+	HasNext  bool
+	First    struct {
+		TxID      string `json:"transaction_id"`
+		Timestamp int64  `json:"block_timestamp"`
+		Token     struct {
+			Address  string
+			Decimals int
+		} `json:"token_info"`
+		From, To, Value, Type string
 	}
-	Ranges []struct {
+	Info   historyInfo
+	Header replay.BlockFixture
+}
+
+func checkLifetimeControl(t *testing.T, c *lifetimeControl, owner string, timestamp int64) {
+	t.Helper()
+	if c == nil {
+		t.Fatal("missing positive index control")
+	}
+	day := timestamp / 86400000 * 86400000
+	first, receipt := c.First, c.Info
+	from, e := address.FromBase58(first.From)
+	to, err := address.FromBase58(first.To)
+	query := fmt.Sprintf("https://api.trongrid.io/v1/accounts/%s/transactions/trc20?only_confirmed=true&contract_address=%s&min_timestamp=0&max_timestamp=%d&order_by=block_timestamp%%2Casc&limit=5", first.To, tether58, day+86400000-1)
+	amount, ok := new(big.Int).SetString(first.Value, 10)
+	if e != nil || err != nil || to.Hex() != owner || !ok || amount.Sign() <= 0 || amount.BitLen() > 256 || first.Type != "Transfer" ||
+		c.Query != query || c.PageSize != 5 || !c.HasNext || first.Timestamp >= day || first.Token.Address != tether58 || first.Token.Decimals != 6 ||
+		first.TxID != "25881e4c610474978a4379a2ff50af520d2c50f0daa7c7feabf56cf75a4da712" ||
+		receipt.ID != first.TxID || receipt.BlockNumber != c.Header.Number || receipt.BlockTimeStamp != first.Timestamp || c.Header.Timestamp != first.Timestamp ||
+		receipt.Receipt.Result != "SUCCESS" || len(receipt.Log) != 1 {
+		t.Fatal("invalid historical account index control")
+	}
+	historicalHeader(t, c.Header)
+	event := receipt.Log[0]
+	if event.Address != historicalUSDT[2:] || !slices.Equal(event.Topics, []string{eventTopic("Transfer(address,address,uint256)"), abiAddress(from), abiAddress(to)}) || event.Data != fmt.Sprintf("%064x", amount) {
+		t.Fatal("historical account index and independent transfer log disagree")
+	}
+}
+
+type guardTransfer struct {
+	Owner  string
+	Tx     replay.TxFixture
+	Header replay.BlockFixture
+	Info   historyInfo
+}
+
+type membershipEvidence struct {
+	RPC               string
+	Follows, Precedes []guardTransfer
+	Ranges            []struct {
 		Filter struct {
 			FromBlock, ToBlock, Address string
 			Topics                      [][]string
@@ -43,13 +89,12 @@ type membershipEvidence struct {
 	}
 }
 
-// A later successful *signed* transfer exercises the blacklist guard in the deployed
+// An independent successful *signed* transfer exercises the blacklist guard in the deployed
 // runtime. No intervening add/remove event => the target did not need to succeed for
 // us to reconstruct its sender flag. The native receipt is corroborated by the day's
 // independent eth_getLogs ledger (not the target transaction's return or logs).
-func checkMembership(t *testing.T, dir, manifestSHA string, f *replay.ContractBlockFixture, h historyData, cases []liquidCase, m membershipEvidence) {
+func checkMembership(t *testing.T, dir, manifest, manifestSHA string, f *replay.ContractBlockFixture, h historyData, cases []liquidCase, m membershipEvidence) {
 	t.Helper()
-	const manifest = "contract_block_liquid_holders"
 	raw, err := os.ReadFile(filepath.Join(dir, manifest+".json"))
 	var meta struct{ CSVSHA256 string }
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != manifestSHA || json.Unmarshal(raw, &meta) != nil {
@@ -65,8 +110,8 @@ func checkMembership(t *testing.T, dir, manifestSHA string, f *replay.ContractBl
 		t.Fatal(err)
 	}
 	defer z.Close()
-	raw, err = io.ReadAll(io.LimitReader(z, 1<<20))
-	if err != nil || len(raw) >= 1<<20 || fmt.Sprintf("%x", sha256.Sum256(raw)) != meta.CSVSHA256 {
+	raw, err = io.ReadAll(io.LimitReader(z, 16<<20))
+	if err != nil || len(raw) >= 16<<20 || fmt.Sprintf("%x", sha256.Sum256(raw)) != meta.CSVSHA256 {
 		t.Fatal("unbound liquid Transfer rows")
 	}
 	rows, err := csv.NewReader(bytes.NewReader(raw)).ReadAll()
@@ -74,15 +119,20 @@ func checkMembership(t *testing.T, dir, manifestSHA string, f *replay.ContractBl
 		t.Fatal("malformed independent log ledger", err)
 	}
 
-	if m.RPC != "https://api.trongrid.io/jsonrpc" || len(m.Follows) != len(cases) {
+	preceding := manifest == "contract_block_ordered_holders"
+	transfers := m.Follows
+	if preceding {
+		transfers = m.Precedes
+	}
+	if m.RPC != "https://api.trongrid.io/jsonrpc" || len(transfers) != len(cases) || len(m.Follows)+len(m.Precedes) != len(cases) {
 		t.Fatal("missing independent sender guard interval")
 	}
 	want := map[string]bool{}
 	for _, c := range cases {
 		want[c.Owner] = true
 	}
-	last := f.Block.Number
-	for _, w := range m.Follows {
+	first, last := f.Block.Number, f.Block.Number
+	for _, w := range transfers {
 		if !want[w.Owner] {
 			t.Fatal("duplicate/untracked follow-up")
 		}
@@ -91,7 +141,7 @@ func checkMembership(t *testing.T, dir, manifestSHA string, f *replay.ContractBl
 		r := w.Info
 		tx, err := w.Tx.BuildTx()
 		if err != nil || len(tx.GetRawData().GetContract()) != 1 || len(tx.Signature) != 1 || hex.EncodeToString(actuator.TxID(tx)) != w.Tx.TxID ||
-			r.ID != w.Tx.TxID || r.BlockNumber <= f.Block.Number || r.BlockNumber > f.Block.Number+30000 ||
+			r.ID != w.Tx.TxID || r.BlockNumber == f.Block.Number || (r.BlockNumber < f.Block.Number) != preceding ||
 			r.BlockNumber != w.Header.Number || r.BlockTimeStamp != w.Header.Timestamp || r.Receipt.Result != "SUCCESS" || len(r.Log) != 1 {
 			t.Fatal("unbound independent signed transaction", err)
 		}
@@ -99,11 +149,11 @@ func checkMembership(t *testing.T, dir, manifestSHA string, f *replay.ContractBl
 		var op core.TriggerSmartContract
 		if c.GetType() != core.Transaction_Contract_TriggerSmartContract || c.Parameter.UnmarshalTo(&op) != nil || !crypto.VerifyTransactionSignature(actuator.TxID(tx), tx.Signature[0], op.OwnerAddress) ||
 			hex.EncodeToString(op.OwnerAddress) != w.Owner || hex.EncodeToString(op.ContractAddress) != historicalUSDT || op.CallValue != 0 || op.CallTokenValue != 0 || len(op.Data) != 68 || hex.EncodeToString(op.Data[:4]) != "a9059cbb" {
-			t.Fatal("later transaction does not exercise the same sender guard")
+			t.Fatal("independent transaction does not exercise the same sender guard")
 		}
 		from, to, amount := w.Owner[2:], hex.EncodeToString(op.Data[16:36]), new(big.Int).SetBytes(op.Data[36:])
 		if r.Log[0].Address != historicalUSDT[2:] || !slices.Equal(r.Log[0].Topics, []string{eventTopic("Transfer(address,address,uint256)"), fmt.Sprintf("%064s", from), fmt.Sprintf("%064s", to)}) || r.Log[0].Data != hex.EncodeToString(op.Data[36:]) {
-			t.Fatal("later receipt does not confirm signed transfer")
+			t.Fatal("independent receipt does not confirm signed transfer")
 		}
 		matches := 0
 		for _, row := range rows[1:] {
@@ -113,15 +163,16 @@ func checkMembership(t *testing.T, dir, manifestSHA string, f *replay.ContractBl
 			}
 		}
 		if matches != 1 {
-			t.Fatal("future receipt not corroborated by independent holder ledger")
+			t.Fatal("independent receipt not corroborated by independent holder ledger")
 		}
+		first = min(first, r.BlockNumber)
 		last = max(last, r.BlockNumber)
 	}
-	if len(want) != 0 || len(m.Ranges) < 2 {
+	if len(want) != 0 || len(m.Ranges) < 2 || last-first > 30000 {
 		t.Fatal("missing guard interval or positive control")
 	}
 	topics := []string{"0x" + eventTopic("AddedBlackList(address)"), "0x" + eventTopic("RemovedBlackList(address)")}
-	next := f.Block.Number
+	next := first
 	for i, r := range m.Ranges {
 		start, end := next, min(next+1499, last)
 		if i == 0 {

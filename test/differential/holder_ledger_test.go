@@ -27,7 +27,19 @@ type ledgerAnchor struct {
 	Number, Timestamp int64
 	BlockID           string
 }
-type holderStatement struct{ Address, Hex, Opening, Closing, Source string }
+type indexedTransfer struct {
+	TxID, Sender, Recipient, Amount string
+	Timestamp                       int64
+}
+type holderStatement struct {
+	Address, Hex, Opening, Closing, Source string
+	FirstDay                               *struct {
+		Query     string
+		PageSize  *int
+		HasNext   *bool
+		Transfers []indexedTransfer
+	}
+}
 type ledgerEventCheck struct {
 	Name, Source string
 	Count        *int
@@ -111,7 +123,10 @@ func confirmedTransfers(t *testing.T, f *replay.ContractBlockFixture, receipts m
 
 // Each cohort includes every target Transfer touching any of its holders, including
 // indirect calls. The two daily closes and per-call writes never come from a VM run.
+var orderedTransfers = []int{30, 254, 270, 272, 295, 316, 317, 354, 355, 356, 357, 359, 361, 377, 380, 381, 382, 387, 388, 389, 396, 398, 401, 402, 403, 404, 407, 409, 410}
+
 func TestMainnetContractBlockHolderLedger(t *testing.T) {
+	t.Run("ordered liquid callers", func(t *testing.T) { checkHolderLedger(t, "contract_block_ordered_holders", orderedTransfers) })
 	t.Run("shared sender", func(t *testing.T) { checkHolderLedger(t, "contract_block_holders", []int{1, 54, 97}) })
 	t.Run("liquid callers", func(t *testing.T) { checkHolderLedger(t, "contract_block_liquid_holders", []int{5, 6}) })
 }
@@ -132,7 +147,11 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 		t.Fatal(err)
 	}
 	topic := hex.EncodeToString(crypto.Keccak256([]byte("Transfer(address,address,uint256)")))
-	if m.SchemaVersion != 1 || f.PreState == nil || f.ParentHeader == nil || len(m.Anchors) != 4 || len(m.Holders) != 4 || len(m.Ranges) == 0 || m.Topic0 != topic || m.RPC != "https://api.trongrid.io/jsonrpc" {
+	holderCount, firstDayCount := 4, 0
+	if basename == "contract_block_ordered_holders" {
+		holderCount, firstDayCount = 27, 6
+	}
+	if m.SchemaVersion != 1 || f.PreState == nil || f.ParentHeader == nil || len(m.Anchors) != 4 || len(m.Holders) != holderCount || len(m.Ranges) == 0 || m.Topic0 != topic || m.RPC != "https://api.trongrid.io/jsonrpc" {
 		t.Fatal("missing ledger metadata")
 	}
 	first, p, h, last := m.Anchors[0], m.Anchors[1], m.Anchors[2], m.Anchors[3]
@@ -145,6 +164,9 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A closed lifetime page must contain exactly the holder's whole
+	// Transfer multiset. Do not default an absent previous close to zero.
+	initial := map[string]map[indexedTransfer]int{}
 	slots := map[string]string{}
 	bal := map[string]*big.Int{}
 	for _, s := range m.Holders {
@@ -157,7 +179,26 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 		if slots[key] != "" {
 			t.Fatal("duplicate ledger holder")
 		}
+		if p := s.FirstDay; p != nil {
+			url := fmt.Sprintf("https://api.trongrid.io/v1/accounts/%s/transactions/trc20?only_confirmed=true&contract_address=%s&min_timestamp=0&max_timestamp=%d&order_by=block_timestamp%%2Casc&limit=5", s.Address, m.Token, (m.DayStart+day)*1000-1)
+			if s.Opening != "0" || p.Query != url || p.HasNext == nil || *p.HasNext || p.PageSize == nil || *p.PageSize != len(p.Transfers) ||
+				len(p.Transfers) == 0 || len(p.Transfers) >= 5 {
+				t.Fatal("unproven first-day opening")
+			}
+			initial[key] = map[indexedTransfer]int{}
+			prev := m.DayStart * 1000
+			for _, v := range p.Transfers {
+				if v.Timestamp < prev || v.Timestamp >= (m.DayStart+day)*1000 || v.Timestamp%1000 != 0 || (v.Sender != s.Hex && v.Recipient != s.Hex) {
+					t.Fatal("invalid first-day transfer")
+				}
+				prev = v.Timestamp
+				initial[key][v]++
+			}
+		}
 		slots[key], bal[key] = holderSlot(a), uintAmount(t, s.Opening)
+	}
+	if len(initial) != firstDayCount {
+		t.Fatalf("incorrect first-day proof count: %d", len(initial))
 	}
 	next := first.Number
 	for _, r := range m.Ranges {
@@ -267,6 +308,23 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 		if slots[from] == "" && slots[to] == "" {
 			t.Fatal("unrelated Transfer in holder ledger")
 		}
+		if ts < m.DayStart+day {
+			for _, a := range []string{from, to} {
+				if outstanding := initial[a]; outstanding != nil {
+					event := indexedTransfer{row[5], "41" + from, "41" + to, row[8], ts * 1000}
+					if outstanding[event] <= 0 {
+						t.Fatal("earlier or unindexed first-day transfer")
+					}
+					outstanding[event]--
+					if outstanding[event] == 0 {
+						delete(outstanding, event)
+					}
+				}
+				if from == to {
+					break
+				}
+			}
+		}
 		if ts < m.DayStart || ts >= m.DayStart+day {
 			continue
 		}
@@ -310,6 +368,11 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 			t.Fatalf("log coverage mismatch at %d", r.FromBlock)
 		}
 	}
+	for _, missing := range initial {
+		if len(missing) != 0 {
+			t.Fatal("indexed first-day transfer absent from complete log window")
+		}
+	}
 	if len(touches) != 0 || !slices.Equal(indices, wantIndices) || count != m.Rows || fmt.Sprintf("%x", digest.Sum(nil)) != m.CSVSHA256 {
 		t.Fatal("missing, modified or unexpected holder activity")
 	}
@@ -318,5 +381,5 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 			t.Fatalf("did not reconcile independent close for %s", s.Address)
 		}
 	}
-	t.Logf("%d confirmed log positions; %d parent balances and both UTC closes reconcile; signed transactions %v and %d ordered balance writes", count, len(m.Holders), indices, 2*len(indices))
+	t.Logf("%d confirmed log positions; %d parent balances and UTC closes reconcile (%d first-day histories); signed transactions %v and %d ordered balance writes", count, len(m.Holders), len(initial), indices, 2*len(indices))
 }

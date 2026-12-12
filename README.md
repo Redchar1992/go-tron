@@ -3,13 +3,13 @@
 A **Go implementation of a TRON full node**, protocol-compatible with the canonical Java node ([`tronprotocol/java-tron`](https://github.com/tronprotocol/java-tron)) — a client-diversity effort for the TRON network.
 
 > **Status:** block #86495208 has a reproducible **scoped** mainnet sign-off: all 556
-> transactions reproduce the block root and match the ordered receipt archive. The Manager replays **7 of 208
-> contract transactions** in block order: five successful USDT transfers, one approval and one zero-budget failure.
-> Ten balance writes and one allowance write match independent historical evidence;
-> Go and pinned java-tron agree on all six VM energy totals. All 16 observed Manager storage words are supplied.
+> transactions reproduce the block root and match the ordered receipt archive. The Manager replays **36 of 208
+> contract transactions** in block order: 34 successful USDT transfers, one approval and one zero-budget failure.
+> 68 balance writes and one allowance write match independent historical evidence;
+> Go and pinned java-tron agree on all 35 measured VM energy totals. All 45 observed Manager storage words are supplied.
 > Separately, [approval 131](SCOPE.md#a-separate-bounded-replay-of-approval-131) matches the v37 JVM and mainnet
-> receipt under a stake-only lower bound derived from two published internal-action indexes. This is an eighth
-> distinct VM outcome, not an eighth ordered Manager execution or an archive-backed whole-block sign-off.
+> receipt under a stake-only lower bound derived from two published internal-action indexes. This is a separate
+> VM outcome, not a 37th ordered Manager execution or an archive-backed whole-block sign-off.
 > All 556 transactions also reconcile to independent native balance operations (107,149,400 SUN
 > in fees). Of those, 527 fee splits are uniquely identifiable and 29 are not. This is **not**
 > full historical execution or proof of who supplied the resource units; see [scope](SCOPE.md).
@@ -23,7 +23,7 @@ A **Go implementation of a TRON full node**, protocol-compatible with the canoni
 
 ### Replaying from an actual parent state
 
-The mixed fixture's seven-call diagnostic is not a full-state run. Supply a trusted,
+The mixed fixture's 36-call diagnostic is not a full-state run. Supply a trusted,
 **consolidated immutable java-tron LevelDB** at **#86495207** to run all 556 signed
 transactions, in order, with normal fees and no balance provisioning. These are paths
 to offline copies, **not** a running node's data directory:
@@ -79,7 +79,7 @@ internal/       types, crypto, address, db, state, actuator, tvm, consensus, nod
 test/           differential replay harness + vectors
 ```
 
-## Verified slice: seven ordered transactions in a real mainnet contract block
+## Verified slice: 36 ordered transactions in a real mainnet contract block
 
 The first acceptance slice is kept offline and reproducible:
 
@@ -97,14 +97,16 @@ order. Its 556 signed TAPOS references match 27 historical rows reconstructed fr
 linked and rehashed headers. Both Go and the v37 JVM verify the raw-header signature
 against the declared producer; this alone does not prove its historical permission or
 schedule. The block contains **201 successful and 7 out-of-energy VM receipts**; those are
-on-chain outcomes, not 208 local executions. The Manager executes indices **1, 5, 6, 54,
-97, 110 and 125** against one evolving state. Transfers 1/54/97 share a sender; 5 and 6
-have separate callers whose parent liquid balances suffice even after the maximum wire charge.
-Two holder ledgers reconcile all ten balance writes; the allowance at 110 follows from signed
-intent and history since activation. Returns, logs and base energy match all six successful receipts.
-Two other transactions calibrate the dynamic penalty; Go and pinned java-tron then reproduce
-total energy of **64,285, 130,285, 64,285, 64,285, 130,285 and 99,764**, respectively.
-This fixture rejects a missing storage word even if its actual value was zero. The 16 observed
+on-chain outcomes, not 208 local executions. The Manager executes 36 signed calls against one
+evolving state. In addition to indices 1/5/6/54/97/110/125, two callers make
+[29 interleaved transfers](SCOPE.md#two-repeated-callers-29-ordered-transfers).
+Each caller can pay its entire sequence even after charging full bandwidth and
+VM energy to liquid TRX. Three holder ledgers reconcile 68 balance writes; the
+allowance at 110 follows from signed intent and history since activation.
+Returns, logs and base energy match the 35 successful receipts. Two other transactions
+calibrate the dynamic penalty. Go and pinned java-tron reproduce 16 transfers costing
+64,285 Energy, 18 costing 130,285 and the approval costing 99,764.
+This fixture rejects a missing storage word even if its value was zero. The 45 observed
 words are reconstructed historical inputs, not a raw parent checkpoint or a payer bill.
 
 Two **earlier** signed transactions check the USDT code and administrative state used by this

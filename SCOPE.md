@@ -10,22 +10,22 @@ This ledger describes the first verifiable milestone only. It is intentionally n
   `txTrieRoot` and block id match the captured values.
 - The independently fetched header of parent #86495207 hashes to the target's `parentHash`.
   `Manager.Start` is seeded with that header; no synthetic parent or trusted ID override is used.
-  The historical-input check also rehashes all six preceding block bodies. Neither witness
-  signatures nor the earlier consensus history are verified.
+  The historical-input check also rehashes all six preceding block bodies. The target witness signature
+  is checked against its declared producer; this does not verify all earlier consensus history.
 - The raw [gettransactioninfobyblocknum](https://developers.tron.network/reference/gettransactioninfobyblocknum)
   response is preserved byte-for-byte in a gzip companion. The loader verifies its SHA-256
   and all 556 transaction IDs, positions, heights and timestamps; for 208 VM transactions it
   also checks the outcome against the block-committed `ret` (201 SUCCESS, 7 OUT_OF_ENERGY).
   An omitted penalty in a failed receipt is not an explicit measured zero. **Receipt coverage is not execution.**
-- The Manager/actuator/TVM replays five successful USDT transfers and one approval in block order:
-  **1, 5, 6, 54, 97, 110** (zero-based). Results, returns, logs and base energy match all six
-  receipts. Ten balance writes reconcile to independent holder ledgers; one allowance write
-  matches signed intent and history since activation. A seventh execution, failure **125**, matches its first-op fault, empty result and rollback as detailed below. Removing transfer 1 breaks transfers
-  54 and 97, not the independent transfers or approval.
-- The ordered Manager report lists the **201 other VM transactions** as skipped, not matched.
-  One of those, **131**, is separately reproduced on Go TVM and historical v37 java-tron
-  under an independently bounded budget (below). This gives **8 distinct VM outcomes**
-  with two different scopes, not 8 ordered Manager executions. The 348 native
+- The Manager/actuator/TVM replays **36 of 208** VM transactions against one evolving state.
+  **34 USDT transfers** (1/5/6/54/97 plus the two sequences below) and **one approval**
+  (110) match returns, logs and base energy. Three ledgers reconcile **68** balance writes;
+  the allowance write follows signed intent and history since activation. Failure **125**
+  matches its first-op fault, empty result and rollback. Removing transfer 1 breaks 54
+  and 97; removing 380 changes the storage write and energy of 387. Indices are zero-based.
+- The other **172** VM transactions are skipped, not matched. Among them, 131 is separately
+  reproduced on Go TVM and v37 java-tron under an independently bounded budget. This gives
+  **37 distinct VM outcomes** in two scopes, not 37 ordered Manager executions. The 348 native
   transactions contribute to the root and receipt identity checks and the independent fee audit
   below, not the local execution check.
 
@@ -52,7 +52,7 @@ Offline: `make contract-signoff`; native: `JAVA_TRON_V37_ROOT=/path/to/clean/v37
 Opt-in `make capture-recent-headers` caches 23 paged [TRONSCAN block-list](https://docs.tronscan.org/en/api/block/block-list)
 responses and two solid target responses. Rebuild from those raw files with
 `python3 -B test/differential/capture_recent_headers.py --cache-dir <raw-directory> --out <file>`
-(no network without `--fetch`). VM coverage remains **7/208**, not 556/556.
+(no network without `--fetch`). VM coverage remains **36/208**, not 556/556.
 
 ### TIP-2935 system history before transaction zero
 
@@ -170,7 +170,7 @@ three raw parent stocks and compares all three child rows, including unchanged
 ones, when a child snapshot is supplied. Missing inputs or an unsupported
 fee disposition stop strict replay rather than silently dropping the destination.
 The [release-jar control](tools/jtron-oracle/checks/README.md) uses synthetic
-stocks; neither it nor the trace projection increases the 7/208 execution count.
+stocks; neither it nor the trace projection increases the 36/208 execution count.
 
 For **527** transactions the signed inputs and ordered native debits uniquely identify the
 split. For **29**, a single debit equal to the byte price times size can equally be a bandwidth
@@ -195,7 +195,7 @@ Across **2,800 controlled charges** (including repeated use of the same stocks a
 boundaries), 566 spent stake, 546 used free bandwidth and 1,688 burned TRX. Those are
 **not historical counts**. The inputs, exact payer bytes, units, debits and public counters
 are in `.cache/contract-signoff/mainnet-bandwidth.json`. No issuer bandwidth is supplied in
-these controls. This does not expand the Manager's seven historical VM matches or verify
+these controls. This does not expand the Manager's 36 historical VM matches or verify
 energy-window reservations during the VM. Old Go-created state charged with millisecond
 consume times must be rebuilt from a trusted base; dividing the old counters by 3000
 would not undo wrong historical fee choices.
@@ -245,7 +245,7 @@ windows, and an ordered grant/recall pair (#467/#491). The five *additional* uns
 probes are not signed mainnet transactions. The local report is
 `.cache/contract-signoff/mainnet-delegation.json`. A real Manager session on controlled
 native parent data also reproduces the five held-out clock fields and rolls back a rejected
-recall. None of these runs adds to the seven historical VM matches or supplies the raw parent.
+recall. None of these runs adds to the 36 historical VM matches or supplies the raw parent.
 
 ### Held-out VM metering (not a payer bill or an archive snapshot)
 
@@ -266,14 +266,16 @@ enough tokens: exact balances or historical state roots for these controls are *
 | Liquid holdout (#6, `8d9091dc…`) | 14,650 | 49,635 | 64,285 |
 | Holdout (#54, `1a8e2374…`) | 14,650 | 49,635 | 64,285 |
 | Holdout (#97, `2d4be362…`) | 29,650 | 100,635 | 130,285 |
+| Repeated callers (13 transfers to positive balances) | 14,650 | 49,635 | 64,285 |
+| Repeated callers (16 transfers to zero balances) | 29,650 | 100,635 | 130,285 |
 | Approval holdout (#110, `24295e4a…`) | 22,688 | 77,076 | 99,764 |
 
 The two controls have the same traced PCs/opcodes with exactly one differently priced
 instruction: recipient SSTORE, 5,000 vs 20,000. The observed surcharge difference 51,000
 admits exactly one basis-point factor: `2f − floor(f/2) = 51,000`, hence **34,000**.
 Go and the pinned JVM run both calibration controls in isolation, then each carries its **own**
-storage and usage forward across all six holdouts. The production Go actuator also executes
-the six signed holdouts on one DB. Each instruction is rounded before summing. The JVM gate checks the actual clean reference revision, not just a version label.
+storage and usage forward across all 35 successful holdouts. The production Go actuator also executes
+the 35 signed holdouts on one DB. Each instruction is rounded before summing. The JVM gate checks the actual clean reference revision, not just a version label.
 The same-cycle label in this test is a normalization: it does **not** establish the historical
 cycle number, policy cap, accumulated usage, resource stakes or who paid. The two controls
 are not added to the whole-block Manager coverage count.
@@ -311,6 +313,53 @@ Three contiguous log ranges from #86495208 through #86499070 show no USDT blackl
 add/remove events; the identical filter reproduces a known positive in #73882652.
 Neither target success is an input to its own blacklist check. Omitting a zero storage
 word fails scoped replay; this is still not a raw state proof.
+
+### Two repeated callers: 29 ordered transfers
+
+Select **all** signed direct USDT calls from the owners at indices 30 and 254.
+Do not select on a successful receipt. The first sends at **30, 295**; the second
+at **254, 270, 272, 316, 317, 354, 355, 356, 357, 359, 361, 377, 380, 381,
+382, 387, 388, 389, 396, 398, 401, 402, 403, 404, 407, 409, 410**.
+
+- Both FullNodes report 285,124,829 and 920,665,738 SUN at the parent. Their
+  last-change rows are 6 and 227 blocks back on the rehashed ancestry.
+  Earlier signed transfers at #86495201 and #86494958 exercise both callers'
+  blacklist guards. Check the complete add/remove interval through the target,
+  including a positive filter control. Never assume the target itself succeeds.
+- Each VM keeps its own balance across calls. Charge the full signed bandwidth
+  cost first, then cap affordable energy at the signed fee limit. Deduct the
+  VM's own metered cost at 100 SUN/Energy before the next transfer. Reject
+  unexplained prior native movements. No stake, origin contribution, target
+  fee or usage from the receipt is an input. These are **conservative funding
+  checks**, not the actual on-chain payer split. The two groups consume
+  194,570 and 2,725,695 Energy, respectively. After allowing 345,000 SUN
+  for each signed transaction's bandwidth, the modeled balances finish
+  at 264,977,829 and 638,781,238 SUN.
+- Reconcile both directions of all Transfer logs over the UTC day, with
+  **27 holders** and **58** writes. For 21 holders the previous close is
+  explicit. For the other six do **not** convert a missing row into zero:
+  require a single first-day statement, a nonempty closed confirmed USDT
+  history from timestamp zero (11 transfers across the six), and exact
+  agreement with every log and the UTC close. The same query for an older
+  holder returns an earlier transfer at #85787150 and a continuation token;
+  confirm that event with a separate FullNode receipt. This evidence relies on
+  index completeness, not a state proof. A full, paginated or missing page fails.
+- Six contiguous ranges, each queried in both directions, yield **587**
+  distinct log positions. Two fall just outside the UTC day. Only **178**
+  in-day transfers before the target update the opening balances. Signed
+  calldata gives the successive writes. All **29** target touches are checked
+  against the full receipt archive. The remaining **378** in-day events
+  reconcile the close but do not fund the target.
+- The caller at 254 exhausts **13,058,840,000** token base units across
+  **27** calls. With one unit less, only the last call (410) changes result.
+  With one unit more, results agree but the written balances do not. Skipping
+  380 makes 387 price its recipient as zero instead of positive (29,650 vs
+  14,650 base Energy).
+
+Use `make capture-ordered-transfers` to stage a recapture, or
+`python3 -B test/differential/capture_ordered_transfers.py --cache-dir <raw> --out-dir <staging>`
+for offline reconstruction. The two approval owners, calibration controls and
+completed administrative history are not replaced by generated target receipts.
 
 ### Approval at index 110: independent storage and funding
 
@@ -365,7 +414,7 @@ published index coverage, **not** a native proof of absence: the two publishers 
   penalty = 99,764 Energy**. The allowance is a signed-history/runtime derivation, not a raw
   post-state query. Request USDT words 2, 10 and
   `4bf042ca084510156788fc46396b5417bc623db6b68ab2af2edf280827adc2e7`
-  for this call; only the last is additional to the Manager’s 16 observed keys.
+  for this call; only the last is additional to the Manager’s 45 observed keys.
   No invented global stocks enter the Manager fixture.
 - This is an additional VM outcome under the published-history assumption, **not** exact
   historical resource stocks/fee attribution, a checkpoint, or full-block execution.
@@ -524,9 +573,9 @@ make capture-fault-principal
   parent resource snapshot it does **not** sign off 64,284 caller energy, 1 origin energy,
   the historical resource sources/recovery, or the actual persisted dynamic ContractState.
   The whole-block independent native-fee check above does not supply these missing states.
-- All sixteen observed USDT storage words are explicitly supplied: eight holder balances,
-  the packed owner/paused word, two fee parameters, the deprecation flag, three caller blacklist
-  bits and one allowance. This reconstruction does not substitute for raw parent storage, execution of the 201
+- All 45 observed USDT storage words are explicitly supplied: 35 holder balances,
+  the packed owner/paused word, two fee parameters, the deprecation flag, five caller blacklist
+  bits and one allowance. This reconstruction does not substitute for raw parent storage, execution of the 172
   other VM transactions, or a full historical state root.
 - Next gate: obtain a historical read set / state delta for parent #86495207 plus caller,
   origin and per-contract resource state. Verify reads at that height and in block order. An
@@ -534,12 +583,12 @@ make capture-fault-principal
   head state or derive a billing parameter from the receipt under test.
 - To get the precise archive request list, run `go run ./cmd/gotron --contract-replay
   test/differential/testdata/contract_block.json` and inspect `storageReads`. The sample
-  reports sixteen distinct USDT slots, none missing. The sender blacklist word is
+  reports 45 distinct USDT slots, none missing. The sender blacklist word is
   `1f2d7eca1188915f3e7db3aee762640e6188544712b06dcae697e9838476002d`.
-  Cross-check **all sixteen**, caller/origin resource accounts and contract state at the same block ID
+  Cross-check **all 45**, caller/origin resource accounts and contract state at the same block ID
   for an archive-backed sign-off. An anchored prestate, or a partial fixture opting into `scope.requireKnownStorage`, rejects missing reads.
   A zero exit on the mixed fixture means its **scoped checks**
-  passed; the report still lists `block:prestate`, seven unverified full bills, the unmeasured fault base energy, and the skipped IDs.
+  passed; the report still lists `block:prestate`, 36 unverified full bills, the unmeasured fault base energy, and the skipped IDs.
 
 ### Transaction inclusion and rollover of the native recent-transaction index
 
@@ -591,7 +640,7 @@ Run `make contract-signoff` for offline coverage, or run `make oracle-target-v37
 ### Strict native checkpoint replay
 
 `--contract-checkpoint` is a separate full-order execution path, not an option to lend
-the seven scoped calls more resources. It ignores the fixture's partial prestate, scope
+the 36 scoped calls more resources. It ignores the fixture's partial prestate, scope
 filter and resource overrides, seeds only the fork head (never overwriting the historical
 maintenance time), and reads native account, contract, code, storage, delegation, recent-block
 and property records. All writes stay in one revocable in-memory block session. It checks
@@ -628,7 +677,7 @@ without independent evidence, the global state root, transaction authorization o
   one synthetic history overwrite (not a full-window native comparison).
   It also checks late rejection rollback, portable replay, independent
   end-state mismatch, and rejection of the actual 556-transaction target against those
-  fabricated balances. Original JVM `Storage` also checks the sixteen known USDT slot positions
+  fabricated balances. Original JVM `Storage` also checks the 45 known USDT slot positions
   and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**
   The exact parent and child state sources are still required for that result.
 

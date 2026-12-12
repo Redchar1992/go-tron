@@ -12,8 +12,10 @@ actual compatibility Git revision (`a79693e4508c05650cc474f23e7f97451d2861ec`) a
 For block #86495208, `make oracle-target-v37 JAVA_TRON_V37_ROOT=/path/to/java-tron-v37`
 also requires the exact clean release `d5c3d1d1fd0cad12f09c4346d6ac937ab2cbb071`.
 Its top-level transaction table is `prepareAndGetTable(false)`, not the constant-call table.
-The six funded outcomes and the independently bounded fault have separate JSON reports
-under `.cache/contract-signoff/v37-{metering,faults}.json`; neither is a full-block sign-off.
+The 35 successful holdouts, independently bounded first-op fault and 45 physical
+storage keys have separate reports under `.cache/contract-signoff/v37-{metering,faults,storage-keys}.json`.
+The two metering controls are not holdouts. The storage check verifies key derivation
+on controlled values, not native parent data or a full-block sign-off.
 
 ## Requirements
 

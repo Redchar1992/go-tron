@@ -61,6 +61,8 @@ class Cache:
         data = json.dumps([url, body], sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(data).hexdigest() + ".json"
 
+    retry_delay = 12
+
     def fetch_bytes(self, url, body):
         headers = "Content-Type: application/json\n"
         key = os.environ.get("TRON_PRO_API_KEY") if url == RPC else None
@@ -83,7 +85,7 @@ class Cache:
             wait = re.search(rb"suspended for (\d+) s", raw[:1024])
             if code != b"429" or not wait or int(wait[1]) > 60 or attempt == 2:
                 raise ValueError(f"HTTP {code.decode()}; stopped without using a partial ledger")
-            time.sleep(max(int(wait[1]), 12 * (attempt + 1)))
+            time.sleep(max(int(wait[1]), self.retry_delay * (attempt + 1)))
 
     def read(self, url, body=None):
         path = self.path / self.key(url, body)
@@ -165,7 +167,48 @@ def nontransfer_checks(cache, b, day):
     return captured
 
 
-def generate(f, holders58, first, last, step, cache):
+def lifetime_query(holder, day):
+    params = dict(only_confirmed="true", contract_address=TOKEN, min_timestamp=0,
+                  max_timestamp=(day + DAY)*1000-1, order_by="block_timestamp,asc", limit=5)
+    return f"https://api.trongrid.io/v1/accounts/{holder}/transactions/trc20?" + urlencode(params)
+
+
+def first_day_rows(page, holder, day):
+    """A missing previous close alone is not a zero. Require the complete
+    confirmed token index since timestamp zero to fit on one nonempty page."""
+    meta, rows = page.get("meta", {}), page.get("data")
+    if (page.get("success") is not True or not isinstance(rows, list)
+            or not 0 < len(rows) < 5 or type(meta.get("page_size")) is not int or meta["page_size"] != len(rows)
+            or meta.get("fingerprint") or meta.get("links", {}).get("next")):
+        raise ValueError("incomplete holder history")
+    result = []
+    prev = day * 1000
+    for row in rows:
+        token, ts = row.get("token_info", {}), row.get("block_timestamp")
+        if (token.get("address") != TOKEN or token.get("decimals") != 6
+                or row.get("type") != "Transfer" or type(ts) is not int
+                or not prev <= ts < (day + DAY) * 1000
+                or not re.fullmatch(r"[0-9a-f]{64}", row.get("transaction_id", ""))
+                or holder not in (row.get("from"), row.get("to"))):
+            raise ValueError("not a first-day USDT Transfer")
+        prev = ts
+        result.append(dict(txID=row["transaction_id"], timestamp=ts, sender=base58_hex(row["from"]),
+                           recipient=base58_hex(row["to"]), amount=str(raw_amount(row["value"]))))
+    return result
+
+
+def reconcile_first_day(holder, transfers, rows, end):
+    # Compare multisets, not just net amounts. The index uses milliseconds;
+    # never truncate a conflicting timestamp to match an RPC second.
+    indexed = [(x["timestamp"], x["txID"], x["sender"][2:], x["recipient"][2:], int(x["amount"]))
+               for x in transfers]
+    rpc = [(x[1] * 1000, x[5], x[6], x[7], x[8]) for x in rows
+           if holder[2:] in (x[6], x[7]) and x[1] < end]
+    if sorted(indexed) != sorted(rpc):
+        raise ValueError("first-day history and Transfer logs disagree")
+
+
+def generate(f, holders58, first, last, step, cache, *, allow_first_day=False, controls=None):
     b = f["block"]
     height, day = b["number"], b["timestamp"] // (DAY * 1000) * DAY
     if not first < height - 1 < height < last or not 1 <= step <= 5000:
@@ -195,11 +238,23 @@ def generate(f, holders58, first, last, step, cache):
         reply = cache.read(url)
         prior = [x["statistics"] for x in reply["data"] if x["date"] == day - DAY]
         close = [x["statistics"] for x in reply["data"] if x["date"] == day]
-        if (reply.get("tokenDecimal") != 6 or len(prior) != 1 or len(close) != 1 or
-                prior[0]["date"] != day - DAY or close[0]["date"] != day):
+        if reply.get("tokenDecimal") != 6 or len(close) != 1 or close[0]["date"] != day:
+            raise ValueError(f"missing explicit UTC close for {base58}")
+        proof = {}
+        if len(prior) == 1 and prior[0]["date"] == day - DAY:
+            opening = raw_amount(prior[0]["balance"])
+        elif allow_first_day and not prior and len(reply["data"]) == 1:
+            query = lifetime_query(base58, day)
+            page = cache.read(query)
+            events = first_day_rows(page, base58, day)
+            meta = page["meta"]
+            more = bool(meta.get("fingerprint") or meta.get("links", {}).get("next"))
+            proof["firstDay"] = dict(query=query, pageSize=meta["page_size"], hasNext=more, transfers=events)
+            opening = 0  # conditional on complete history; also reconcile every row below
+        else:
             raise ValueError(f"two explicit UTC closes required for {base58}, not a presumed zero")
-        statements.append({"address": base58, "hex": "41" + addr, "opening": str(raw_amount(prior[0]["balance"])),
-                           "closing": str(raw_amount(close[0]["balance"])), "source": url})
+        statements.append({"address": base58, "hex": "41" + addr, "opening": str(opening),
+                           "closing": str(raw_amount(close[0]["balance"])), "source": url, **proof})
 
     all_rows, parts = {}, []
     for start in range(first, last + 1, step):
@@ -239,12 +294,22 @@ def generate(f, holders58, first, last, step, cache):
         if any(v < 0 or v.bit_length() > 256 for v in balances.values()):
             raise ValueError(f"token balance outside uint256 at {pos}")
     for s in statements:
+        if "firstDay" in s:
+            reconcile_first_day(s["hex"], s["firstDay"]["transfers"], all_rows.values(), day + DAY)
         if balances[s["hex"][2:]] != int(s["closing"]):
             raise ValueError(f"{s['address']}: event ledger does not reconcile to independent UTC close")
     body = csvbuf.getvalue().encode("ascii")
+    if controls is not None:
+        if (controls["token"] != TOKEN or controls["anchors"] != anchors or controls["dayStart"] != day
+                or [row["name"] for row in controls["nonTransferChecks"]] !=
+                ["Transfer", "DestroyedBlackFunds", "Issue", "Redeem", "Deprecate"]):
+            raise ValueError("non-transfer controls for a different token or interval")
+        checks = controls["nonTransferChecks"]
+    else:
+        checks = nontransfer_checks(cache, b, day)
     manifest = {"schemaVersion": 1, "rpc": RPC, "token": TOKEN, "topic0": TRANSFER, "dayStart": day,
                 "anchors": anchors, "holders": statements, "ranges": parts, "rows": len(all_rows),
-                "nonTransferChecks": nontransfer_checks(cache, b, day), "csvSHA256": hashlib.sha256(body).hexdigest()}
+                "nonTransferChecks": checks, "csvSHA256": hashlib.sha256(body).hexdigest()}
     return manifest, body
 
 

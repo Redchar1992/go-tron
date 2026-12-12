@@ -72,6 +72,8 @@ type measuredTransfer struct {
 	Go           meterReading  `json:"goTVM"`
 	Java         meterReading  `json:"javaTVM"`
 	Actuator     *meterReading `json:"goActuator,omitempty"`
+	LiquidBefore *int64        `json:"modeledLiquidBeforeSun,omitempty"`
+	LiquidAfter  *int64        `json:"modeledLiquidAfterSun,omitempty"`
 	LiquidBudget *int64        `json:"liquidOnlyBudgetAfterMaxBandwidth,omitempty"`
 }
 
@@ -122,7 +124,7 @@ func checkMainnetMetering(t *testing.T, java *OracleClient, revision string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	liquidBudgets := verifiedLiquidBudgets(t, f)
+	liquid := verifiedLiquidTransfers(t, f)
 	var measurements []measuredTransfer
 	for _, c := range controls {
 		oracle := receipts[c.tx.TxID]
@@ -192,12 +194,34 @@ func checkMainnetMetering(t *testing.T, java *OracleClient, revision string) {
 		count++
 		event := r.Logs[0]
 		c := meteringCase{tx: tx, total: r.EnergyUsageTotal, penalty: *r.EnergyPenaltyTotal, event: LogEntry{Address: "41" + event.Address, Topics: event.Topics, Data: event.Data}}
-		got, ref, row := measureTransfer(t, java, gw, jw, c, "holdout")
-		if units, ok := liquidBudgets[tx.TxID]; ok {
-			if row.Go.Total <= 0 || row.Go.Total > units {
-				t.Fatalf("holdout %d needs %d units but only %d are independently funded", index, row.Go.Total, units)
+		plan, tracked := liquid[tx.TxID]
+		var before, units int64
+		if tracked {
+			before = gw.Accounts[plan.owner].Balance
+			units, err = transferBudget(before, plan.size, plan.wirePrice, plan.energyPrice, plan.cap)
+			if err != nil || tx.Owner != plan.owner || tx.FeeLimit != plan.cap {
+				t.Fatalf("liquid funding at %d: %v", index, err)
 			}
-			row.LiquidBudget = &units
+			for _, w := range []*World{&gw, &jw} {
+				if w == &jw && java == nil {
+					continue
+				}
+				account := w.Accounts[plan.owner]
+				if account.Balance != before {
+					t.Fatalf("inconsistent liquid carry at %d", index)
+				}
+				account.Balance -= plan.size * plan.wirePrice
+				w.Accounts[plan.owner] = account
+			}
+		}
+		got, ref, row := measureTransfer(t, java, gw, jw, c, "holdout")
+		if tracked {
+			after, e := transferRemainder(before, plan.size, plan.wirePrice, plan.energyPrice, units, got.EnergyUsed)
+			if e != nil || got.EnergyFee != got.EnergyUsed*plan.energyPrice {
+				t.Fatalf("holdout %d needs %d, budget %d, fee %d: %v", index, got.EnergyUsed, units, got.EnergyFee, e)
+			}
+			row.LiquidBudget, row.LiquidBefore, row.LiquidAfter = &units, &before, &after
+			delete(liquid, tx.TxID)
 		}
 		if got.Return != r.ContractResult[0] || !equalOracleStorage(got.StorageWrites, r.StorageWrites) {
 			t.Fatalf("holdout %d return or historical writes diverged", index)
@@ -225,9 +249,12 @@ func checkMainnetMetering(t *testing.T, java *OracleClient, revision string) {
 		if java != nil {
 			advanceMeterWorld(t, &jw, tx, ref)
 		}
+		if tracked && (gw.Accounts[tx.Owner].Balance != *row.LiquidAfter || java != nil && jw.Accounts[tx.Owner].Balance != *row.LiquidAfter) {
+			t.Fatalf("lost modeled debit after holdout %d", index)
+		}
 		t.Logf("holdout #%d: base=%d penalty=%d total=%d; %d ordered storage write(s)", index, a.Base, a.Penalty, a.Total, writes)
 	}
-	if count != len(successIDs) || count != 6 {
+	if count != len(successIDs) || count != 35 || len(liquid) != 0 {
 		t.Fatal("missing cohort execution")
 	}
 	if path := os.Getenv("GOTRON_METERING_REPORT"); java != nil && path != "" {

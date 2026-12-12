@@ -14,6 +14,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
+	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/crypto"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
@@ -30,10 +31,37 @@ type liquidCase struct {
 	}
 }
 
-// Return a budget each signed caller could afford even with no available stake,
-// no contribution from the deployer, and the entire wire charge paid in TRX.
-// No target energy receipt, balance debit for the target tx, or VM output is an input.
-func verifiedLiquidBudgets(t *testing.T, f *replay.ContractBlockFixture) map[string]int64 {
+// Each signed transfer has its own cap. Reserve the maximum liquid wire
+// cost before entering the VM. Use prior *executed* energy, never this
+// transaction's receipt, stake, origin subsidy or a trace-derived refund.
+func transferBudget(sun, size, wirePrice, energyPrice, cap int64) (int64, error) {
+	if sun <= 0 || wirePrice <= 0 || energyPrice <= 0 || cap <= 0 || size <= 0 || size > sun/wirePrice {
+		return 0, fmt.Errorf("unaffordable transfer bandwidth")
+	}
+	units := min(sun-size*wirePrice, cap) / energyPrice
+	if units == 0 {
+		return 0, fmt.Errorf("no liquid energy after bandwidth")
+	}
+	return units, nil
+}
+
+func transferRemainder(sun, size, wirePrice, energyPrice, budget, used int64) (int64, error) {
+	if used <= 0 || used > budget || sun <= 0 || wirePrice <= 0 || energyPrice <= 0 || size <= 0 || size > sun/wirePrice {
+		return 0, fmt.Errorf("unfunded energy consumption")
+	}
+	after := sun - size*wirePrice
+	if used > after/energyPrice {
+		return 0, fmt.Errorf("excess energy cost")
+	}
+	return after - used*energyPrice, nil
+}
+
+type transferFunding struct {
+	owner                             string
+	size, wirePrice, energyPrice, cap int64
+}
+
+func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[string]transferFunding {
 	t.Helper()
 	dir := filepath.Join(repoRoot(t), "test/differential/testdata")
 	raw, err := os.ReadFile(filepath.Join(dir, "contract_block.json"))
@@ -41,29 +69,57 @@ func verifiedLiquidBudgets(t *testing.T, f *replay.ContractBlockFixture) map[str
 		t.Fatal(err)
 	}
 	var meta struct {
-		Source struct{ LiquidFunding, LiquidSHA256, LiquidHolderEvidence, LiquidHolderSHA256 string }
+		Source struct {
+			LiquidFunding, LiquidSHA256, LiquidHolderEvidence, LiquidHolderSHA256     string
+			OrderedFunding, OrderedSHA256, OrderedHolderEvidence, OrderedHolderSHA256 string
+		}
 	}
-	if err = json.Unmarshal(raw, &meta); err != nil || meta.Source.LiquidFunding != "contract_block_liquid.json" || meta.Source.LiquidHolderEvidence != "contract_block_liquid_holders.json" {
-		t.Fatal("missing bound liquid funding companion")
+	if err = json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
 	}
-	raw, err = os.ReadFile(filepath.Join(dir, meta.Source.LiquidFunding))
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != meta.Source.LiquidSHA256 {
-		t.Fatal("liquid funding digest mismatch", err)
-	}
-	var evidence struct {
-		SchemaVersion  int
-		Parent, Target string
-		BalanceNodes   []string
-		Headers        []replay.BlockFixture
-		Cases          []liquidCase
-		Membership     membershipEvidence
-	}
+	m := meta.Source
+	result := make(map[string]transferFunding)
 	_, history := readContractHistory(t)
 	resources := readResourceHistory(t, f)
-	if err = json.Unmarshal(raw, &evidence); err != nil || evidence.SchemaVersion != 1 ||
+	for _, g := range []struct {
+		name, filename, digest, ledger, ledgerSHA string
+		first                                     []int
+		count                                     int
+	}{
+		{"contract_block_liquid", m.LiquidFunding, m.LiquidSHA256, m.LiquidHolderEvidence, m.LiquidHolderSHA256, []int{5, 6}, 2},
+		{"contract_block_ordered", m.OrderedFunding, m.OrderedSHA256, m.OrderedHolderEvidence, m.OrderedHolderSHA256, []int{30, 254}, 29},
+	} {
+		if g.filename != g.name+".json" || g.ledger != g.name+"_holders.json" {
+			t.Fatal("missing bound liquid funding companion")
+		}
+		raw, err = os.ReadFile(filepath.Join(dir, g.filename))
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != g.digest {
+			t.Fatal("liquid funding digest mismatch", err)
+		}
+		prev := len(result)
+		verifyLiquidGroup(t, dir, g.name+"_holders", g.ledgerSHA, raw, f, history, resources, g.first, result)
+		if len(result)-prev != g.count {
+			t.Fatalf("%s: wrong coverage %d", g.name, len(result)-prev)
+		}
+	}
+	return result
+}
+
+func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f *replay.ContractBlockFixture, history historyData, resources resourceHistory, first []int, plans map[string]transferFunding) {
+	t.Helper()
+	var evidence struct {
+		IndexControl         *lifetimeControl
+		HeaderEvidenceSHA256 string
+		SchemaVersion        int
+		Parent, Target       string
+		BalanceNodes         []string
+		Headers              []replay.BlockFixture
+		Cases                []liquidCase
+		Membership           membershipEvidence
+	}
+	if err := json.Unmarshal(raw, &evidence); err != nil || evidence.SchemaVersion != 1 ||
 		evidence.Parent != f.ParentHeader.BlockID || evidence.Target != f.Block.BlockID ||
-		!slices.Equal(evidence.BalanceNodes, resources.BalanceNodes) || len(evidence.Cases) != 2 ||
-		len(evidence.Headers) == 0 || len(evidence.Headers) > 129 {
+		!slices.Equal(evidence.BalanceNodes, resources.BalanceNodes) || len(evidence.Cases) != len(first) {
 		t.Fatal("unbound liquid funding evidence", err)
 	}
 	// Validate the indexer's known-positive blacklist event against its independent
@@ -71,20 +127,54 @@ func verifiedLiquidBudgets(t *testing.T, f *replay.ContractBlockFixture) map[str
 	if err := verifyAdminInterval(history); err != nil {
 		t.Fatal(err)
 	}
-	checkMembership(t, dir, meta.Source.LiquidHolderSHA256, f, history, evidence.Cases, evidence.Membership)
-	headers := map[historyID]bool{}
-	for i, h := range evidence.Headers {
-		historicalHeader(t, h)
-		if i != 0 && (h.Number != evidence.Headers[i-1].Number+1 || h.ParentHash != evidence.Headers[i-1].BlockID) {
-			t.Fatal("disconnected liquid balance headers")
-		}
-		headers[historyID{h.Number, h.BlockID}] = true
-	}
+	checkMembership(t, dir, manifest, digest, f, history, evidence.Cases, evidence.Membership)
 	p := f.ParentHeader
 	parent := historyID{p.Number, p.BlockID}
-	last := evidence.Headers[len(evidence.Headers)-1]
-	if (historyID{last.Number, last.BlockID}) != parent || resources.Trace.Block != (historyID{f.Block.Number, f.Block.BlockID}) || resources.Trace.Timestamp != f.Block.Timestamp {
+	if resources.Trace.Block != (historyID{f.Block.Number, f.Block.BlockID}) || resources.Trace.Timestamp != f.Block.Timestamp {
 		t.Fatal("balance/trace anchor mismatch")
+	}
+	headers := map[historyID]bool{}
+	if manifest == "contract_block_ordered_holders" {
+		checkLifetimeControl(t, evidence.IndexControl, evidence.Cases[0].Owner, f.Block.Timestamp)
+		// Some last-change records predate the short walk. Reuse the
+		// authenticated ancestry, not a later block-index lookup.
+		if len(evidence.Headers) != 0 || evidence.HeaderEvidenceSHA256 == "" || evidence.HeaderEvidenceSHA256 != f.HeaderEvidenceSHA256 {
+			t.Fatal("unbound ordered header archive")
+		}
+		linked, err := f.HistoryHeaders()
+		if err != nil || len(linked) < 1129 {
+			t.Fatal("missing linked header interval", err)
+		}
+		next := parent
+		for i := len(linked) - 1; i >= len(linked)-1129; i-- {
+			raw := linked[i].RawData
+			id, e := block.IDFromHeaderRaw(raw)
+			if e != nil || raw.Number != next.Number || hex.EncodeToString(id) != next.Hash {
+				t.Fatal("disconnected debit or guard header", e)
+			}
+			headers[next] = true
+			next = historyID{next.Number - 1, hex.EncodeToString(raw.ParentHash)}
+		}
+		for _, witness := range evidence.Membership.Precedes {
+			if !headers[historyID{witness.Header.Number, witness.Header.BlockID}] {
+				t.Fatal("guard outside signed ancestry")
+			}
+		}
+	} else {
+		if len(evidence.Headers) == 0 || len(evidence.Headers) > 129 || evidence.HeaderEvidenceSHA256 != "" {
+			t.Fatal("incorrect short header walk")
+		}
+		for i, h := range evidence.Headers {
+			historicalHeader(t, h)
+			if i != 0 && (h.Number != evidence.Headers[i-1].Number+1 || h.ParentHash != evidence.Headers[i-1].BlockID) {
+				t.Fatal("disconnected liquid balance headers")
+			}
+			headers[historyID{h.Number, h.BlockID}] = true
+		}
+		last := evidence.Headers[len(evidence.Headers)-1]
+		if (historyID{last.Number, last.BlockID}) != parent {
+			t.Fatal("wrong final balance header")
+		}
 	}
 	energyPrice, err := replay.PriceAt(history.Prices[0].Energy, f.Block.Timestamp)
 	wirePrice, wireErr := replay.PriceAt(history.Prices[0].Bandwidth, f.Block.Timestamp)
@@ -95,24 +185,15 @@ func verifiedLiquidBudgets(t *testing.T, f *replay.ContractBlockFixture) map[str
 	for i, tf := range f.Block.Transactions {
 		positions[tf.TxID] = i
 	}
-	budgets := map[string]int64{}
 	for n, c := range evidence.Cases {
-		if c.Index != []int{5, 6}[n] || c.TxID != f.Block.Transactions[c.Index].TxID || !slices.Contains(f.Scope.ContractTxIDs, c.TxID) {
+		if c.Index != first[n] || c.TxID != f.Block.Transactions[c.Index].TxID {
 			t.Fatal("unexpected liquid transfer cohort")
 		}
-		tx, err := f.Block.Transactions[c.Index].BuildTx()
-		if err != nil {
-			t.Fatal(err)
+		owner, err := hex.DecodeString(c.Owner)
+		if err != nil || len(owner) != 21 {
+			t.Fatal("invalid caller address")
 		}
-		cs := tx.RawData.Contract
-		var op core.TriggerSmartContract
-		if len(cs) != 1 || cs[0].GetType() != core.Transaction_Contract_TriggerSmartContract || cs[0].GetPermissionId() != 0 ||
-			cs[0].Parameter.UnmarshalTo(&op) != nil || len(tx.Signature) != 1 || !crypto.VerifyTransactionSignature(actuator.TxID(tx), tx.Signature[0], op.OwnerAddress) ||
-			hex.EncodeToString(op.OwnerAddress) != c.Owner || hex.EncodeToString(op.ContractAddress) != historicalUSDT ||
-			len(op.Data) != 68 || hex.EncodeToString(op.Data[:4]) != "a9059cbb" || op.CallValue != 0 || op.CallTokenValue != 0 || len(tx.RawData.Data) != 0 {
-			t.Fatalf("%d: not a signed, memo-free, zero-value transfer", c.Index)
-		}
-		addr, err := address.FromBytes(op.OwnerAddress)
+		addr, err := address.FromBytes(owner)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,6 +212,36 @@ func verifiedLiquidBudgets(t *testing.T, f *replay.ContractBlockFixture) map[str
 		if balance <= 0 || f.PreState.Accounts[c.Owner].Balance != balance {
 			t.Fatal("parent liquid balance is not the one used for execution")
 		}
+		// Only allow debits from our own already executed calls. Their
+		// amounts are deliberately ignored; the VM is charged in full below.
+		last := -1
+		for i, tf := range f.Block.Transactions {
+			tx, err := tf.BuildTx()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs := tx.RawData.Contract
+			var op core.TriggerSmartContract
+			if len(cs) != 1 || cs[0].GetType() != core.Transaction_Contract_TriggerSmartContract ||
+				cs[0].Parameter.UnmarshalTo(&op) != nil || hex.EncodeToString(op.OwnerAddress) != c.Owner {
+				continue
+			}
+			if (last < 0 && i != c.Index) || !slices.Contains(f.Scope.ContractTxIDs, tf.TxID) || plans[tf.TxID].owner != "" ||
+				cs[0].GetPermissionId() != 0 || len(tx.Signature) != 1 || !crypto.VerifyTransactionSignature(actuator.TxID(tx), tx.Signature[0], op.OwnerAddress) ||
+				hex.EncodeToString(op.ContractAddress) != historicalUSDT || len(op.Data) != 68 || hex.EncodeToString(op.Data[:4]) != "a9059cbb" ||
+				op.CallValue != 0 || op.CallTokenValue != 0 || len(tx.RawData.Data) != 0 || tx.RawData.FeeLimit <= 0 {
+				t.Fatalf("unverified, missing or duplicate direct transfer at %d", i)
+			}
+			size, err := bandwidth.BillableSize(tx, true)
+			if err != nil || size <= 0 {
+				t.Fatal("missing billable size", err)
+			}
+			plans[tf.TxID] = transferFunding{c.Owner, int64(size), wirePrice, energyPrice, tx.RawData.FeeLimit}
+			last = i
+		}
+		if last < 0 {
+			t.Fatal("missing signed transfers")
+		}
 		prev := -1
 		for _, tr := range resources.Trace.Txs {
 			i, ok := positions[tr.ID]
@@ -138,21 +249,14 @@ func verifiedLiquidBudgets(t *testing.T, f *replay.ContractBlockFixture) map[str
 				t.Fatal("foreign or unordered liquid balance trace")
 			}
 			prev = i
-			if i >= c.Index {
+			if i >= last {
 				continue
-			} // never consume the target fee, even as a bound
+			}
 			for _, op := range tr.Operation {
-				if op.Address == c.Owner {
-					t.Fatalf("%d: earlier liquid change; reconstruct before admitting caller", c.Index)
+				if op.Address == c.Owner && plans[tr.ID].owner != c.Owner {
+					t.Fatalf("%d: unmodeled earlier liquid change at %d", c.Index, i)
 				}
 			}
 		}
-		size, err := bandwidth.BillableSize(tx, true)
-		if err != nil || size <= 0 || balance <= int64(size)*wirePrice || tx.RawData.FeeLimit <= 0 {
-			t.Fatalf("%d: no independently funded VM budget", c.Index)
-		}
-		budgets[c.TxID] = min(balance-int64(size)*wirePrice, tx.RawData.FeeLimit) / energyPrice
-		t.Logf("holdout #%d: parent %d SUN, worst-case wire %d SUN, liquid-only budget %d", c.Index, balance, int64(size)*wirePrice, budgets[c.TxID])
 	}
-	return budgets
 }

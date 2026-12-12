@@ -32,8 +32,8 @@ def address58(addr):
     return result
 
 
-def membership(cache, block, cases, ledger):
-    """A later independent successful transfer needs the same sender guard. Do not use the target's success."""
+def membership(cache, block, cases, ledger, *, preceding=False):
+    """An earlier or later independent successful transfer needs the same sender guard. Do not use the target's success."""
     m = json.loads(ledger.read_bytes())
     raw = gzip.decompress(ledger.with_suffix(".csv.gz").read_bytes())
     if (hashlib.sha256(raw).hexdigest() != m["csvSHA256"] or m["anchors"][2]["blockID"] != block["blockID"]
@@ -41,29 +41,31 @@ def membership(cache, block, cases, ledger):
         raise ValueError("unbound holder ledger")
     pending = {c["owner"] for c in cases}
     follows = []
-    for row in csv.DictReader(io.StringIO(raw.decode("ascii"))):
+    rows = csv.DictReader(io.StringIO(raw.decode("ascii")))
+    for row in (reversed(list(rows)) if preceding else rows):
         owner, n = "41" + row["from"], int(row["height"])
-        if n <= block["number"] or owner not in pending:
+        if owner not in pending or not (n < block["number"] if preceding else n > block["number"]):
             continue
         txid = row["txID"]
-        tx = cache.request("later signed transfer", PRIMARY + "/gettransactionbyid", {"value": txid})
-        info = cache.request("later transfer receipt", PRIMARY + "/gettransactioninfobyid", {"value": txid})
-        header = header_fixture(cache.request("later transfer header", PRIMARY + "/getblock", {"id_or_num": str(n), "detail": False}))
+        tx = cache.request("independent signed transfer", PRIMARY + "/gettransactionbyid", {"value": txid})
+        info = cache.request("independent transfer receipt", PRIMARY + "/gettransactioninfobyid", {"value": txid})
+        header = header_fixture(cache.request("independent transfer header", PRIMARY + "/getblock", {"id_or_num": str(n), "detail": False}))
         if (tx["txID"] != txid or hashlib.sha256(bytes.fromhex(tx["raw_data_hex"])).hexdigest() != txid
                 or info.get("id") != txid or info.get("receipt", {}).get("result") != "SUCCESS"
                 or info.get("blockNumber") != n or header["blockID"] != row["blockID"] or header["timestamp"] != info.get("blockTimeStamp")):
-            raise ValueError("future signed transaction does not match confirmed holder ledger")
+            raise ValueError("independent signed transaction does not match confirmed holder ledger")
         follows.append(dict(owner=owner, tx=tx_fixture(tx), info=info, header=header))
         pending.remove(owner)
     if pending or not follows:
-        raise ValueError("no independent later transfer for every sender")
+        raise ValueError("no independent transfer for every sender")
     topics = ["0x" + keccak.new(digest_bits=256, data=s).hexdigest() for s in
               (b"AddedBlackList(address)", b"RemovedBlackList(address)")]
-    last = max(x["header"]["number"] for x in follows)
-    if last - block["number"] > 30000:
-        raise ValueError("later transfer outside bounded day")
+    heights = [block["number"]] + [x["header"]["number"] for x in follows]
+    first, last = min(heights), max(heights)
+    if last - first > 30000:
+        raise ValueError("independent transfer outside bounded day")
     intervals = [(73882652, 73882652)]  # receipt-backed positive control using the same query
-    intervals += [(n, min(n + 1499, last)) for n in range(block["number"], last + 1, 1500)]
+    intervals += [(n, min(n + 1499, last)) for n in range(first, last + 1, 1500)]
     ranges = []
     for i, (start, end) in enumerate(intervals):
         filt = dict(fromBlock=hex(start), toBlock=hex(end), address="0x" + base58_hex(TOKEN)[2:], topics=[topics])
@@ -72,10 +74,10 @@ def membership(cache, block, cases, ledger):
                 or (i != 0 and logs)):
             raise ValueError("cannot establish a change-free blacklist interval")
         ranges.append(dict(filter=filt, logs=logs))
-    return dict(rpc=RPC, follows=follows, ranges=ranges)
+    return {"rpc": RPC, "precedes" if preceding else "follows": follows, "ranges": ranges}
 
 
-def capture(fixture, indices, cache, ledger):
+def capture(fixture, indices, cache, ledger, *, recent=None, preceding=False):
     block, parent = fixture["block"], fixture["parentHeader"]
     body = cache.request("signed target", PRIMARY + "/getblockbynum", {"num": block["number"]})
     if block_fixture(body) != block or parent["blockID"] != block["parentHash"] or parent["number"] + 1 != block["number"]:
@@ -108,12 +110,21 @@ def capture(fixture, indices, cache, ledger):
         cases.append(dict(index=i, txID=tx["txID"], owner=owner, query=query, balances=replies,
                           blacklist=dict(holder=addr58, query=url, response=blacklist)))
     first = min(case["balances"][0]["block_identifier"]["number"] for case in cases)
-    if not 0 <= parent["number"] - first <= 128:
-        raise ValueError("balance record outside bounded canonical header walk")
-    headers = [header_fixture(cache.request("last change chain", PRIMARY + "/getblock",
-                                            {"id_or_num": str(n), "detail": False}))
-               for n in range(first, parent["number"])]
-    headers.append(parent)
+    distance = parent["number"] - first
+    if recent is not None:
+        if hashlib.sha256(recent).hexdigest() != fixture["headerEvidenceSHA256"]:
+            raise ValueError("wrong linked header source")
+        chain = json.loads(recent)["headers"]
+        if not 0 <= distance < len(chain) or chain[0]["blockID"] != parent["blockID"]:
+            raise ValueError("balance record outside rehashed header interval")
+        headers = list(reversed(chain[:distance+1]))
+    else:
+        if not 0 <= distance <= 128:
+            raise ValueError("balance record outside bounded canonical header walk")
+        headers = [header_fixture(cache.request("last change chain", PRIMARY + "/getblock",
+                                                {"id_or_num": str(n), "detail": False}))
+                   for n in range(first, parent["number"])]
+        headers.append(parent)
     for j, header in enumerate(headers):
         if header["number"] != first + j or (j and header["parentHash"] != headers[j - 1]["blockID"]):
             raise ValueError("disconnected last-change header chain")
@@ -123,7 +134,7 @@ def capture(fixture, indices, cache, ledger):
             raise ValueError("balance record not on target parent chain")
     return dict(schemaVersion=1, parent=parent["blockID"], target=block["blockID"],
                 balanceNodes=[PRIMARY, SECONDARY], cases=cases, headers=headers,
-                membership=membership(cache, block, cases, ledger))
+                membership=membership(cache, block, cases, ledger, preceding=preceding))
 
 
 def main():

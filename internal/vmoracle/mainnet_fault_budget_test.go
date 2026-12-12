@@ -235,6 +235,7 @@ func TestJavaOracleTargetV37ContractCohort(t *testing.T) {
 	}
 	defer java.Close()
 	requireReferenceRevision(t, java, revision)
+	t.Run("storage-keys", func(t *testing.T) { checkCheckpointStorage(t, java, revision) })
 	t.Run("hash-history", func(t *testing.T) { checkHistoryGetter(t, java) })
 	t.Run("headers", func(t *testing.T) { checkMainnetHeaderAdmission(t, java, revision) })
 	t.Run("bounded-approval", func(t *testing.T) { checkBoundedApproval(t, java) })

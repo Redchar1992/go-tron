@@ -17,6 +17,17 @@ func TestJavaOracleMainnetContractBlockCheckpointStorage(t *testing.T) {
 	if os.Getenv("JTRON_ORACLE_INTEGRATION") != "1" {
 		t.Skip("requires original java-tron Storage")
 	}
+	j, e := NewOracleClientFromEnv()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer j.Close()
+	requireMainnetReference(t, j)
+	checkCheckpointStorage(t, j, mainnetOracleRevision)
+}
+
+func checkCheckpointStorage(t *testing.T, j *OracleClient, revision string) {
+	t.Helper()
 	f, e := replay.LoadContractBlock(filepath.Join(repoRoot(t), "test/differential/testdata/contract_block.json"))
 	if e != nil {
 		t.Fatal(e)
@@ -24,21 +35,16 @@ func TestJavaOracleMainnetContractBlockCheckpointStorage(t *testing.T) {
 	const contract = "41a614f803b6fd780986a42c78ec9c7f77e6ded13c"
 	a, _ := hex.DecodeString(contract)
 	terms := f.PreState.Accounts[contract]
-	if len(terms.Storage) != 16 {
+	if len(terms.Storage) != 45 {
 		t.Fatal("missing observed USDT slots")
 	}
-	j, e := NewOracleClientFromEnv()
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer j.Close()
-	requireMainnetReference(t, j)
 	slots := make([]string, 0, len(terms.Storage))
 	for k := range terms.Storage {
 		slots = append(slots, k)
 	}
 	slices.Sort(slots)
 	keys := map[string]string{}
+	physical := make(map[string]string)
 	var controls int
 	for i, slotHex := range slots {
 		slot, e := hex.DecodeString(slotHex)
@@ -68,6 +74,10 @@ func TestJavaOracleMainnetContractBlockCheckpointStorage(t *testing.T) {
 				t.Fatalf("slot %s native Java=%+v Go=%x err=%v", slotHex, got, want, e)
 			}
 			if variant.version == 0 && variant.salt == nil {
+				if other, exists := physical[got.NativeKey]; exists {
+					t.Fatalf("slots %s and %s collide in native storage", other, slotHex)
+				}
+				physical[got.NativeKey] = slotHex
 				keys[slotHex] = got.NativeKey
 			} else {
 				controls++
@@ -76,7 +86,7 @@ func TestJavaOracleMainnetContractBlockCheckpointStorage(t *testing.T) {
 	}
 	t.Logf("%d actual read positions matched original Storage/StorageRowCapsule; %d additional metadata controls; no raw mainnet state supplied", len(keys), controls)
 	if path := os.Getenv("GOTRON_STORAGE_KEY_REPORT"); path != "" {
-		if e = writeMeteringReport(path, map[string]any{"blockID": f.Block.BlockID, "parentID": f.ParentHeader.BlockID, "javaTronRevision": mainnetOracleRevision, "address": contract, "keysUsingLegacyLayout": keys, "additionalControls": controls, "notVerified": []string{"native database values at parent", "full state coverage"}}); e != nil {
+		if e = writeMeteringReport(path, map[string]any{"blockID": f.Block.BlockID, "parentID": f.ParentHeader.BlockID, "javaTronRevision": revision, "address": contract, "keysUsingLegacyLayout": keys, "additionalControls": controls, "notVerified": []string{"native database values at parent", "full state coverage"}}); e != nil {
 			t.Fatal(e)
 		}
 	}
