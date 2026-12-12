@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/Redchar1992/go-tron/internal/actuator"
+	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/crypto"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
 	"google.golang.org/protobuf/proto"
@@ -75,6 +79,71 @@ type admissionBatch struct {
 	ChildTimeAdmissible bool
 	Accepted            []string
 	Controls            []bool
+}
+
+type recoveredKeys struct {
+	TxID         string   `json:"txID"`
+	Owner        string   `json:"owner"`
+	PermissionID *int32   `json:"permissionID"`
+	Signers      []string `json:"signers"`
+}
+
+// Recovering keys does not prove historical membership, threshold or
+// authorization. Permission 0 need not include the payer's own key.
+func transactionKeys(t *testing.T, b *core.Block) []recoveredKeys {
+	t.Helper()
+	permissions := map[int32]int{}
+	headers := map[byte]int{}
+	var direct, activeSelf, doubles int
+
+	var keys []recoveredKeys
+	for i, tx := range b.Transactions {
+		owner, err := actuator.TransactionOwner(tx)
+		if err != nil || len(owner) != 21 || owner[0] != 0x41 || len(tx.RawData.Contract) != 1 || len(tx.Signature) < 1 || len(tx.Signature) > 2 {
+			t.Fatalf("tx %d: invalid payer or signature shape: %v", i, err)
+		}
+		hash := actuator.TxID(tx)
+		permission := tx.RawData.Contract[0].GetPermissionId()
+		permissions[permission]++
+		r := recoveredKeys{TxID: hex.EncodeToString(hash), Owner: hex.EncodeToString(owner), PermissionID: &permission}
+		for j, sig := range tx.Signature {
+			want := 65
+			if i == 162 && j == 0 {
+				want = 68
+			}
+			if len(sig) != want {
+				t.Fatalf("tx %d signature %d: length %d", i, j, len(sig))
+			}
+			headers[sig[64]]++
+			key, e := crypto.RecoverTransactionAddress(hash, sig)
+			signer := hex.EncodeToString(key)
+			if e != nil || len(key) != 21 || key[0] != 0x41 || slices.Contains(r.Signers, signer) {
+				t.Fatalf("tx %d signature %d: missing or duplicate recovered key: %v", i, j, e)
+			}
+			r.Signers = append(r.Signers, signer)
+		}
+		keys = append(keys, r)
+		self := slices.Contains(r.Signers, r.Owner)
+		switch {
+		case len(tx.Signature) == 2:
+			if permission != 0 || self {
+				t.Fatalf("unexpected two-key payer at tx %d", i)
+			}
+			doubles++
+		case permission == 0 && self:
+			direct++
+		case permission == 0:
+			t.Fatalf("unexpected foreign owner key in single-signature tx %d", i)
+		case self:
+			activeSelf++
+		}
+	}
+	if !maps.Equal(permissions, map[int32]int{0: 443, 2: 7, 3: 82, 4: 22, 5: 2}) ||
+		!maps.Equal(headers, map[byte]int{0: 240, 1: 280, 27: 23, 28: 20}) || direct != 436 || doubles != 7 || activeSelf != 7 {
+		t.Fatalf("signing cohort: permissions %v, recovery bytes %v, direct %d, double %d, active self %d", permissions, headers, direct, doubles, activeSelf)
+	}
+	t.Logf("563 signatures: %d direct owner singles, %d two-key, 113 active (%d payer keys); historical permissions unresolved", direct, doubles, activeSelf)
+	return keys
 }
 
 func checkCommonAdmission(t *testing.T, java *OracleClient) {
@@ -159,11 +228,13 @@ func checkCommonAdmission(t *testing.T, java *OracleClient) {
 		goBatches = append(goBatches, batch)
 	}
 	t.Logf("signed transaction acceptance legacy/normal/post-maintenance: %d/%d/%d of 556; expiration from parent [%d,%d] ms, max serialized size %d bytes, %d boundary controls per policy", len(goBatches[0].Accepted), len(goBatches[1].Accepted), len(goBatches[2].Accepted), minGap, maxGap, sizes, len(examples))
+	keys := transactionKeys(t, b)
 	if java == nil {
 		return
 	}
 	var native struct {
 		BlockID, ParentID string
+		Keys              []recoveredKeys
 		Batches           []admissionBatch
 		ChildFlags        []int
 	}
@@ -173,6 +244,15 @@ func checkCommonAdmission(t *testing.T, java *OracleClient) {
 	if native.ParentID != f.ParentHeader.BlockID || native.BlockID != f.Block.BlockID || len(native.Batches) != 3 || !slices.Equal(native.ChildFlags, []int{1, 1, 0}) {
 		t.Fatalf("unbound native response at %s/%s", native.ParentID, native.BlockID)
 	}
+	if len(native.Keys) != len(keys) {
+		t.Fatalf("native signing keys: got %d rows, want %d", len(native.Keys), len(keys))
+	}
+	for i, row := range keys {
+		if !reflect.DeepEqual(row, native.Keys[i]) {
+			t.Fatalf("tx %d: mismatched native payer, permission or ordered signing keys", i)
+		}
+	}
+	t.Log("v37: 556 payers and permission IDs, 563 signing keys matched in wire order")
 	counts := []int{}
 	var sensitive []map[string]any
 	afterMaintenance := map[string]bool{}
@@ -197,15 +277,18 @@ func checkCommonAdmission(t *testing.T, java *OracleClient) {
 	}
 	if path := os.Getenv("GOTRON_COMMON_ADMISSION_REPORT"); path != "" {
 		if err = writeMeteringReport(path, map[string]any{
-			"referenceRevision":          historicalV37Revision,
-			"blockHeight":                f.Block.Number,
-			"blockID":                    native.BlockID,
-			"parentID":                   native.ParentID,
-			"parentTimestampMS":          head,
-			"proposalEvidenceSHA256":     f.BandwidthEvidenceSHA256,
-			"consensusLogicOptimization": policy.ConsensusLogicOptimization,
-			"modes":                      []string{"legacy-control", "optimized-normal-slot", "optimized-post-maintenance-slot"},
-			"matchedAcceptedCounts":      counts,
+			"referenceRevision":             historicalV37Revision,
+			"blockHeight":                   f.Block.Number,
+			"blockID":                       native.BlockID,
+			"parentID":                      native.ParentID,
+			"parentTimestampMS":             head,
+			"proposalEvidenceSHA256":        f.BandwidthEvidenceSHA256,
+			"consensusLogicOptimization":    policy.ConsensusLogicOptimization,
+			"modes":                         []string{"legacy-control", "optimized-normal-slot", "optimized-post-maintenance-slot"},
+			"matchedTransactionKeys":        native.Keys,
+			"matchedSignatureCount":         563,
+			"historicalPermissionsVerified": false,
+			"matchedAcceptedCounts":         counts,
 			"referenceHeaderSlotsNormalAndPostMaintenance":       []int64{native.Batches[1].ChildSlot, native.Batches[2].ChildSlot},
 			"referenceAcceptsHeaderTimeNormalAndPostMaintenance": []bool{native.Batches[1].ChildTimeAdmissible, native.Batches[2].ChildTimeAdmissible},
 			"postMaintenanceOnlyRejections":                      sensitive,
@@ -220,4 +303,47 @@ func checkCommonAdmission(t *testing.T, java *OracleClient) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// The extra three bytes in the original TransferContract are immaterial
+// to signer recovery, but removing them breaks the block commitment and
+// undercounts bandwidth. Only mutate a clone for the negative control.
+func TestMainnetContractBlockSignatureSuffix(t *testing.T) {
+	f, _ := readContractHistory(t)
+	b, err := f.SignedBlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := b.Transactions[162]
+	if len(tx.Signature) != 1 || len(tx.Signature[0]) != 68 {
+		t.Fatal("lost signed suffix")
+	}
+	owner, err := actuator.TransactionOwner(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := proto.CloneOf(tx)
+	short.Signature[0] = short.Signature[0][:65]
+	size := func(x *core.Transaction) int {
+		t.Helper()
+		if !crypto.VerifyTransactionSignature(actuator.TxID(x), x.Signature[0], owner) {
+			t.Fatal("failed to recover original payer")
+		}
+		n, err := bandwidth.BillableSize(x, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	fullBytes, shortBytes := size(tx), size(short)
+	if !bytes.Equal(actuator.TxID(tx), actuator.TxID(short)) || fullBytes-shortBytes != 3 {
+		t.Fatal("signature suffix changed txID or disappeared from bandwidth")
+	}
+	edited := slices.Clone(b.Transactions)
+	edited[162] = short
+	root, err := block.CalcTxTrieRoot(edited)
+	if err != nil || bytes.Equal(root, b.BlockHeader.RawData.TxTrieRoot) {
+		t.Fatal("truncated signature retained original root", err)
+	}
+	t.Logf("tx 162: same signer and txID; truncation changes block root and bandwidth %d -> %d", fullBytes, shortBytes)
 }

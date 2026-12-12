@@ -1,24 +1,45 @@
 package crypto
 
-// VerifyTransactionSignature checks a 65-byte secp256k1 TRON transaction
-// signature against an individual key's address. This does not resolve an
-// account's permission set or threshold. Rsv.fromSignature and
-// ECKey.signatureToKeyBytes accept both recovery ids and compact headers.
-// BlockCapsule also uses this decoder for the witness signature; signer can be the
-// authorized witness-permission key rather than the account declared in the header.
-// Normalize only the verification copy: the block Merkle leaf uses the wire bytes.
-func VerifyTransactionSignature(digest, signature, signer []byte) bool {
-	if len(signature) != 65 {
-		return false
+import (
+	"bytes"
+	"errors"
+
+	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+)
+
+// RecoverTransactionAddress mirrors TransactionCapsule.checkWeight and
+// Rsv.fromSignature. The wire may include trailing bytes (e.g. #162 in
+// block 86495208). Use r, s and byte 64 only for recovery, never truncate
+// the serialized transaction: both the Merkle leaf and bandwidth include
+// the suffix. Witness validation has a separate, exact-length policy.
+func RecoverTransactionAddress(digest, signature []byte) ([]byte, error) {
+	if len(digest) != 32 {
+		return nil, ErrSignatureHash
+	}
+	if len(signature) < 65 {
+		return nil, errors.New("crypto: transaction signature shorter than 65 bytes")
 	}
 	id, ok := transactionRecoveryID(signature[64])
 	if !ok {
+		return nil, errors.New("crypto: invalid transaction recovery id")
+	}
+	var compact [65]byte
+	compact[0] = 27 + id
+	copy(compact[1:], signature[:64])
+	pub, _, err := ecdsa.RecoverCompact(compact[:], digest)
+	if err != nil {
+		return nil, err
+	}
+	return publicKeyAddress(pub.SerializeUncompressed()), nil
+}
+
+// VerifyTransactionSignature checks a single key, not its permission or weight.
+func VerifyTransactionSignature(digest, signature, signer []byte) bool {
+	if len(signer) != 21 {
 		return false
 	}
-	var copySig [65]byte
-	copy(copySig[:], signature)
-	copySig[64] = id
-	return VerifyBlockSignature(digest, copySig[:], signer)
+	address, err := RecoverTransactionAddress(digest, signature)
+	return err == nil && bytes.Equal(address, signer)
 }
 
 func transactionRecoveryID(v byte) (byte, bool) {

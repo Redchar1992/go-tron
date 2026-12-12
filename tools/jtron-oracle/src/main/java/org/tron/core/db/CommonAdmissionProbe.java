@@ -7,12 +7,18 @@ import java.util.Collections;
 import java.util.List;
 import org.bouncycastle.util.encoders.Hex;
 import org.mockito.Mockito;
+import org.tron.common.crypto.SignUtils;
+import org.tron.common.parameter.CommonParameter;
 import org.tron.consensus.ConsensusDelegate;
 import org.tron.consensus.dpos.MaintenanceManager;
 import org.tron.consensus.dpos.DposService;
 import org.tron.consensus.dpos.DposSlot;
 import org.tron.consensus.pbft.PbftManager;
 import org.tron.core.ChainBaseManager;
+import org.tron.core.actuator.DelegateResourceActuator;
+import org.tron.core.actuator.TransferActuator;
+import org.tron.core.actuator.TransferAssetActuator;
+import org.tron.core.actuator.UnDelegateResourceActuator;
 import org.tron.core.capsule.BlockCapsule;
 import org.tron.core.capsule.TransactionCapsule;
 import org.tron.core.exception.TooBigTransactionException;
@@ -37,7 +43,13 @@ public final class CommonAdmissionProbe {
     List<String> accepted = new ArrayList<>();
     List<Boolean> controls = new ArrayList<>();
   }
+  public static final class Keys {
+    String txID, owner;
+    int permissionID;
+    List<String> signers = new ArrayList<>();
+  }
   public static final class Result {
+    List<Keys> keys = new ArrayList<>();
     String blockID, parentID;
     List<Integer> childFlags = new ArrayList<>();
     List<Batch> batches = new ArrayList<>();
@@ -81,6 +93,32 @@ public final class CommonAdmissionProbe {
     Result result = new Result();
     result.blockID = block.getBlockId().toString();
     result.parentID = parent.getBlockId().toString();
+    // The standalone probe has no node bootstrap. Register the four native
+    // contract classes with TransactionFactory just as the actuators do on
+    // startup. TriggerSmartContract is registered by the factory itself.
+    new TransferActuator();
+    new TransferAssetActuator();
+    new DelegateResourceActuator();
+    new UnDelegateResourceActuator();
+    boolean ec = CommonParameter.getInstance().isECKeyCryptoEngine();
+    for (TransactionCapsule tx : block.getTransactions()) {
+      Protocol.Transaction.Contract contract = tx.getInstance().getRawData().getContract(0);
+      Keys row = new Keys();
+      byte[] hash = tx.getTransactionId().getBytes();
+      row.txID = Hex.toHexString(hash);
+      row.owner = Hex.toHexString(TransactionCapsule.getOwner(contract));
+      row.permissionID = contract.getPermissionId();
+      // Only the key recovery step of checkWeight. Do not invent a
+      // permission or threshold to make the signed transaction pass.
+      for (ByteString sig : tx.getInstance().getSignatureList()) {
+        if (sig.size() < 65) {
+          throw new IllegalArgumentException("short transaction signature");
+        }
+        String encoded = TransactionCapsule.getBase64FromByteString(sig);
+        row.signers.add(Hex.toHexString(SignUtils.signatureToAddress(hash, encoded, ec)));
+      }
+      result.keys.add(row);
+    }
     for (int mode = 0; mode < 3; ++mode) {
       Mockito.when(props.allowConsensusLogicOptimization()).thenReturn(mode != 0);
       Mockito.when(props.getStateFlag()).thenReturn(mode == 2 ? 1 : 0);

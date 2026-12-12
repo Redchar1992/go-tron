@@ -54,6 +54,25 @@ responses and two solid target responses. Rebuild from those raw files with
 `python3 -B test/differential/capture_recent_headers.py --cache-dir <raw-directory> --out <file>`
 (no network without `--fetch`). VM coverage remains **36/208**, not 556/556.
 
+### Transaction signing keys (not historical authorization)
+
+For all **556** signed transactions, Go and the pinned v37 JVM independently
+derive the txID and payer, read the permission ID and recover **563** key
+addresses in wire order. Neither side receives the other's expected addresses.
+`v37-common-admission.json` records the rows separately from admission counts.
+
+- Permission 0: 436 single signatures recover the payer's key. Seven transactions
+  each have two distinct signers, neither equal to the payer.
+- Permissions 2–5: 113 transactions have a single signature, seven matching
+  the payer address. The remaining 106 are not, by that fact alone, invalid.
+- The signature at index 162 is **68 bytes**. The JVM's transaction decoder
+  reads r, s and the recovery byte at offset 64. Truncating a clone leaves
+  its txID and signer intact but changes the Merkle root and cuts bandwidth
+  from 271 to 268 bytes. All signed inputs retain the suffix. The block
+  witness verifier still requires exactly 65 bytes.
+- These are signing keys, not verified account permissions. Thresholds,
+  key weights and allowed operations require actual pre-transaction state.
+
 ### TIP-2935 system history before transaction zero
 
 The SHA-256-bound history companion adds **7,063** older header projections to
