@@ -29,6 +29,12 @@ storage keys have separate reports under `.cache/contract-signoff/v37-{metering,
 The two metering controls are not holdouts. The storage check verifies key derivation
 on controlled values, not native parent data or a full-block sign-off.
 
+The separate `v37-sweeps.json` report compares 62 ordered transfers at two
+controlled Energy budgets and tests the exact fault boundary. The compatibility
+run writes `mainnet-sweeps.json` (override with `SWEEP_REPORT`). Storage reports
+separate 125 conditional sweep keys from the 121 ordinary positions. Gross
+grants do not establish net resources; do not add these to ordinary coverage.
+
 ## Requirements
 
 - macOS ARM64: JDK 17 (verified with Temurin 17.0.19)

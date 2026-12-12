@@ -3,6 +3,7 @@ package vmoracle
 import (
 	"bytes"
 	"encoding/hex"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,12 +39,20 @@ func checkCheckpointStorage(t *testing.T, j *OracleClient, revision string) {
 	if len(terms.Storage) != 121 {
 		t.Fatal("missing observed USDT slots")
 	}
-	slots := make([]string, 0, len(terms.Storage))
-	for k := range terms.Storage {
+	// Keep the conditional cohort separate in the report, but require
+	// collision freedom across the two sets, not just within each.
+	batch := verifiedSweepBatch(t)
+	all := maps.Clone(terms.Storage)
+	maps.Copy(all, batch.words)
+	if len(all) != 246 {
+		t.Fatal("missing or overlapping sweep slots")
+	}
+	slots := make([]string, 0, len(all))
+	for k := range all {
 		slots = append(slots, k)
 	}
 	slices.Sort(slots)
-	keys := map[string]string{}
+	keys, sweepKeys := map[string]string{}, map[string]string{}
 	physical := make(map[string]string)
 	var controls int
 	for i, slotHex := range slots {
@@ -51,7 +60,7 @@ func checkCheckpointStorage(t *testing.T, j *OracleClient, revision string) {
 		if e != nil || len(slot) != 32 {
 			t.Fatal("invalid slot")
 		}
-		v, e := hex.DecodeString(terms.Storage[slotHex])
+		v, e := hex.DecodeString(all[slotHex])
 		if e != nil || len(v) > 32 {
 			t.Fatal("invalid historical example")
 		}
@@ -78,15 +87,20 @@ func checkCheckpointStorage(t *testing.T, j *OracleClient, revision string) {
 					t.Fatalf("slots %s and %s collide in native storage", other, slotHex)
 				}
 				physical[got.NativeKey] = slotHex
-				keys[slotHex] = got.NativeKey
+				if _, conditional := batch.words[slotHex]; conditional {
+					sweepKeys[slotHex] = got.NativeKey
+				} else {
+					keys[slotHex] = got.NativeKey
+				}
 			} else {
 				controls++
 			}
 		}
 	}
+	t.Logf("%d separate modeled sweep positions; no native balances inferred", len(sweepKeys))
 	t.Logf("%d actual read positions matched original Storage/StorageRowCapsule; %d additional metadata controls; no raw mainnet state supplied", len(keys), controls)
 	if path := os.Getenv("GOTRON_STORAGE_KEY_REPORT"); path != "" {
-		if e = writeMeteringReport(path, map[string]any{"blockID": f.Block.BlockID, "parentID": f.ParentHeader.BlockID, "javaTronRevision": revision, "address": contract, "keysUsingLegacyLayout": keys, "additionalControls": controls, "notVerified": []string{"native database values at parent", "full state coverage"}}); e != nil {
+		if e = writeMeteringReport(path, map[string]any{"blockID": f.Block.BlockID, "parentID": f.ParentHeader.BlockID, "javaTronRevision": revision, "address": contract, "keysUsingLegacyLayout": keys, "conditionalSweepKeys": sweepKeys, "additionalControls": controls, "notVerified": []string{"native database values at parent", "full state coverage"}}); e != nil {
 			t.Fatal(e)
 		}
 	}

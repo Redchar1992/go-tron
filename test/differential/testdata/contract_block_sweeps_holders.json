@@ -1,0 +1,761 @@
+{
+  "schemaVersion": 1,
+  "rpc": "https://api.trongrid.io/jsonrpc",
+  "token": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+  "topic0": "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+  "dayStart": 1790121600,
+  "anchors": [
+    {
+      "number": 86483008,
+      "blockID": "000000000527a040f982e8d6374a01bdfe3d6e37ce552adbd65ccfd0f0daee95",
+      "timestamp": 1790121339
+    },
+    {
+      "number": 86495207,
+      "blockID": "000000000527cfe7844fa0733a0b2b013a53ddce1c7297e5e541feced9960d15",
+      "timestamp": 1790157948
+    },
+    {
+      "number": 86495208,
+      "blockID": "000000000527cfe8b6a608a53f567089b3792c7124280028ca61273a5c7a4eeb",
+      "timestamp": 1790157951
+    },
+    {
+      "number": 86512008,
+      "blockID": "00000000052811888e7f1bd9f5cc434a238fb42c056c1e4108042323c95e0be3",
+      "timestamp": 1790208369
+    }
+  ],
+  "holders": [
+    {
+      "address": "TAJZXJ7KUpAF95kyUSktxmE3iKwTbWRL9U",
+      "hex": "4103a9089ad76f6a1efd02f1269ec67b2b7474525a",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TAJZXJ7KUpAF95kyUSktxmE3iKwTbWRL9U&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TAS1CwNBA25uEEz3p479EMuUkD1CTLhW1n",
+      "hex": "4105116285005b3aa9b2d6f7bf23b8f94b7fc044ab",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TAS1CwNBA25uEEz3p479EMuUkD1CTLhW1n&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "940290000"
+    },
+    {
+      "address": "TASu5MmJJD5nzTuHT2euQVtRPpLkmv8HXy",
+      "hex": "41053caee450e1bd924bc108564290cb353c81bbae",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TASu5MmJJD5nzTuHT2euQVtRPpLkmv8HXy&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000323365"
+    },
+    {
+      "address": "TApF49kssTqcKnkTKtSMtm8BJNVrNjNSTN",
+      "hex": "410946189db1b9dca43e3294bf64ba517763520478",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TApF49kssTqcKnkTKtSMtm8BJNVrNjNSTN&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TBLVcxR188JnKcU753qGqKQwW2saq5VhTy",
+      "hex": "410efebbd762300060eefec83924ce4bf5194aef72",
+      "opening": "274020000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TBLVcxR188JnKcU753qGqKQwW2saq5VhTy&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "960990000"
+    },
+    {
+      "address": "TBS7JUeEg6bUYE4LTn5YT6KztUQuvHckyQ",
+      "hex": "41100e9951492e350f25a858d49715ed9c8d9ffb38",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TBS7JUeEg6bUYE4LTn5YT6KztUQuvHckyQ&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TBZ5crzhwXwUS3JWKWosYQW3edkevsugaf",
+      "hex": "4111601b10a55d5e5d5145f6e19a99ff0edd907d5c",
+      "opening": "147870000",
+      "closing": "146360000",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TBZ5crzhwXwUS3JWKWosYQW3edkevsugaf&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "991560000"
+    },
+    {
+      "address": "TBvKJe4BhzZCKVPHQAmwy6tGBUxXgyKmAh",
+      "hex": "41156443e7f2632176a73180feab61e6d8a3b1294f",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TBvKJe4BhzZCKVPHQAmwy6tGBUxXgyKmAh&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TBxhQGA1ZkRkuaG5XfD72Dbi1dpC9AQqey",
+      "hex": "4115d78af36a7f3b803b67a3e41c9dff58f068b00d",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TBxhQGA1ZkRkuaG5XfD72Dbi1dpC9AQqey&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "981490000"
+    },
+    {
+      "address": "TCmNct31Vd2WPdpZsgbhL9yfE2VnvTjHBF",
+      "hex": "411eab6a0871a4b0d1ed67ce9a9cb1c306a1d412ce",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TCmNct31Vd2WPdpZsgbhL9yfE2VnvTjHBF&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "950000000"
+    },
+    {
+      "address": "TCvoTgkWKNkyq9gGkQycuFSxkGH6PcXpYa",
+      "hex": "412073e4fba6b15ba9cba71d1f24a110b2a2b5d349",
+      "opening": "0",
+      "closing": "380000000",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TCvoTgkWKNkyq9gGkQycuFSxkGH6PcXpYa&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "951570000"
+    },
+    {
+      "address": "TDYTikRTkG4CP3atbEXPG1ZvCyX5cM65uN",
+      "hex": "4127326406acb5a21b494adce59d66fc113328963d",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TDYTikRTkG4CP3atbEXPG1ZvCyX5cM65uN&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TEBo3hAhGDAs9oVV1iJFMipxtwkV6f9uAC",
+      "hex": "412e41ea139f3df302ca22197188b41870f968c7f5",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TEBo3hAhGDAs9oVV1iJFMipxtwkV6f9uAC&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "933500000"
+    },
+    {
+      "address": "TEdMwqgHx98zwdahzbfHmNrVnAzE3gQm3P",
+      "hex": "413317c6b387758124c43d152b6c3f7f148c19c961",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TEdMwqgHx98zwdahzbfHmNrVnAzE3gQm3P&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "998470000"
+    },
+    {
+      "address": "TEqPzKzyB5HRjCBeFLPWC9aAaVB6xAp53Q",
+      "hex": "41355e79199ba9fa4dd6e8038cde5e61efe5c32ab1",
+      "opening": "3561950000",
+      "closing": "4233020000",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TEqPzKzyB5HRjCBeFLPWC9aAaVB6xAp53Q&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1047570000"
+    },
+    {
+      "address": "TF1z3zrbdVeqoSZbdbAfyTtTWRqKbaoACC",
+      "hex": "41375f11379816c669d7591856e27de7f38bb0f1d2",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TF1z3zrbdVeqoSZbdbAfyTtTWRqKbaoACC&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TFr75fVtpGHsJGVSSNASw6JxH8RwijWSZy",
+      "hex": "414078e694c5fc10fd587febf9fcfd877dc790b50f",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TFr75fVtpGHsJGVSSNASw6JxH8RwijWSZy&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TGWcLgkczf6db35tR7YRqwxr6mJjUaQBZ7",
+      "hex": "4147c121a59d373b301b89b766d52570c68fbfe5e3",
+      "opening": "136250000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TGWcLgkczf6db35tR7YRqwxr6mJjUaQBZ7&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "929696951"
+    },
+    {
+      "address": "TGhxY95AwLyBFqwSHwvkzqf8J1GwcsTCHv",
+      "hex": "4149e69128311a85ab18d3cd8e8ff3ee64c54f1dcb",
+      "opening": "209790000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TGhxY95AwLyBFqwSHwvkzqf8J1GwcsTCHv&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "957290000"
+    },
+    {
+      "address": "THAJqBT7drNnVe2DfDGZhqWpLyArEp3s3w",
+      "hex": "414ee2528bd0666664d1a4c569e28c7e3642da4277",
+      "opening": "334940000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=THAJqBT7drNnVe2DfDGZhqWpLyArEp3s3w&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1006940000"
+    },
+    {
+      "address": "THXeioX1GuBf5CceE4LpEUY1UGam8niUBq",
+      "hex": "4152eba937aec1f90cbf618db2d6510961c1f5bdb5",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=THXeioX1GuBf5CceE4LpEUY1UGam8niUBq&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "974500000"
+    },
+    {
+      "address": "THaA6kLCVgngy24HD7TBx7pcrdRwdQs6c7",
+      "hex": "4153650449dc8596b8c5a481a79fd078403fc57c44",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=THaA6kLCVgngy24HD7TBx7pcrdRwdQs6c7&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "THcX93L1Q2YAmCVcwUq9fJw6dBkLhmsQYA",
+      "hex": "4153d7695e4db7000755bfd244ac458b8e82624610",
+      "opening": "204200000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=THcX93L1Q2YAmCVcwUq9fJw6dBkLhmsQYA&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "950200000"
+    },
+    {
+      "address": "THmab7ahCx14qDdq9yYLa5AnkpYXaUFBYf",
+      "hex": "41558e08e780bcfdc80c9cd439911880cb43ae2f5b",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=THmab7ahCx14qDdq9yYLa5AnkpYXaUFBYf&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1006800000"
+    },
+    {
+      "address": "TJAyusHKuDKkBN8viE2oFSzwqcrisjCMYU",
+      "hex": "4159fb123d053ddda4c6e7dcaee3051cafe297acde",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TJAyusHKuDKkBN8viE2oFSzwqcrisjCMYU&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "976000000"
+    },
+    {
+      "address": "TJhE5pnS9MSnmgR7nWHC59fZvF2AMXWqLc",
+      "hex": "415fb3614881f57cf82997ea91544576e1ad8a8f1d",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TJhE5pnS9MSnmgR7nWHC59fZvF2AMXWqLc&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000450000"
+    },
+    {
+      "address": "TJwZnvdJ6CzDtnNRoxoKpR6MUx11987RGX",
+      "hex": "416269a7c95bf12dc463934ef051c5bad6770f4e93",
+      "opening": "47080000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TJwZnvdJ6CzDtnNRoxoKpR6MUx11987RGX&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "933640000"
+    },
+    {
+      "address": "TJwsMRzhMujHsYcahtrecpGrrDPQewCmmh",
+      "hex": "416278506bd65af350e65ad03af1ca2b11891c763e",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TJwsMRzhMujHsYcahtrecpGrrDPQewCmmh&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TKSooja2hhd78VfFkVtwVuAJv9YeML93qm",
+      "hex": "4167f16aa43a627f3131e32409c7cd2d5d27b59ff6",
+      "opening": "271990000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TKSooja2hhd78VfFkVtwVuAJv9YeML93qm&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "952990000"
+    },
+    {
+      "address": "TKUPkLeY7k7X4CJ4v3dr9hDjanydVKhnaB",
+      "hex": "41683e2a59ff222dc7e11c5fa3ae331ed836a0212e",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TKUPkLeY7k7X4CJ4v3dr9hDjanydVKhnaB&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TKdsrwLZHWvXmuBR5oQqn6m1yrP13UzoBy",
+      "hex": "416a0960953cbb01e44e540fc5c23e4c28602c0947",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TKdsrwLZHWvXmuBR5oQqn6m1yrP13UzoBy&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "989920000"
+    },
+    {
+      "address": "TKtjMnsCDmZRVRtg6CVce6BBnvFGhCxmgQ",
+      "hex": "416cd884e79ca69c78ddc7fda651863cefc105bef2",
+      "opening": "358000000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TKtjMnsCDmZRVRtg6CVce6BBnvFGhCxmgQ&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "935000000"
+    },
+    {
+      "address": "TLQjh8Tt6Kz8FVyKpiJnEFL5BERzdYc5m5",
+      "hex": "41728546bda33800422496ff6412cc217502bd1d1c",
+      "opening": "99090000",
+      "closing": "186590000",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TLQjh8Tt6Kz8FVyKpiJnEFL5BERzdYc5m5&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1009000000"
+    },
+    {
+      "address": "TLaGjwhvA8XQYSxFAcAXy7Dvuue9eGYitv",
+      "hex": "417452f02038a6039b730c7ec929a3380ff1b4a6e7",
+      "opening": "188209231163603",
+      "closing": "179691083934856",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TLaGjwhvA8XQYSxFAcAXy7Dvuue9eGYitv&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "167775015964764"
+    },
+    {
+      "address": "TLup2A8JY3sWjD6F5vAWUBNhwC8eE84VFB",
+      "hex": "417804f3be4e7116c03adf6938fb70cba6fe0f3135",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TLup2A8JY3sWjD6F5vAWUBNhwC8eE84VFB&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TMd7rsSnfLbV6K4GTBAPDhvborJ1p64ewe",
+      "hex": "417fd4e605f6921c0aebff191dbd46dc3c94d475d1",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TMd7rsSnfLbV6K4GTBAPDhvborJ1p64ewe&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "939202793"
+    },
+    {
+      "address": "TMw3N9GJ7ZzdanPgYxsEyMgfLozjzCz27K",
+      "hex": "418338a2239285f61c32069beb470a93db160150f5",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TMw3N9GJ7ZzdanPgYxsEyMgfLozjzCz27K&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "941400000"
+    },
+    {
+      "address": "TNxxNujseZc5tabZrYqTHmM5QDzBLTENAS",
+      "hex": "418e8d6da5abae818df2d8c23fda8e684e846049c2",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TNxxNujseZc5tabZrYqTHmM5QDzBLTENAS&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TPRha6yc83qJ5gvbVGk26YyLDqgbuxpz37",
+      "hex": "41939c4c8c167e1b2774111de7697b89a61ca61790",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TPRha6yc83qJ5gvbVGk26YyLDqgbuxpz37&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "930000000"
+    },
+    {
+      "address": "TQ6Aac5oaLzLyfv5xrCjwdXuuAShZr8fsY",
+      "hex": "419ae2a6b8345e1074b3e8c6d265324fff7d089451",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TQ6Aac5oaLzLyfv5xrCjwdXuuAShZr8fsY&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "956929955"
+    },
+    {
+      "address": "TQQmE3T7Gf8QkfkLbrJCZfLknahwDGrFXV",
+      "hex": "419e670f240e59bd1acd11131e949cc09c1af14b96",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TQQmE3T7Gf8QkfkLbrJCZfLknahwDGrFXV&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "984290000"
+    },
+    {
+      "address": "TQVCQ2soc66pKt6D4HZKXjY8cFTgN1Lo7L",
+      "hex": "419f3dbc583d3e19580b984ceb446bf38d3476616c",
+      "opening": "98500000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TQVCQ2soc66pKt6D4HZKXjY8cFTgN1Lo7L&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "947000000"
+    },
+    {
+      "address": "TQrwnZVvTzDHKxoQbzqB7vUecBfKYPPRAn",
+      "hex": "41a35ab092f7c0685c389c24f815f6bc75453f4fba",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TQrwnZVvTzDHKxoQbzqB7vUecBfKYPPRAn&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1006000000"
+    },
+    {
+      "address": "TR2yxKxKsYD9A9zq8DvXpePNnRJaEjuMPY",
+      "hex": "41a540a8d100211976305a6c65d45bff73620b7e8a",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TR2yxKxKsYD9A9zq8DvXpePNnRJaEjuMPY&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "992100000"
+    },
+    {
+      "address": "TRKqpViqhRu7eqJRXwUVST55LeGvsVrfsB",
+      "hex": "41a870f0a487cc7b8aa500867cdfea9b5c81052fa8",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TRKqpViqhRu7eqJRXwUVST55LeGvsVrfsB&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TRQ7pe1YBZHY7jmhfnVNTq7QuENH3ogdyq",
+      "hex": "41a93ff6485d0abcc5b5175f62440777c39bb7b456",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TRQ7pe1YBZHY7jmhfnVNTq7QuENH3ogdyq&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1002120000"
+    },
+    {
+      "address": "TRnBWrTaPAP2NoWvnk1YrDYKDbgRaUQxhb",
+      "hex": "41ad6c323e0b1c8f1aea841e5c6a1bd0bda527df9c",
+      "opening": "189840000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TRnBWrTaPAP2NoWvnk1YrDYKDbgRaUQxhb&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "928570000"
+    },
+    {
+      "address": "TSKTAk4cvv9Z1ZyVngEFzuMd6wwfCgBpyq",
+      "hex": "41b356286371ed4f1ac5e75f52457cf667028c918f",
+      "opening": "0",
+      "closing": "608000000",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TSKTAk4cvv9Z1ZyVngEFzuMd6wwfCgBpyq&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1008000000"
+    },
+    {
+      "address": "TTQn6sMqBEbhkpsMFCRqPLD7rQfJxzaW8K",
+      "hex": "41bf502b0236f16f7360fe1384ac2cbd44edc27af6",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TTQn6sMqBEbhkpsMFCRqPLD7rQfJxzaW8K&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TTYugAjMWwyvDUWFeLg5gXhj28UyP4dwAW",
+      "hex": "41c0d9d17998051ba8024459b75bcc25cfd9289093",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TTYugAjMWwyvDUWFeLg5gXhj28UyP4dwAW&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TTuim8kftW1JFJw7RgtA6b7W9DJyob8JCr",
+      "hex": "41c4c9714dc3f39601366703c80aca977b441cfd22",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TTuim8kftW1JFJw7RgtA6b7W9DJyob8JCr&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TU1TwKu4NKqUAYCEk54FCJpdAYp67Jq7W2",
+      "hex": "41c5df904d8e90e5b8fb70949cbe0c16efbe0fc061",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TU1TwKu4NKqUAYCEk54FCJpdAYp67Jq7W2&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TU5B9GJVqFcixyZmTUSVXpJ9L5Cws7hSZ8",
+      "hex": "41c693355dbb356250f8d2033c9749b5bbe45fe073",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TU5B9GJVqFcixyZmTUSVXpJ9L5Cws7hSZ8&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1002000000"
+    },
+    {
+      "address": "TUTbTbk6vi2ofDYiggCaVGviQqxqKq3zTG",
+      "hex": "41cad0a85ef6bd798f4396e6e8383869d139c2fa48",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TUTbTbk6vi2ofDYiggCaVGviQqxqKq3zTG&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TUp1DWoFVTrQ4UbyywgpFJnosZ8CNFXvs2",
+      "hex": "41ceaccef3a71f604af09cc773a06f25ad66036af4",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TUp1DWoFVTrQ4UbyywgpFJnosZ8CNFXvs2&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "990000000"
+    },
+    {
+      "address": "TVZvLDXyaqc5yCcbiBQPXgSFJQzfAfjtfT",
+      "hex": "41d6fb088cb68dc46bb1afb771f19dab8bc52bd85a",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TVZvLDXyaqc5yCcbiBQPXgSFJQzfAfjtfT&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TVjVRZqekLL8FRsiN4EpG7V3LjL7WjdHfM",
+      "hex": "41d8ca66ac48f5bd4910a19369e92ed74425f7a70c",
+      "opening": "30000000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TVjVRZqekLL8FRsiN4EpG7V3LjL7WjdHfM&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "978000000"
+    },
+    {
+      "address": "TVnANXvNmnxChmAYqAe7MchbBcgETUspf7",
+      "hex": "41d94bbeb195e8eb8fa03d31cc65c47317c1eae17f",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TVnANXvNmnxChmAYqAe7MchbBcgETUspf7&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TX7D8iSkTSHyq9kVG4DiafJpyie4PoBwWC",
+      "hex": "41e7de145015a7c6994d5219da9a802ee105fda795",
+      "opening": "293311000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TX7D8iSkTSHyq9kVG4DiafJpyie4PoBwWC&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "993311000"
+    },
+    {
+      "address": "TYLQhYXrCPHFMeX2TR37z8JPNRMP9U4RLp",
+      "hex": "41f55544784a39d608b01141532b777ad89508bb19",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TYLQhYXrCPHFMeX2TR37z8JPNRMP9U4RLp&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TYi6NQRXZqXKj5qaNMg7cPGrUVdkL3LzmT",
+      "hex": "41f96f1e1514217e3b01f9235c334afa6a8eb1f960",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TYi6NQRXZqXKj5qaNMg7cPGrUVdkL3LzmT&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "1000000000"
+    },
+    {
+      "address": "TZC6BQz6EVxpM6Kc3Z5zUxvrH4xuAgAdRK",
+      "hex": "41feba9b3402ff93b8f0831ad2d13ae3154e5aaa41",
+      "opening": "723007000",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TZC6BQz6EVxpM6Kc3Z5zUxvrH4xuAgAdRK&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "932631000"
+    },
+    {
+      "address": "TZJkixcVD652WDix2DL5ARSoTUZ1dzRyps",
+      "hex": "41fffd46df7c112f67f76b02a80bbd4222ac2c5f65",
+      "opening": "0",
+      "closing": "0",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TZJkixcVD652WDix2DL5ARSoTUZ1dzRyps&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999",
+      "parent": "975756487"
+    }
+  ],
+  "ranges": [
+    {
+      "fromBlock": 86483008,
+      "toBlock": 86484007,
+      "fromCount": 1546,
+      "toCount": 2016
+    },
+    {
+      "fromBlock": 86484008,
+      "toBlock": 86485007,
+      "fromCount": 2032,
+      "toCount": 1812
+    },
+    {
+      "fromBlock": 86485008,
+      "toBlock": 86486007,
+      "fromCount": 2336,
+      "toCount": 1214
+    },
+    {
+      "fromBlock": 86486008,
+      "toBlock": 86487007,
+      "fromCount": 2716,
+      "toCount": 2011
+    },
+    {
+      "fromBlock": 86487008,
+      "toBlock": 86488007,
+      "fromCount": 2916,
+      "toCount": 1816
+    },
+    {
+      "fromBlock": 86488008,
+      "toBlock": 86489007,
+      "fromCount": 3157,
+      "toCount": 1239
+    },
+    {
+      "fromBlock": 86489008,
+      "toBlock": 86490007,
+      "fromCount": 3555,
+      "toCount": 2015
+    },
+    {
+      "fromBlock": 86490008,
+      "toBlock": 86491007,
+      "fromCount": 3846,
+      "toCount": 1798
+    },
+    {
+      "fromBlock": 86491008,
+      "toBlock": 86492007,
+      "fromCount": 3815,
+      "toCount": 1257
+    },
+    {
+      "fromBlock": 86492008,
+      "toBlock": 86493007,
+      "fromCount": 4090,
+      "toCount": 2045
+    },
+    {
+      "fromBlock": 86493008,
+      "toBlock": 86494007,
+      "fromCount": 3998,
+      "toCount": 2256
+    },
+    {
+      "fromBlock": 86494008,
+      "toBlock": 86495007,
+      "fromCount": 4254,
+      "toCount": 2367
+    },
+    {
+      "fromBlock": 86495008,
+      "toBlock": 86496007,
+      "fromCount": 4066,
+      "toCount": 2410
+    },
+    {
+      "fromBlock": 86496008,
+      "toBlock": 86497007,
+      "fromCount": 4186,
+      "toCount": 1825
+    },
+    {
+      "fromBlock": 86497008,
+      "toBlock": 86498007,
+      "fromCount": 4484,
+      "toCount": 1269
+    },
+    {
+      "fromBlock": 86498008,
+      "toBlock": 86499007,
+      "fromCount": 4127,
+      "toCount": 2069
+    },
+    {
+      "fromBlock": 86499008,
+      "toBlock": 86500007,
+      "fromCount": 4388,
+      "toCount": 1895
+    },
+    {
+      "fromBlock": 86500008,
+      "toBlock": 86501007,
+      "fromCount": 4621,
+      "toCount": 1253
+    },
+    {
+      "fromBlock": 86501008,
+      "toBlock": 86502007,
+      "fromCount": 3904,
+      "toCount": 2172
+    },
+    {
+      "fromBlock": 86502008,
+      "toBlock": 86503007,
+      "fromCount": 3470,
+      "toCount": 1978
+    },
+    {
+      "fromBlock": 86503008,
+      "toBlock": 86504007,
+      "fromCount": 3235,
+      "toCount": 1234
+    },
+    {
+      "fromBlock": 86504008,
+      "toBlock": 86505007,
+      "fromCount": 2553,
+      "toCount": 2119
+    },
+    {
+      "fromBlock": 86505008,
+      "toBlock": 86506007,
+      "fromCount": 2032,
+      "toCount": 1931
+    },
+    {
+      "fromBlock": 86506008,
+      "toBlock": 86507007,
+      "fromCount": 1684,
+      "toCount": 1254
+    },
+    {
+      "fromBlock": 86507008,
+      "toBlock": 86508007,
+      "fromCount": 1393,
+      "toCount": 2127
+    },
+    {
+      "fromBlock": 86508008,
+      "toBlock": 86509007,
+      "fromCount": 1171,
+      "toCount": 1920
+    },
+    {
+      "fromBlock": 86509008,
+      "toBlock": 86510007,
+      "fromCount": 1065,
+      "toCount": 1297
+    },
+    {
+      "fromBlock": 86510008,
+      "toBlock": 86511007,
+      "fromCount": 1075,
+      "toCount": 2152
+    },
+    {
+      "fromBlock": 86511008,
+      "toBlock": 86512007,
+      "fromCount": 1279,
+      "toCount": 1983
+    },
+    {
+      "fromBlock": 86512008,
+      "toBlock": 86512008,
+      "fromCount": 2,
+      "toCount": 0
+    }
+  ],
+  "rows": 139569,
+  "nonTransferChecks": [
+    {
+      "name": "Transfer",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=Transfer&min_block_timestamp=1790157951000&max_block_timestamp=1790157951000&limit=2&order_by=block_timestamp%2Casc",
+      "count": 2,
+      "hasNext": true,
+      "txIDs": [
+        "8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f3",
+        "f8cf76ff44aa6605bbf06c3f8318fa0551bb51de822069cf794e0ca3ede0bd11"
+      ]
+    },
+    {
+      "name": "DestroyedBlackFunds",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=DestroyedBlackFunds&min_block_timestamp=1790121600000&max_block_timestamp=1790207999999&limit=200&order_by=block_timestamp%2Casc",
+      "count": 0,
+      "hasNext": false,
+      "txIDs": []
+    },
+    {
+      "name": "Issue",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=Issue&min_block_timestamp=1790121600000&max_block_timestamp=1790207999999&limit=200&order_by=block_timestamp%2Casc",
+      "count": 0,
+      "hasNext": false,
+      "txIDs": []
+    },
+    {
+      "name": "Redeem",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=Redeem&min_block_timestamp=1790121600000&max_block_timestamp=1790207999999&limit=200&order_by=block_timestamp%2Casc",
+      "count": 0,
+      "hasNext": false,
+      "txIDs": []
+    },
+    {
+      "name": "Deprecate",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=Deprecate&min_block_timestamp=1790121600000&max_block_timestamp=1790207999999&limit=200&order_by=block_timestamp%2Casc",
+      "count": 0,
+      "hasNext": false,
+      "txIDs": []
+    }
+  ],
+  "csvSHA256": "b328506bebf72e15b40380c7ce2d01d8a1b1b78386391895a5cb00ac27be55aa",
+  "windowEvidence": "contract_block_sweeps_window.json.gz",
+  "windowSHA256": "c55384917bb193e8dac0aff4fa0633c63f622fad8c2d1fd25606bc71ae07ab6b"
+}

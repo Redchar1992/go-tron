@@ -27,10 +27,10 @@ type Receipt struct {
 	ContractResult  []string     `json:"contractResult,omitempty"`
 	ContractAddress string       `json:"contractAddress,omitempty"`
 	Logs            []ReceiptLog `json:"logs,omitempty"`
-	// StorageWrites is populated only by an archive/state-delta capture. TronGrid's
+	// StorageWrites comes from a state delta or an independent ledger. TronGrid's
 	// transaction-info endpoint does not expose it, so an absent map means "unverified",
 	// not an empty delta.
-	StorageWrites map[string]map[string]string `json:"storageWrites,omitempty"`
+	StorageWrites map[string]map[string]string `json:"storageWrites,omitzero"`
 }
 
 // BaseEnergy derives the VM cost before the dynamic-energy penalty from two

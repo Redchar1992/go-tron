@@ -528,6 +528,46 @@ leaves all 71 remaining scoped results unchanged.
 Rebuild with `python3 -B test/differential/capture_ordered_transfers.py --singles --cache-dir <raw> --out-dir <staging>`.
 `make capture-single-transfers` opts into read-only network access.
 
+### Shared recipient sweeps (conditional only)
+
+At indices 217–416, 62 distinct signers call USDT transfer to
+`417452f02038a6039b730c7ec929a3380ff1b4a6e7`. Select by signed intent, not
+outcome. Anchor 63 balances at the previous UTC close, apply only earlier events
+to construct the parent, then advance by signed amounts. All 62 senders reach
+zero. The recipient advances from 167,775,015,964,764 to 167,835,901,466,315
+base units. The independent parent-ending queries, overlapping event stream,
+target logs and following close are checks, not seeds. Empty blacklist searches
+with a known positive control are **not** raw historical guard words.
+
+Block 86,495,201 contains 62 Energy grants of 7,593 TRX each. Check the grant
+block, its seven successors and their internal actions. A different, newly
+activated holder (#538) paid for 64,285 Energy from stake following a grant
+of 6,752 TRX. The conservative 9.5 Energy/TRX rate gives a **gross** floor of
+72,133 per sweep; it does not establish the historical net quota.
+At controlled budgets of 72,133 and 75,930 without liquid or sponsor funding,
+Go and java-tron agree on all 62 returns (one zero word each), logs, ordered
+writes and 64,285 Energy (14,650 base plus 49,635 penalty). For the first sweep
+(#217), 64,284 faults and reverts; 64,285 and 64,286 succeed. Omitting an earlier
+write shifts later recipient deltas even when the logs still agree. The combined Manager check is **134/134 under
+assumptions**; its 125 additional physical storage keys are reported separately.
+Neither these tests nor the calibration add any IDs to ordinary scope.
+
+For the strict checkpoint path, `checkpointStorageSHA256` commits an ordered
+array of `{txID,writes}` for every VM position in native order, encoded as
+compact JSON with sorted keys. It distinguishes unknown (`null`), explicitly
+unchanged (`{}`) and nonempty maps, including writes of zero. The signed block
+and native receipt archive bind the ordering and receipt identities; they do
+not themselves supply these projected storage values. For this fixture
+`receiptOracle.checkpointStorage` reports 133 nonempty deltas (265 words),
+one empty (#125) and 74 unknown. Missing or mutated entries invalidate the
+pin before state replay. A local digest guards consistency, not provenance;
+legacy fixtures without a pin have no such guarantee. Full native checkpoints
+and payer resources remain required.
+
+Offline rebuild into a separate directory:
+`python3 -B test/differential/capture_sweeps.py --cache-dir <raw> --out-dir <staging>`.
+Only `--fetch` (or `make capture-sweeps`) opts into read-only network requests.
+
 ### Approval at index 110: independent storage and funding
 
 The two direct USDT approval holders first appeared within six blocks of the target.
@@ -847,7 +887,7 @@ without independent evidence, the global state root, mempool policy or historica
   end-state mismatch, and rejection of the actual 556-transaction target against those
   controlled inputs. The target first lacks permission 4 at zero-based index 13,
   before any fee is charged. Original JVM `Storage` also checks the 121 known USDT slot positions
-  and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**
+  plus 125 conditional sweep keys and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**
   The exact parent and child state sources are still required for that result.
 
 ## Follow-up milestones

@@ -39,8 +39,8 @@ type holderHistory struct {
 }
 
 type holderStatement struct {
-	Address, Hex, Opening, Closing, Source string
-	FirstDay, BeforeTarget                 *holderHistory
+	Address, Hex, Opening, Closing, Source, Parent string
+	FirstDay, BeforeTarget                         *holderHistory
 }
 
 func (p *holderHistory) closed(holder, token string, through int64) bool {
@@ -156,6 +156,7 @@ var activeTransfers = []int{10, 31, 32, 40, 41, 68, 74, 77, 93, 99, 315, 347, 44
 var dualTransfers = []int{55, 114, 156, 232, 400, 499, 555}
 
 func TestMainnetContractBlockHolderLedger(t *testing.T) {
+	t.Run("conditional shared recipient", func(t *testing.T) { checkHolderLedger(t, "contract_block_sweeps_holders", sweepIndices) })
 	t.Run("independent single payers", func(t *testing.T) { checkHolderLedger(t, "contract_block_singles_holders", singleTransfers) })
 	t.Run("two signatures", func(t *testing.T) { checkHolderLedger(t, "contract_block_dual_holders", dualTransfers) })
 	t.Run("high activity", func(t *testing.T) { checkHolderLedger(t, "contract_block_active_holders", activeTransfers) })
@@ -183,6 +184,13 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 	holderCount, firstDayCount := 4, 0
 	if basename == "contract_block_ordered_holders" {
 		holderCount, firstDayCount = 27, 6
+	}
+	sweeps := basename == "contract_block_sweeps_holders"
+	if sweeps {
+		holderCount = 63
+		if len(m.Ranges) != 30 || len(m.IncomingRanges) != 0 || m.WindowEvidence != "contract_block_sweeps_window.json.gz" || len(m.WindowSHA256) != 64 {
+			t.Fatal("incomplete sweep window")
+		}
 	}
 	dual := basename == "contract_block_dual_holders"
 	singles := basename == "contract_block_singles_holders"
@@ -218,6 +226,7 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 	}
 	// A closed lifetime page must contain exactly the holder's whole
 	// Transfer multiset. Do not default an absent previous close to zero.
+	parents := map[string]string{}
 	initial := map[string]map[indexedTransfer]int{}
 	slots := map[string]string{}
 	bal := map[string]*big.Int{}
@@ -249,6 +258,11 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 			}
 		}
 		slots[key], bal[key] = holderSlot(a), uintAmount(t, s.Opening)
+		if sweeps {
+			parents[key] = fmt.Sprintf("%064x", uintAmount(t, s.Parent))
+		} else if s.Parent != "" {
+			t.Fatal("unexpected parent override")
+		}
 	}
 	if len(initial) != firstDayCount {
 		t.Fatalf("incorrect first-day proof count: %d", len(initial))
@@ -256,6 +270,7 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 	next := first.Number
 	for _, r := range m.Ranges {
 		if r.FromBlock != next || r.ToBlock < r.FromBlock || r.ToBlock-r.FromBlock >= 5000 || r.FromCount < 0 || r.ToCount < 0 ||
+			sweeps && (r.ToBlock != min(last.Number, next+999) || r.FromCount >= 10000 || r.ToCount >= 10000) ||
 			active && (r.ToBlock != min(last.Number, next+1499) || r.FromCount >= 10000) ||
 			(dual || singles) && (r.ToBlock != min(last.Number, next+4999) || r.FromCount >= 10000 || r.ToCount >= 10000) {
 			t.Fatal("incomplete ledger range")
@@ -364,7 +379,7 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 		if slots[from] == "" && slots[to] == "" {
 			t.Fatal("unrelated Transfer in holder ledger")
 		}
-		if (active || dual || singles) && activeWindowStart <= n && n <= activeWindowEnd {
+		if (active || dual || singles || sweeps) && activeWindowStart <= n && n <= activeWindowEnd {
 			overlap = append(overlap, windowEvent{n, ts, bid, ti, row[5], from, to, row[8]})
 		}
 		if ts < m.DayStart+day {
@@ -390,6 +405,12 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 		if n == h.Number && len(indices) == 0 {
 			for key, slot := range slots {
 				got, known := f.PreState.Accounts[token.Hex()].Storage[slot]
+				if sweeps {
+					if known {
+						t.Fatal("conditional input in ordinary prestate")
+					}
+					got, known = parents[key]
+				}
 				if !known || got != fmt.Sprintf("%064x", bal[key]) {
 					t.Fatalf("parent balance %s: got %q, want %d", key, got, bal[key])
 				}
@@ -416,8 +437,8 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 			if len(writes) != 1 || len(writes[token.Hex()]) != 2 || writes[token.Hex()][slots[from]] != fmt.Sprintf("%064x", bal[from]) || writes[token.Hex()][slots[to]] != fmt.Sprintf("%064x", bal[to]) {
 				t.Fatalf("transfer %d: expected sender/recipient writes absent or incorrect", ti)
 			}
-			if !slices.Contains(f.Scope.ContractTxIDs, want.txID) {
-				t.Fatalf("holder transfer %d is not actually replayed", ti)
+			if slices.Contains(f.Scope.ContractTxIDs, want.txID) == sweeps {
+				t.Fatalf("wrong ordinary scope for holder transfer %d", ti)
 			}
 			indices = append(indices, int(ti))
 		}
@@ -445,6 +466,8 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 		checkActiveWindow(t, f, &m, overlap, 29)
 	} else if singles {
 		checkActiveWindow(t, f, &m, overlap, 550)
+	} else if sweeps {
+		checkActiveWindow(t, f, &m, overlap, 9508)
 	}
 	for _, missing := range initial {
 		if len(missing) != 0 {

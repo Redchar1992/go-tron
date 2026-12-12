@@ -118,6 +118,13 @@ calibrate the dynamic penalty. Go and pinned java-tron reproduce 38 transfers co
 This fixture rejects a missing storage word even if its value was zero. The 121 observed
 words are reconstructed historical inputs, not a raw parent checkpoint or a payer bill.
 
+A separate [conditional replay of 62 sweeps](SCOPE.md#shared-recipient-sweeps-conditional-only)
+checks 124 more ordered USDT writes in Go and the pinned JVM. Each caller received an
+Energy delegation seven blocks earlier, but gross capacity does not prove how much
+was left. **72/208** remains the ordinary scope. The strict checkpoint input now
+pins the storage expectations for all 208 VM positions (265 words, one explicitly
+empty delta, 74 unknown deltas). An expectation is not a verified state transition.
+
 Two **earlier** signed transactions check the USDT code and administrative state used by this
 replay. Go and the pinned JVM reproduce the original deployment at **3,067,729 energy**
 (129,929 for the constructor plus 200 per returned byte) and the ownership transfer at

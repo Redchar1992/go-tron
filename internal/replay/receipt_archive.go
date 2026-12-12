@@ -17,9 +17,10 @@ import (
 
 // ReceiptCoverage measures oracle completeness, not VM execution coverage.
 type ReceiptCoverage struct {
-	Transactions int            `json:"transactions"`
-	VMResults    int            `json:"vmResults"`
-	Outcomes     map[string]int `json:"outcomes"`
+	Storage      *StorageCoverage `json:"checkpointStorage,omitempty"`
+	Transactions int              `json:"transactions"`
+	VMResults    int              `json:"vmResults"`
+	Outcomes     map[string]int   `json:"outcomes"`
 }
 
 type bulkResource struct {

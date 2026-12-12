@@ -45,13 +45,14 @@ METERING_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-metering.json
 HISTORY_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-history.json
 FAULT_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-faults.json
 CHECKPOINT_CONTROL_REPORT ?= $(CURDIR)/.cache/contract-signoff/control/checkpoint.json
+SWEEP_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-sweeps.json
 STORAGE_KEY_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-storage-keys.json
 BANDWIDTH_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-bandwidth.json
 ASSET_BANDWIDTH_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-asset-bandwidth.json
 DELEGATION_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-delegation.json
 CLOCK_REPORT ?= $(CURDIR)/.cache/contract-signoff/mainnet-clock.json
 oracle-contract-block:
-	@GOTRON_DELEGATION_REPORT="$(DELEGATION_REPORT)" GOTRON_ASSET_BANDWIDTH_REPORT="$(ASSET_BANDWIDTH_REPORT)" GOTRON_STORAGE_KEY_REPORT="$(STORAGE_KEY_REPORT)" GOTRON_BANDWIDTH_REPORT="$(BANDWIDTH_REPORT)" GOTRON_CLOCK_REPORT="$(CLOCK_REPORT)" GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
+	@GOTRON_SWEEP_REPORT="$(SWEEP_REPORT)" GOTRON_DELEGATION_REPORT="$(DELEGATION_REPORT)" GOTRON_ASSET_BANDWIDTH_REPORT="$(ASSET_BANDWIDTH_REPORT)" GOTRON_STORAGE_KEY_REPORT="$(STORAGE_KEY_REPORT)" GOTRON_BANDWIDTH_REPORT="$(BANDWIDTH_REPORT)" GOTRON_CLOCK_REPORT="$(CLOCK_REPORT)" GOTRON_FAULT_REPORT="$(FAULT_REPORT)" GOTRON_HISTORY_REPORT="$(HISTORY_REPORT)" GOTRON_METERING_REPORT="$(METERING_REPORT)" JTRON_ORACLE_INTEGRATION=1 go test -run '^(TestJavaOracleMainnetContractBlock.*|TestJavaOracleDynamicEnergy)$$' -count=1 ./internal/vmoracle
 
 capture-mainnet-corpus:
 	@python3 test/differential/capture_contract_corpus.py
@@ -92,12 +93,15 @@ contract-signoff:
 	@GOTRON_CHECKPOINT_CONTROL_REPORT="$(CHECKPOINT_CONTROL_REPORT)" go test ./test/differential ./internal/actuator ./internal/tvm ./internal/checkpoint ./internal/consensus ./internal/node ./internal/replay ./internal/state ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
 
 # The exact consensus-version reference is separate from the compatibility JVM suite.
-.PHONY: oracle-target-v37 capture-ordered-transfers capture-active-transfers capture-dual-transfers capture-single-transfers capture-fault-principal capture-recent-headers capture-hash-history capture-internal-actions capture-transaction-index
+.PHONY: oracle-target-v37 capture-ordered-transfers capture-active-transfers capture-dual-transfers capture-single-transfers capture-sweeps capture-fault-principal capture-recent-headers capture-hash-history capture-internal-actions capture-transaction-index
 capture-transaction-index:
 	@python3 -B test/differential/capture_transaction_index.py --fetch $(CAPTURE_ARGS)
 
 capture-internal-actions:
 	@python3 -B test/differential/capture_internal_actions.py --fetch $(CAPTURE_ARGS)
+
+capture-sweeps:
+	@python3 -B test/differential/capture_sweeps.py --fetch $(CAPTURE_ARGS)
 
 capture-single-transfers:
 	@python3 -B test/differential/capture_ordered_transfers.py --singles --fetch $(CAPTURE_ARGS)
@@ -119,7 +123,7 @@ capture-recent-headers:
 
 oracle-target-v37:
 	@test -n "$(JAVA_TRON_V37_ROOT)" || { echo "set JAVA_TRON_V37_ROOT to a clean GreatVoyage-v4.8.2.2 checkout" >&2; exit 2; }
-	@JAVA_TRON_ROOT="$(abspath $(JAVA_TRON_V37_ROOT))" JTRON_ORACLE_CACHE="$(CURDIR)/.cache/jtron-oracle-v37" JTRON_TARGET_V37_INTEGRATION=1 GOTRON_STORAGE_KEY_REPORT="$(CURDIR)/.cache/contract-signoff/v37-storage-keys.json" GOTRON_HASH_HISTORY_REPORT="$(CURDIR)/.cache/contract-signoff/v37-hash-history.json" GOTRON_REWARD_REPORT="$(CURDIR)/.cache/contract-signoff/v37-rewards.json" GOTRON_COMMON_ADMISSION_REPORT="$(CURDIR)/.cache/contract-signoff/v37-common-admission.json" GOTRON_PERMISSIONS_REPORT="$(CURDIR)/.cache/contract-signoff/v37-permissions.json" GOTRON_TX_INDEX_REPORT="$(CURDIR)/.cache/contract-signoff/v37-transaction-index.json" GOTRON_APPROVAL_FUNDING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-bounded-approval.json" GOTRON_HEADER_REPORT="$(CURDIR)/.cache/contract-signoff/v37-headers.json" GOTRON_METERING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-metering.json" GOTRON_FAULT_REPORT="$(CURDIR)/.cache/contract-signoff/v37-faults.json" go test -run '^TestJavaOracleTargetV37ContractCohort$$' -count=1 ./internal/vmoracle
+	@JAVA_TRON_ROOT="$(abspath $(JAVA_TRON_V37_ROOT))" JTRON_ORACLE_CACHE="$(CURDIR)/.cache/jtron-oracle-v37" JTRON_TARGET_V37_INTEGRATION=1 GOTRON_STORAGE_KEY_REPORT="$(CURDIR)/.cache/contract-signoff/v37-storage-keys.json" GOTRON_HASH_HISTORY_REPORT="$(CURDIR)/.cache/contract-signoff/v37-hash-history.json" GOTRON_REWARD_REPORT="$(CURDIR)/.cache/contract-signoff/v37-rewards.json" GOTRON_COMMON_ADMISSION_REPORT="$(CURDIR)/.cache/contract-signoff/v37-common-admission.json" GOTRON_PERMISSIONS_REPORT="$(CURDIR)/.cache/contract-signoff/v37-permissions.json" GOTRON_TX_INDEX_REPORT="$(CURDIR)/.cache/contract-signoff/v37-transaction-index.json" GOTRON_SWEEP_REPORT="$(CURDIR)/.cache/contract-signoff/v37-sweeps.json" GOTRON_APPROVAL_FUNDING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-bounded-approval.json" GOTRON_HEADER_REPORT="$(CURDIR)/.cache/contract-signoff/v37-headers.json" GOTRON_METERING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-metering.json" GOTRON_FAULT_REPORT="$(CURDIR)/.cache/contract-signoff/v37-faults.json" go test -run '^TestJavaOracleTargetV37ContractCohort$$' -count=1 ./internal/vmoracle
 
 capture-fault-principal:
 	@python3 -B test/differential/capture_fault_principal.py --fetch $(CAPTURE_ARGS)
