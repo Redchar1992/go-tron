@@ -568,6 +568,48 @@ Offline rebuild into a separate directory:
 `python3 -B test/differential/capture_sweeps.py --cache-dir <raw> --out-dir <staging>`.
 Only `--fetch` (or `make capture-sweeps`) opts into read-only network requests.
 
+### Energy recovery before the sweeps
+
+`energyActivitySHA256` binds the decompressed
+`contract_block.energy-activity.json.gz` for the 62 signers. Rebuild the earlier
+20,608 header IDs locally, join them to the existing 8,192 headers and check
+#86,466,408–86,495,207 inclusive. The oldest predecessor is an anchor, not an
+extra available clock. Require a full address-index page to cross the lower
+boundary even when the index returns exactly 200 entries without a next page.
+Check the positions, signed owners, transaction leaves and Merkle branches of
+147 Energy grants, 84 calls and 85 recalls across 243 blocks. A positive
+control tests both transaction
+and internal-action filtering. The Transfer history independently checks the
+84 earlier calls. Match each prior stake and total on two indexes (TronGrid
+and SQD); require explicit zero fees on the address history even when the
+second index encodes an empty fee as null. **Amounts charged are index
+observations, not fields committed by the transaction root.** Inclusion is not proof of index completeness.
+
+44 payers have no indexed Energy writer in the window; a 28,800-slot-old
+charge expires at the boundary, not one slot earlier. For the other 18,
+use the preceding head slot for each charge and recall, including recalls
+without an intervening charge. Go and java-tron compare the charge bytes
+and then the native recall result at a controlled 9.5 Energy/TRX. Carry
+the receiver window, not a reconstructed ledger for the delegator.
+With no initial debt and only the grant, #305 ends its 34th recall at
+slot 596,718,666 with zero usage; adding equal self-stake leaves 62,959
+usage at that same slot. Both models reproduce the 62 ordered sweeps.
+Neither proves the actual initial stock, absence of sponsor charges,
+historical guards, net quota or fee split.
+
+Only after normal admission and application does strict checkpoint replay
+compare the original **parent** accounts, not Go's resulting child. It checks
+acquired V2 principal against the outstanding grant and the consume clock
+against the last observed recall. A newer clock is explicitly unverified;
+an earlier one than the last recall is a divergence. A missing companion
+for a pinned fixture fails before execution. Unpinned inputs have no such
+check. Nothing here funds an account or changes ordinary replay coverage.
+
+Rebuild offline with
+`python3 -B test/differential/capture_sweep_activity.py --cache-dir <raw> --out-dir <staging>`.
+`make capture-sweep-activity` opts into read-only public queries. Stage the
+fixture and its companion together. The local hash is not an archive signature.
+
 ### Approval at index 110: independent storage and funding
 
 The two direct USDT approval holders first appeared within six blocks of the target.

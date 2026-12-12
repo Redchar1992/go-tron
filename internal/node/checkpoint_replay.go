@@ -25,13 +25,15 @@ import (
 // Child comparison covers the actual read/write set and the required fee stocks,
 // not all untouched chain state.
 type CheckpointReport struct {
-	Settlement               *CheckpointSettlement   `json:"settlement,omitempty"`
-	ParentRotationRowMatched bool                    `json:"parentRotationRowMatched,omitempty"`
-	TransactionIndex         *TransactionIndexReport `json:"transactionIndex,omitempty"`
-	NativeFeeCounters        []NativeFeeComparison   `json:"nativeFeeCounters,omitempty"` // only with independent child input
-	NativeHeaderAdmission    bool                    `json:"nativeHeaderAdmission"`       // effective parent key, signed references and new recent row
-	RecallClocksChecked      int                     `json:"recallClocksChecked,omitempty"`
-	RecallClocksMatched      int                     `json:"recallClocksMatched,omitempty"`
+	EnergyActivity           *replay.EnergyActivityAudit `json:"energyActivity,omitempty"`
+	EnergyParent             *ParentEnergyComparison     `json:"energyParent,omitempty"`
+	Settlement               *CheckpointSettlement       `json:"settlement,omitempty"`
+	ParentRotationRowMatched bool                        `json:"parentRotationRowMatched,omitempty"`
+	TransactionIndex         *TransactionIndexReport     `json:"transactionIndex,omitempty"`
+	NativeFeeCounters        []NativeFeeComparison       `json:"nativeFeeCounters,omitempty"` // only with independent child input
+	NativeHeaderAdmission    bool                        `json:"nativeHeaderAdmission"`       // effective parent key, signed references and new recent row
+	RecallClocksChecked      int                         `json:"recallClocksChecked,omitempty"`
+	RecallClocksMatched      int                         `json:"recallClocksMatched,omitempty"`
 	replay.ContractBlockReport
 	ParentReadSet        string   `json:"parentReadSet,omitempty"`
 	ReadSetScope         string   `json:"readSetScope,omitempty"`
@@ -300,6 +302,10 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	if e != nil {
 		return r, e
 	}
+	r.EnergyActivity, e = f.AuditEnergyActivity(path)
+	if e != nil {
+		return r, e
+	}
 	if e = checkpoint.ValidateExport(exportDir, parentPath, childPath); e != nil {
 		return r, e
 	}
@@ -389,6 +395,15 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 		base := state.New(db.NewDatabase(overlay))
 		if err := verifyHistoryWindow(base, m.state, settlement.HashHistory, a.HashHistory); err != nil {
 			return r, err
+		}
+		r.ParentReadKeys = len(overlay.read)
+	}
+	if r.EnergyActivity != nil {
+		if e = compareEnergyParent(r, state.New(db.NewDatabase(overlay))); e != nil {
+			return r, e
+		}
+		if e = p.Fault(); e != nil {
+			return r, e
 		}
 		r.ParentReadKeys = len(overlay.read)
 	}

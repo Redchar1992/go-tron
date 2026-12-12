@@ -121,7 +121,10 @@ words are reconstructed historical inputs, not a raw parent checkpoint or a paye
 A separate [conditional replay of 62 sweeps](SCOPE.md#shared-recipient-sweeps-conditional-only)
 checks 124 more ordered USDT writes in Go and the pinned JVM. Each caller received an
 Energy delegation seven blocks earlier, but gross capacity does not prove how much
-was left. **72/208** remains the ordinary scope. The strict checkpoint input now
+was left. A [28,800-block recovery check](SCOPE.md#energy-recovery-before-the-sweeps)
+binds earlier charges and recalls and tests two possible stake histories. They
+give different remaining usage for the same payer. **72/208** remains the
+ordinary scope. The strict checkpoint input now
 pins the storage expectations for all 208 VM positions (265 words, one explicitly
 empty delta, 74 unknown deltas). An expectation is not a verified state transition.
 

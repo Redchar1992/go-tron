@@ -34,6 +34,12 @@ controlled Energy budgets and tests the exact fault boundary. The compatibility
 run writes `mainnet-sweeps.json` (override with `SWEEP_REPORT`). Storage reports
 separate 125 conditional sweep keys from the 121 ordinary positions. Gross
 grants do not establish net resources; do not add these to ordinary coverage.
+The report's `priorRecovery` also compares two controlled stake histories. For
+each signed recall, the delegation adapter optionally runs the native
+`EnergyProcessor.useEnergy` at the earlier charge slot and returns the account
+bytes before executing the recall. Both JVM versions must match Go after the
+charge and after the recall. Only the receiver's Energy window carries to the
+next round. These historical amounts are inputs, **not** target VM receipts.
 
 ## Requirements
 

@@ -16,6 +16,7 @@ import (
 // parent-anchored account and resource snapshots. A passing comparison is not proof that
 // all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
+	EnergyActivitySHA256     string `json:"energyActivitySHA256,omitempty"`    // Optional signed activity reference; never seeds accounts.
 	CheckpointStorageSHA256  string `json:"checkpointStorageSHA256,omitempty"` // optional pin for all VM storage annotations, outside Scope
 	HashHistorySHA256        string `json:"hashHistorySHA256,omitempty"`
 	hashHistory              *hashHistoryEvidence

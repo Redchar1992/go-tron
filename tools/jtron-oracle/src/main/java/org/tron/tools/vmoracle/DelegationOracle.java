@@ -16,6 +16,7 @@ import org.tron.core.capsule.DelegatedResourceAccountIndexCapsule;
 import org.tron.core.capsule.DelegatedResourceCapsule;
 import org.tron.core.capsule.TransactionCapsule;
 import org.tron.core.capsule.TransactionResultCapsule;
+import org.tron.core.db.EnergyProcessor;
 import org.tron.core.exception.ContractValidateException;
 import org.tron.core.store.AccountStore;
 import org.tron.core.store.DelegatedResourceAccountIndexStore;
@@ -34,12 +35,15 @@ final class DelegationOracle {
 
   static final class Stock {
     String name;
+    // Optional historical charge, before the signed recall. Not a target bill.
+    String energyPayer;
+    long chargeMS, chargeEnergy;
     Map<String,String> accounts, resources, edges;
     long netLimit, netWeight, energyLimit, energyWeight, delay, cancel, dr, maxLock;
   }
 
   static final class Step {
-    String txID;
+    String txID, afterCharge;
     boolean accepted;
     Map<String,String> accounts, resources, edges;
   }
@@ -107,6 +111,29 @@ final class DelegationOracle {
     return r;
   }
 
+  private String priorCharge(Input in) throws Exception {
+    if (p.energyPayer == null && p.chargeMS == 0 && p.chargeEnergy == 0) {
+      return null;
+    }
+    if (p.energyPayer == null || in.signed.size() != 1 || p.chargeMS <= 0
+        || p.chargeMS >= in.parentMS || p.chargeMS % 3000 != 0 || p.chargeEnergy <= 0) {
+      throw new IllegalArgumentException("invalid prior charge");
+    }
+    timestamp = p.chargeMS;
+    try {
+      AccountCapsule payer = chain.getAccountStore().get(Hex.decode(p.energyPayer));
+      EnergyProcessor meter = new EnergyProcessor(chain.getDynamicPropertiesStore(),
+          chain.getAccountStore());
+      if (payer == null || meter.getAccountLeftEnergyFromFreeze(payer) < p.chargeEnergy
+          || !meter.useEnergy(payer, p.chargeEnergy, chain.getHeadSlot())) {
+        throw new IllegalArgumentException("unfunded prior charge");
+      }
+      return accounts.get(p.energyPayer);
+    } finally {
+      timestamp = in.parentMS;
+    }
+  }
+
   private List<List<Step>> compare(Input in) throws Exception {
     if (in.signed == null || in.signed.size() == 0 || in.signed.size() > 200 || in.stocks == null || in.stocks.size() > 64) {
       throw new IllegalArgumentException("invalid delegation controls");
@@ -118,6 +145,7 @@ final class DelegationOracle {
       accounts = new HashMap<>(p.accounts);
       resources = new HashMap<>(p.resources);
       edges = new HashMap<>(p.edges);
+      String charged = priorCharge(in);
       List<Step> steps = new ArrayList<>();
       for (String raw : in.signed) {
         TransactionCapsule signed = new TransactionCapsule(Transaction.parseFrom(Hex.decode(raw)));
@@ -131,6 +159,7 @@ final class DelegationOracle {
         }
         a.setAny(c.getParameter()).setChainBaseManager(chain).setTx(signed);
         Step s = new Step();
+        s.afterCharge = charged;
         s.txID = signed.getTransactionId().toString();
         try {
           a.validate();

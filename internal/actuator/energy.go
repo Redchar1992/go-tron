@@ -1,6 +1,9 @@
 package actuator
 
 import (
+	"errors"
+
+	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/resource"
 	"github.com/Redchar1992/go-tron/internal/state"
@@ -106,27 +109,25 @@ func lookupAccount(ctx *Context, addr []byte) *core.Account {
 	return a
 }
 
-// chargeCallerEnergy is the write-back half of EnergyProcessor.useEnergy: fold `usage`
-// staked energy into the account's decayed energy_usage average and stamp
-// latest_consume_time_for_energy with the current head slot. Called for every contract tx
-// (a zero usage still stamps the slot, matching java-tron).
-//
-// An account absent from the local store is skipped: such a caller (provider-only, in
-// mid-chain replay) had no locally-visible stake, so its usage is necessarily 0; its real
-// resource state arrives with fixture state seeding (M3.5e §4.1).
+// chargeCallerEnergy persists EnergyProcessor.useEnergy for both fee payers.
+// On a nonzero bill even a zero stake share advances the clock. Use the same
+// account window as delegation, so a later recall sees the correct remaining
+// duration (including fractional slots), not the previous window.
 func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowSlot, nowMs int64) error {
 	acct, err := ctx.State.Accounts.Get(addr)
-	if err != nil {
+	if errors.Is(err, db.ErrNotFound) {
+		// A provider-only payer in partial replay has no locally visible stake.
 		return nil
 	}
-	if acct.AccountResource == nil {
-		acct.AccountResource = &core.Account_AccountResource{}
+	if err != nil {
+		return err
 	}
-	res := acct.AccountResource
-	res.EnergyUsage = resource.IncreaseUsage(
-		res.GetEnergyUsage(), usage, res.GetLatestConsumeTimeForEnergy(), nowSlot,
-		resource.DecodedWindowSlots(res.GetEnergyWindowSize(), res.GetEnergyWindowOptimized()))
-	res.LatestConsumeTimeForEnergy = nowSlot
+	policy, err := ctx.State.Properties.ResourceWindowPolicy()
+	if err != nil {
+		return err
+	}
+	window := delegationWindow(acct, core.ResourceCode_ENERGY)
+	saveDelegationWindow(acct, core.ResourceCode_ENERGY, window.Consume(usage, nowSlot, policy))
 	acct.LatestOprationTime = nowMs
 	return ctx.State.Accounts.Put(acct)
 }

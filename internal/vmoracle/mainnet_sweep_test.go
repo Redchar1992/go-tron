@@ -102,7 +102,7 @@ func sweepJVM(t *testing.T, java *OracleClient, w World, tx Tx, goResult Executi
 	return ref
 }
 
-func (b sweepBatch) run(t *testing.T, java *OracleClient, factor, rate int64) []sweepMeasurement {
+func (b sweepBatch) run(t *testing.T, java *OracleClient, factor, rate int64, stocks map[string]Account) []sweepMeasurement {
 	t.Helper()
 	gw := b.world(t, factor, rate)
 	var jw World
@@ -126,12 +126,25 @@ func (b sweepBatch) run(t *testing.T, java *OracleClient, factor, rate int64) []
 		recipient := fmt.Sprintf("%064x", running)
 		words := map[string]string{key: word256(0), dest: recipient}
 		want := LogEntry{Address: tx.Contract, Topics: []string{eventTopic("Transfer(address,address,uint256)"), fmt.Sprintf("%064s", tx.Owner[2:]), tx.Data[8:72]}, Data: tx.Data[72:]}
+		limit := sweepPrincipal / 1_000_000 * rate / 2
+		if stocks != nil {
+			a, ok := stocks[tx.Owner]
+			if !ok || a.AcquiredDelegatedV2Energy != sweepPrincipal {
+				t.Fatal("missing recovered payer")
+			}
+			gw.Accounts[tx.Owner] = a
+			if java != nil {
+				jw.Accounts[tx.Owner] = a
+			}
+			window := resource.UsageWindow{Usage: a.EnergyUsage, LastSlot: a.LatestConsumeSlot, RawSize: a.EnergyWindowSize, Optimized: a.EnergyWindowOptimized}
+			limit = (sweepPrincipal+a.FrozenV2Energy)/1_000_000*rate/2 - window.Recovered(b.fixture.ParentHeader.Timestamp/3000, resource.WindowPolicy{Stake2: true, Scaled: true})
+		}
 		result := sweepExecution(t, gw, tx)
 		var diff []Divergence
 		diffLogs(&diff, result.Logs, []LogEntry{want})
 		// The deployed transfer returns a zero word (also #86495203/37), unlike approve.
 		if result.Result != "SUCCESS" || result.Return != word256(0) || result.EnergyUsed <= 0 || result.EnergyUsed > b.capacity ||
-			result.EnergyLimit != sweepPrincipal/1_000_000*rate/2 || result.CallerEnergyUsage != result.EnergyUsed || result.EnergyFee != 0 || result.OriginEnergyUsage != 0 ||
+			result.EnergyLimit != limit || result.CallerEnergyUsage != result.EnergyUsed || result.EnergyFee != 0 || result.OriginEnergyUsage != 0 ||
 			len(diff) != 0 || len(result.StorageWrites) != 1 || !maps.Equal(result.StorageWrites[tx.Contract], words) {
 			t.Fatalf("sweep #%d: result=%s limit=%d total=%d stake=%d fee=%d return=%s logs=%v writes=%v", c.index, result.Result, result.EnergyLimit, result.EnergyUsed, result.CallerEnergyUsage, result.EnergyFee, result.Return, diff, result.StorageWrites)
 		}
@@ -236,12 +249,13 @@ func checkSweeps(t *testing.T, java *OracleClient, revision string) {
 		ids = append(ids, c.tx.TxID)
 	}
 	factor, _ := calibrateControls(t, f.Block, f.PreState, ids, controls)
-	first := b.run(t, java, factor, 19)
-	second := b.run(t, java, factor, 20)
+	first := b.run(t, java, factor, 19, nil)
+	second := b.run(t, java, factor, 20, nil)
 	if len(first) != 62 || !slices.Equal(first, second) {
 		t.Fatal("budget changed sweep result")
 	}
 	b.boundary(t, java, factor, first[0].Paid.Total)
+	recovery := b.recovery(t, java, factor, first)
 	// Only now compare the complete held-out results and strict checkpoint
 	// write requirements. Hashing the corpus does not supply execution inputs.
 	vm, _, _, err := f.CheckpointOracles()
@@ -287,7 +301,7 @@ func checkSweeps(t *testing.T, java *OracleClient, revision string) {
 	}
 	if path := os.Getenv("GOTRON_SWEEP_REPORT"); java != nil && path != "" {
 		report := map[string]any{"blockID": f.Block.BlockID, "javaTronRevision": revision, "conditional": true, "fullBlockSignedOff": false,
-			"ordinaryScope": 72, "controlIndex": sweepControl, "grantHeight": f.Block.Number - 7, "grantSun": sweepPrincipal,
+			"priorRecovery": recovery, "ordinaryScope": 72, "controlIndex": sweepControl, "grantHeight": f.Block.Number - 7, "grantSun": sweepPrincipal,
 			"grossFloor": b.capacity, "factorBasisPoints": factor, "modeledLimits": []int64{b.capacity, 75930}, "vmMatches": first, "modeledManager": r, "modeledMetering": m.VMEnergyChecks,
 			"notVerified": []string{"historical blacklist storage and remaining quota", "historical resource parameters, recovery and fee split", "independent native parent and child"}}
 		if err := writeMeteringReport(path, report); err != nil {

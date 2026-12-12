@@ -8780,5 +8780,6 @@
     "requireKnownStorage": true
   },
   "faultPrincipalSHA256": "7af90a7675e03ef74d4951a36ae6e82891ba45ad97e4418e27313bf6e649ace0",
-  "checkpointStorageSHA256": "f3f737a6aeaac241e39435b78298699ec4b02f76e34e2833186fe664aeb74058"
+  "checkpointStorageSHA256": "f3f737a6aeaac241e39435b78298699ec4b02f76e34e2833186fe664aeb74058",
+  "energyActivitySHA256": "961543cb152a4c37d2212eeb7cb59ac4658264337259c52524ec8e2a31d8deb6"
 }

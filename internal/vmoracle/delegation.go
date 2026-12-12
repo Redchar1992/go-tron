@@ -7,6 +7,9 @@ type DelegationInput struct {
 	Stocks   []DelegationStock `json:"stocks"`
 }
 type DelegationStock struct {
+	EnergyPayer  string            `json:"energyPayer,omitempty"`
+	ChargeMS     int64             `json:"chargeMS,omitempty"`
+	ChargeEnergy int64             `json:"chargeEnergy,omitempty"`
 	Name         string            `json:"name"`
 	Accounts     map[string]string `json:"accounts"`
 	Resources    map[string]string `json:"resources"`
