@@ -42,6 +42,13 @@ func VerifyTransactionSignature(digest, signature, signer []byte) bool {
 	return err == nil && bytes.Equal(address, signer)
 }
 
+// VerifyWitnessKey is the consensus callback for declared and delegated
+// witness keys. Permit compact recovery headers as before, but never a
+// transaction-style trailing suffix on a block signature.
+func VerifyWitnessKey(digest, signature, key []byte) bool {
+	return len(signature) == 65 && VerifyTransactionSignature(digest, signature, key)
+}
+
 func transactionRecoveryID(v byte) (byte, bool) {
 	if v < 27 {
 		v += 27

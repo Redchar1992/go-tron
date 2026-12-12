@@ -32,14 +32,14 @@ func TestMainnetContractBlockHeaderAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if crypto.VerifyTransactionSignature(id, b.BlockHeader.WitnessSignature, b.BlockHeader.RawData.WitnessAddress) {
+	if crypto.VerifyWitnessKey(id, b.BlockHeader.WitnessSignature, b.BlockHeader.RawData.WitnessAddress) {
 		t.Fatal("lookup ID verified as signing digest")
 	}
 	p, err := f.ParentHeader.CapturedHeader()
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules := consensus.Rules{RequireSignature: true, VerifySignature: crypto.VerifyTransactionSignature}
+	rules := consensus.Rules{RequireSignature: true, VerifySignature: crypto.VerifyWitnessKey}
 	if err = rules.ValidateChild(&core.Block{BlockHeader: p}, b, time.Time{}); err != nil {
 		t.Fatal(err)
 	}

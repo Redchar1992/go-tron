@@ -72,6 +72,16 @@ func TestMainnetContractBlockCheckpointWitnessPermission(t *testing.T) {
 				t.Fatalf("accept=%v, want %t: %v", e == nil, tc.want, e)
 			}
 			if tc.want {
+				// Keep accepting a compact recovery header. Unlike a
+				// transaction, the witness signature must end at byte 65.
+				h.WitnessSignature[64] += 27
+				if e = m.checkCheckpointAdmission(b); e != nil {
+					t.Fatal(e)
+				}
+				h.WitnessSignature = append(h.WitnessSignature, 0)
+				if e = m.checkCheckpointAdmission(b); !errors.Is(e, consensus.ErrSignatureInvalid) {
+					t.Fatalf("accepted trailing witness byte: %v", e)
+				}
 				h.WitnessSignature = nil
 				if e = m.checkCheckpointAdmission(b); !errors.Is(e, consensus.ErrSignatureMissing) {
 					t.Fatal(e)

@@ -144,7 +144,7 @@ func (f *ContractBlockFixture) AuditHeaderAdmission(b *core.Block) (*HeaderAdmis
 		}
 	}
 	raw := b.BlockHeader.RawData
-	if err := consensus.VerifyWitnessSignature(b.BlockHeader, raw.WitnessAddress, crypto.VerifyTransactionSignature); err != nil {
+	if err := consensus.VerifyWitnessSignature(b.BlockHeader, raw.WitnessAddress, crypto.VerifyWitnessKey); err != nil {
 		return nil, fmt.Errorf("signature not verified with header's declared address (delegated authority requires parent state): %w", err)
 	}
 	digest, err := block.HeaderRawHash(raw)

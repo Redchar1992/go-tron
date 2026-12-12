@@ -37,7 +37,7 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 			key = keys[0].GetAddress() // AccountCapsule.getWitnessPermissionAddress
 		}
 	}
-	if err := consensus.VerifyWitnessSignature(h, key, crypto.VerifyTransactionSignature); err != nil {
+	if err := consensus.VerifyWitnessSignature(h, key, crypto.VerifyWitnessKey); err != nil {
 		return err
 	}
 	return nil

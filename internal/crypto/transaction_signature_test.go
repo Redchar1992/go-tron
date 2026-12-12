@@ -47,6 +47,9 @@ func TestTransactionSignatureWireShape(t *testing.T) {
 			if VerifyTransactionSignature(hash, raw[:n], signer.Address()) != (n >= 65) || !bytes.Equal(raw, original) {
 				t.Errorf("transaction length %d offset %d: wrong recovery or input modified", n, offset)
 			}
+			if VerifyWitnessKey(hash, raw[:n], signer.Address()) != (n == 65) {
+				t.Errorf("witness callback length %d offset %d", n, offset)
+			}
 			if VerifyBlockSignature(hash, raw[:n], signer.Address()) != (n == 65 && offset == 0) {
 				t.Errorf("witness length %d offset %d: changed witness policy", n, offset)
 			}
