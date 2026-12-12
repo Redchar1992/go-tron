@@ -51,7 +51,7 @@ type streamBlock struct {
 	}
 }
 
-func checkActiveWindow(t *testing.T, f *replay.ContractBlockFixture, m *holderLedger, rpc []windowEvent) {
+func checkActiveWindow(t *testing.T, f *replay.ContractBlockFixture, m *holderLedger, rpc []windowEvent, expected int) {
 	t.Helper()
 	file, err := os.Open("testdata/" + m.WindowEvidence)
 	if err != nil {
@@ -187,7 +187,7 @@ func checkActiveWindow(t *testing.T, f *replay.ContractBlockFixture, m *holderLe
 			t.Fatalf("archive response digest mismatch at %d", first)
 		}
 	}
-	if count != len(rpc) || count != 7175 {
+	if count != len(rpc) || count != expected {
 		t.Fatalf("incomplete overlap: %d/%d", count, len(rpc))
 	}
 	t.Logf("%d ordered transfers agree across RPC and archive in %d consecutive blocks; %d header IDs rehashed through the target", count, activeWindowEnd-activeWindowStart+1, len(ids))

@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 1,
+  "rpc": "https://api.trongrid.io/jsonrpc",
+  "token": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+  "topic0": "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+  "dayStart": 1790121600,
+  "anchors": [
+    {
+      "number": 86483008,
+      "blockID": "000000000527a040f982e8d6374a01bdfe3d6e37ce552adbd65ccfd0f0daee95",
+      "timestamp": 1790121339
+    },
+    {
+      "number": 86495207,
+      "blockID": "000000000527cfe7844fa0733a0b2b013a53ddce1c7297e5e541feced9960d15",
+      "timestamp": 1790157948
+    },
+    {
+      "number": 86495208,
+      "blockID": "000000000527cfe8b6a608a53f567089b3792c7124280028ca61273a5c7a4eeb",
+      "timestamp": 1790157951
+    },
+    {
+      "number": 86512008,
+      "blockID": "00000000052811888e7f1bd9f5cc434a238fb42c056c1e4108042323c95e0be3",
+      "timestamp": 1790208369
+    }
+  ],
+  "holders": [
+    {
+      "address": "TLYEcVqAjJDjmP1qPcPq8jv9YWWoBFHnvE",
+      "hex": "4173f054528f78cd75a97453e9c382b4d6cadc6fbd",
+      "opening": "3542946021",
+      "closing": "3863946021",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TLYEcVqAjJDjmP1qPcPq8jv9YWWoBFHnvE&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999"
+    },
+    {
+      "address": "TM9EMcSzxMakNQNCp2dfR5qXXgtGGM11ky",
+      "hex": "417a8eac7e694adaae33282790fa9ae7c29f461d31",
+      "opening": "8330065977",
+      "closing": "14020065977",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TM9EMcSzxMakNQNCp2dfR5qXXgtGGM11ky&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999"
+    },
+    {
+      "address": "TMnuJ7PsVbFfAGPKWshRqEfewmqyqHANYF",
+      "hex": "4181ae91cef064687175142c150af0f81ec96ad1a8",
+      "opening": "3169341937",
+      "closing": "4063341937",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TMnuJ7PsVbFfAGPKWshRqEfewmqyqHANYF&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999"
+    },
+    {
+      "address": "TP8tknWatW6q7mBTiNx1o8gCLhpKsmrsj6",
+      "hex": "41906e9050d9edaed249b7269fe8e4998f1d8261fc",
+      "opening": "111227315083",
+      "closing": "187161795083",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TP8tknWatW6q7mBTiNx1o8gCLhpKsmrsj6&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999"
+    },
+    {
+      "address": "TQJgKzdjAmyvGHoA7qKja7YHcdu5DifTJA",
+      "hex": "419d4079a93d6e0016834ec59aef38f1c0b5ebe2ff",
+      "opening": "5238979746",
+      "closing": "5559979746",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TQJgKzdjAmyvGHoA7qKja7YHcdu5DifTJA&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999"
+    },
+    {
+      "address": "TU37E3ajmhcxh6aLKa2Ks1hSKN97pFZ8j4",
+      "hex": "41c62f1b373bc941a37e3caa535564eb5a8b8141aa",
+      "opening": "53233983153",
+      "closing": "56443983153",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TU37E3ajmhcxh6aLKa2Ks1hSKN97pFZ8j4&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999"
+    },
+    {
+      "address": "TUMhjJgEAugF4aRAtoT3Qj2ru5E3K9mATT",
+      "hex": "41c9b365824675ec15e48708cd1509b655328fef52",
+      "opening": "3766010010",
+      "closing": "2308010010",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TUMhjJgEAugF4aRAtoT3Qj2ru5E3K9mATT&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999"
+    },
+    {
+      "address": "TWEhrVeFVeR2zTQWobyKpjLNjWsATaXebv",
+      "hex": "41de50d6fe9178d41855434b4856f4260394fb2de1",
+      "opening": "11192660000",
+      "closing": "513660000",
+      "source": "https://apilist.tronscanapi.com/api/account/holderToken/asset/changeBalance?accountAddress=TWEhrVeFVeR2zTQWobyKpjLNjWsATaXebv&tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&endTime=1790207999999"
+    }
+  ],
+  "ranges": [
+    {
+      "fromBlock": 86483008,
+      "toBlock": 86488007,
+      "fromCount": 0,
+      "toCount": 1
+    },
+    {
+      "fromBlock": 86488008,
+      "toBlock": 86493007,
+      "fromCount": 7,
+      "toCount": 0
+    },
+    {
+      "fromBlock": 86493008,
+      "toBlock": 86498007,
+      "fromCount": 31,
+      "toCount": 8
+    },
+    {
+      "fromBlock": 86498008,
+      "toBlock": 86503007,
+      "fromCount": 1,
+      "toCount": 2
+    },
+    {
+      "fromBlock": 86503008,
+      "toBlock": 86508007,
+      "fromCount": 0,
+      "toCount": 0
+    },
+    {
+      "fromBlock": 86508008,
+      "toBlock": 86512008,
+      "fromCount": 0,
+      "toCount": 0
+    }
+  ],
+  "rows": 43,
+  "nonTransferChecks": [
+    {
+      "name": "Transfer",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=Transfer&min_block_timestamp=1790157951000&max_block_timestamp=1790157951000&limit=2&order_by=block_timestamp%2Casc",
+      "count": 2,
+      "hasNext": true,
+      "txIDs": [
+        "8e3efb2ba844658ce649b57b5775463c579043da3b935e40b68833298d7e23f3",
+        "f8cf76ff44aa6605bbf06c3f8318fa0551bb51de822069cf794e0ca3ede0bd11"
+      ]
+    },
+    {
+      "name": "DestroyedBlackFunds",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=DestroyedBlackFunds&min_block_timestamp=1790121600000&max_block_timestamp=1790207999999&limit=200&order_by=block_timestamp%2Casc",
+      "count": 0,
+      "hasNext": false,
+      "txIDs": []
+    },
+    {
+      "name": "Issue",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=Issue&min_block_timestamp=1790121600000&max_block_timestamp=1790207999999&limit=200&order_by=block_timestamp%2Casc",
+      "count": 0,
+      "hasNext": false,
+      "txIDs": []
+    },
+    {
+      "name": "Redeem",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=Redeem&min_block_timestamp=1790121600000&max_block_timestamp=1790207999999&limit=200&order_by=block_timestamp%2Casc",
+      "count": 0,
+      "hasNext": false,
+      "txIDs": []
+    },
+    {
+      "name": "Deprecate",
+      "source": "https://api.trongrid.io/v1/contracts/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t/events?only_confirmed=true&event_name=Deprecate&min_block_timestamp=1790121600000&max_block_timestamp=1790207999999&limit=200&order_by=block_timestamp%2Casc",
+      "count": 0,
+      "hasNext": false,
+      "txIDs": []
+    }
+  ],
+  "csvSHA256": "8bda917ea4ed641dd8e69feac3f802bb7c405b924187a6b7fa4ac07c4fc7ef27",
+  "windowEvidence": "contract_block_dual_window.json.gz",
+  "windowSHA256": "9515000ecdae756e0186b1ea484b305f7a17402dd276106e7fbe39d99ad41d75"
+}

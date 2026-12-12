@@ -1,0 +1,172 @@
+{
+  "balanceNodes": [
+    "http://13.228.119.63:8090/wallet",
+    "http://18.139.193.235:8090/wallet"
+  ],
+  "cases": [
+    {
+      "balances": [
+        {
+          "balance": 309131092,
+          "block_identifier": {
+            "hash": "000000000527cfe7844fa0733a0b2b013a53ddce1c7297e5e541feced9960d15",
+            "number": 86495207
+          }
+        },
+        {
+          "balance": 309131092,
+          "block_identifier": {
+            "hash": "000000000527cfe7844fa0733a0b2b013a53ddce1c7297e5e541feced9960d15",
+            "number": 86495207
+          }
+        }
+      ],
+      "blacklist": {
+        "holder": "TP8tknWatW6q7mBTiNx1o8gCLhpKsmrsj6",
+        "query": "https://apilist.tronscanapi.com/api/stableCoin/blackList?tokenAddress=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t&blackAddress=TP8tknWatW6q7mBTiNx1o8gCLhpKsmrsj6&sort=2&direction=1&start=0&limit=20",
+        "response": {
+          "data": [],
+          "total": 0
+        }
+      },
+      "index": 55,
+      "owner": "41906e9050d9edaed249b7269fe8e4998f1d8261fc",
+      "query": {
+        "account_identifier": {
+          "address": "41906e9050d9edaed249b7269fe8e4998f1d8261fc"
+        },
+        "block_identifier": {
+          "hash": "000000000527cfe7844fa0733a0b2b013a53ddce1c7297e5e541feced9960d15",
+          "number": 86495207
+        }
+      },
+      "txID": "e9d07e252b97510bdca2325247f702c3815730fce806d67593c255f6d98cc087"
+    }
+  ],
+  "headerEvidenceSHA256": "aacbf5722b734301e6c86872f82b0e90aa79d0d2d85d8e62432310d94051efe0",
+  "membership": {
+    "precedes": [
+      {
+        "header": {
+          "accountStateRoot": "",
+          "blockID": "000000000527cfe7844fa0733a0b2b013a53ddce1c7297e5e541feced9960d15",
+          "number": 86495207,
+          "parentHash": "000000000527cfe604a6ec6a70a679be42a68664979a3807c3a5a02e5a10b150",
+          "timestamp": 1790157948000,
+          "txTrieRoot": "dc046302a6ccb97aab82634328aaffd615f4a1d109dbbb56d5115a0208ea3eb4",
+          "version": 37,
+          "witnessAddress": "41a2c342b17aa0ae86abc8191498cd4633aa33a821",
+          "witnessId": 0
+        },
+        "info": {
+          "blockNumber": 86495207,
+          "blockTimeStamp": 1790157948000,
+          "contractResult": [
+            "0000000000000000000000000000000000000000000000000000000000000000"
+          ],
+          "contract_address": "41a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "fee": 1412000,
+          "id": "9aeba5530a410ca3b5a30f9656bc44485ea58ed4b138e97516841125a5f10176",
+          "log": [
+            {
+              "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+              "data": "000000000000000000000000000000000000000000000000000000003f2e5100",
+              "topics": [
+                "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+                "000000000000000000000000906e9050d9edaed249b7269fe8e4998f1d8261fc",
+                "0000000000000000000000006d965ca22bfed53c2c92b90da0f2289f4b7d02a4"
+              ]
+            }
+          ],
+          "receipt": {
+            "energy_penalty_total": 49635,
+            "energy_usage": 64285,
+            "energy_usage_total": 64285,
+            "net_fee": 412000,
+            "result": "SUCCESS"
+          }
+        },
+        "owner": "41906e9050d9edaed249b7269fe8e4998f1d8261fc",
+        "tx": {
+          "rawDataHex": "0a02cfa72208294a3d967c804eb140b082a3958d345aae01081f12a9010a31747970652e676f6f676c65617069732e636f6d2f70726f746f636f6c2e54726967676572536d617274436f6e747261637412740a1541906e9050d9edaed249b7269fe8e4998f1d8261fc121541a614f803b6fd780986a42c78ec9c7f77e6ded13c2244a9059cbb0000000000000000000000006d965ca22bfed53c2c92b90da0f2289f4b7d02a4000000000000000000000000000000000000000000000000000000003f2e510070f2dce1ed8c34900180a3c347",
+          "ret": [
+            {
+              "contractRet": "SUCCESS",
+              "ret": ""
+            }
+          ],
+          "signatures": [
+            "9d81be0c40257f46fe12bf9e54a4d66cfc6e44eccf84f2287f9d75dcdbef4bbe342d8e0b6d12ef834201d45f266894e7e510e01e5d3b213470b41d19097497261c",
+            "942ec64d0a732adf8a50fe62a9e4ffe1a4de2c40730f2da6a130df31702212b47ac2b5f3c6c2f6a6f962d9c2e0af9f77358f15f90622805290255a9acbe9e02b1c"
+          ],
+          "txID": "9aeba5530a410ca3b5a30f9656bc44485ea58ed4b138e97516841125a5f10176"
+        }
+      }
+    ],
+    "ranges": [
+      {
+        "filter": {
+          "address": "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "fromBlock": "0x4675c1c",
+          "toBlock": "0x4675c1c",
+          "topics": [
+            [
+              "0x42e160154868087d6bfdc0ca23d96a1c1cfa32f1b72ba9ba27b69b98a0d819dc",
+              "0xd7e9ec6e6ecd65492dce6bf513cd6867560d49544421d0783ddf06e76c24470c"
+            ]
+          ]
+        },
+        "logs": [
+          {
+            "address": "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c",
+            "blockHash": "0x0000000004675c1c7ec6fd851d558b7ecc8ba3e4038276444422b954d0b4f9c4",
+            "blockNumber": "0x4675c1c",
+            "blockTimestamp": "0x6872122e",
+            "data": "0x",
+            "logIndex": "0x19",
+            "removed": false,
+            "topics": [
+              "0x42e160154868087d6bfdc0ca23d96a1c1cfa32f1b72ba9ba27b69b98a0d819dc",
+              "0x000000000000000000000000fe5f166290f25d38a59bd4ac78e5447f42f7cc34"
+            ],
+            "transactionHash": "0xc8295ff7bd54d45b491f532ff908e4e0a8253456e164994020e83ad958b8b926",
+            "transactionIndex": "0x34"
+          },
+          {
+            "address": "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c",
+            "blockHash": "0x0000000004675c1c7ec6fd851d558b7ecc8ba3e4038276444422b954d0b4f9c4",
+            "blockNumber": "0x4675c1c",
+            "blockTimestamp": "0x6872122e",
+            "data": "0x",
+            "logIndex": "0x55",
+            "removed": false,
+            "topics": [
+              "0x42e160154868087d6bfdc0ca23d96a1c1cfa32f1b72ba9ba27b69b98a0d819dc",
+              "0x00000000000000000000000043980de41555dce36e69bd1c0645c36d3cebf290"
+            ],
+            "transactionHash": "0x3f11a97662766e8438a6683f976b772ac8dddf452c6e58eeb5ca90c7be69cffb",
+            "transactionIndex": "0x15f"
+          }
+        ]
+      },
+      {
+        "filter": {
+          "address": "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "fromBlock": "0x527ceee",
+          "toBlock": "0x527cfe8",
+          "topics": [
+            [
+              "0x42e160154868087d6bfdc0ca23d96a1c1cfa32f1b72ba9ba27b69b98a0d819dc",
+              "0xd7e9ec6e6ecd65492dce6bf513cd6867560d49544421d0783ddf06e76c24470c"
+            ]
+          ]
+        },
+        "logs": []
+      }
+    ],
+    "rpc": "https://api.trongrid.io/jsonrpc"
+  },
+  "parent": "000000000527cfe7844fa0733a0b2b013a53ddce1c7297e5e541feced9960d15",
+  "schemaVersion": 1,
+  "target": "000000000527cfe8b6a608a53f567089b3792c7124280028ca61273a5c7a4eeb"
+}

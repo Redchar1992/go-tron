@@ -72,6 +72,7 @@ type measuredTransfer struct {
 	Go           meterReading  `json:"goTVM"`
 	Java         meterReading  `json:"javaTVM"`
 	Actuator     *meterReading `json:"goActuator,omitempty"`
+	MultiSignFee int64         `json:"modeledMultiSignFeeSun,omitempty"`
 	LiquidBefore *int64        `json:"modeledLiquidBeforeSun,omitempty"`
 	LiquidAfter  *int64        `json:"modeledLiquidAfterSun,omitempty"`
 	LiquidBudget *int64        `json:"liquidOnlyBudgetAfterMaxBandwidth,omitempty"`
@@ -195,10 +196,10 @@ func checkMainnetMetering(t *testing.T, java *OracleClient, revision string) {
 		event := r.Logs[0]
 		c := meteringCase{tx: tx, total: r.EnergyUsageTotal, penalty: *r.EnergyPenaltyTotal, event: LogEntry{Address: "41" + event.Address, Topics: event.Topics, Data: event.Data}}
 		plan, tracked := liquid[tx.TxID]
-		var before, units int64
+		var before, vmBalance, units int64
 		if tracked {
 			before = gw.Accounts[plan.owner].Balance
-			units, err = transferBudget(before, plan.size, plan.wirePrice, plan.energyPrice, plan.cap)
+			vmBalance, units, err = plan.beforeVM(before)
 			if err != nil || tx.Owner != plan.owner || tx.FeeLimit != plan.cap {
 				t.Fatalf("liquid funding at %d: %v", index, err)
 			}
@@ -210,16 +211,17 @@ func checkMainnetMetering(t *testing.T, java *OracleClient, revision string) {
 				if account.Balance != before {
 					t.Fatalf("inconsistent liquid carry at %d", index)
 				}
-				account.Balance -= plan.size * plan.wirePrice
+				account.Balance = vmBalance
 				w.Accounts[plan.owner] = account
 			}
 		}
 		got, ref, row := measureTransfer(t, java, gw, jw, c, "holdout")
 		if tracked {
-			after, e := transferRemainder(before, plan.size, plan.wirePrice, plan.energyPrice, units, got.EnergyUsed)
+			after, e := transferRemainder(vmBalance, plan.energyPrice, units, got.EnergyUsed)
 			if e != nil || got.EnergyFee != got.EnergyUsed*plan.energyPrice {
 				t.Fatalf("holdout %d needs %d, budget %d, fee %d: %v", index, got.EnergyUsed, units, got.EnergyFee, e)
 			}
+			row.MultiSignFee = plan.multiSignFee
 			row.LiquidBudget, row.LiquidBefore, row.LiquidAfter = &units, &before, &after
 			delete(liquid, tx.TxID)
 		}
@@ -254,9 +256,10 @@ func checkMainnetMetering(t *testing.T, java *OracleClient, revision string) {
 		}
 		t.Logf("holdout #%d: base=%d penalty=%d total=%d; %d ordered storage write(s)", index, a.Base, a.Penalty, a.Total, writes)
 	}
-	if count != len(successIDs) || count != 52 || len(liquid) != 0 {
+	if count != len(successIDs) || count != 59 || len(liquid) != 0 {
 		t.Fatal("missing cohort execution")
 	}
+	checkDualDebits(t, measurements)
 	if path := os.Getenv("GOTRON_METERING_REPORT"); java != nil && path != "" {
 		report := map[string]any{"blockNumber": f.Block.Number, "blockID": f.Block.BlockID, "javaTronRevision": revision,
 			"factorBasisPoints": factor, "factorSource": "two independent same-block transfer receipts and opcode cost difference",

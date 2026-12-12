@@ -14,9 +14,10 @@ import (
 	"slices"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/address"
-	"github.com/Redchar1992/go-tron/internal/crypto"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
 )
@@ -110,7 +111,8 @@ func checkMembership(t *testing.T, dir, manifest, manifestSHA string, f *replay.
 	}
 	defer z.Close()
 	active := manifest == "contract_block_active_holders"
-	preceding := active || manifest == "contract_block_ordered_holders"
+	dual := manifest == "contract_block_dual_holders"
+	preceding := dual || active || manifest == "contract_block_ordered_holders"
 	transfers := m.Follows
 	if preceding {
 		transfers = m.Precedes
@@ -168,16 +170,22 @@ func checkMembership(t *testing.T, dir, manifest, manifestSHA string, f *replay.
 		historicalHeader(t, w.Header)
 		r := w.Info
 		tx, err := w.Tx.BuildTx()
-		if err != nil || len(tx.GetRawData().GetContract()) != 1 || len(tx.Signature) != 1 || hex.EncodeToString(actuator.TxID(tx)) != w.Tx.TxID ||
+		if err != nil || len(tx.GetRawData().GetContract()) != 1 || hex.EncodeToString(actuator.TxID(tx)) != w.Tx.TxID ||
 			r.ID != w.Tx.TxID || r.BlockNumber == f.Block.Number || (r.BlockNumber < f.Block.Number) != preceding ||
 			r.BlockNumber != w.Header.Number || r.BlockTimeStamp != w.Header.Timestamp || r.Receipt.Result != "SUCCESS" || len(r.Log) != 1 {
 			t.Fatal("unbound independent signed transaction", err)
 		}
 		c := tx.RawData.Contract[0]
 		var op core.TriggerSmartContract
-		if c.GetType() != core.Transaction_Contract_TriggerSmartContract || c.Parameter.UnmarshalTo(&op) != nil || !crypto.VerifyTransactionSignature(actuator.TxID(tx), tx.Signature[0], op.OwnerAddress) ||
+		if c.GetType() != core.Transaction_Contract_TriggerSmartContract || c.Parameter.UnmarshalTo(&op) != nil || !transferSignaturesMatch(tx, op.OwnerAddress, dual) ||
 			hex.EncodeToString(op.OwnerAddress) != w.Owner || hex.EncodeToString(op.ContractAddress) != historicalUSDT || op.CallValue != 0 || op.CallTokenValue != 0 || len(op.Data) != 68 || hex.EncodeToString(op.Data[:4]) != "a9059cbb" {
 			t.Fatal("independent transaction does not exercise the same sender guard")
+		}
+		if dual {
+			prior := parentDualTransfer(t, f, h)
+			if w.Header.BlockID != f.Block.ParentHash || !proto.Equal(tx, prior) {
+				t.Fatal("independent two-signature transfer differs from parent body")
+			}
 		}
 		from, to, amount := w.Owner[2:], hex.EncodeToString(op.Data[16:36]), new(big.Int).SetBytes(op.Data[36:])
 		if r.Log[0].Address != historicalUSDT[2:] || !slices.Equal(r.Log[0].Topics, []string{eventTopic("Transfer(address,address,uint256)"), fmt.Sprintf("%064s", from), fmt.Sprintf("%064s", to)}) || r.Log[0].Data != hex.EncodeToString(op.Data[36:]) {
@@ -191,7 +199,7 @@ func checkMembership(t *testing.T, dir, manifest, manifestSHA string, f *replay.
 		first = min(first, r.BlockNumber)
 		last = max(last, r.BlockNumber)
 	}
-	if active {
+	if active || dual {
 		// The earlier ordered cohort already bounds the entire interval.
 		// Its first block must be at least as old as every new guard transfer.
 		const lower = 86494958

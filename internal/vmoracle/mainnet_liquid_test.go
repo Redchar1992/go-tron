@@ -11,11 +11,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
-	"github.com/Redchar1992/go-tron/internal/crypto"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
 )
@@ -31,34 +29,38 @@ type liquidCase struct {
 	}
 }
 
-// Each signed transfer has its own cap. Reserve the maximum liquid wire
-// cost before entering the VM. Use prior *executed* energy, never this
-// transaction's receipt, stake, origin subsidy or a trace-derived refund.
-func transferBudget(sun, size, wirePrice, energyPrice, cap int64) (int64, error) {
-	if sun <= 0 || wirePrice <= 0 || energyPrice <= 0 || cap <= 0 || size <= 0 || size > sun/wirePrice {
-		return 0, fmt.Errorf("unaffordable transfer bandwidth")
-	}
-	units := min(sun-size*wirePrice, cap) / energyPrice
-	if units == 0 {
-		return 0, fmt.Errorf("no liquid energy after bandwidth")
-	}
-	return units, nil
-}
-
-func transferRemainder(sun, size, wirePrice, energyPrice, budget, used int64) (int64, error) {
-	if used <= 0 || used > budget || sun <= 0 || wirePrice <= 0 || energyPrice <= 0 || size <= 0 || size > sun/wirePrice {
-		return 0, fmt.Errorf("unfunded energy consumption")
-	}
-	after := sun - size*wirePrice
-	if used > after/energyPrice {
-		return 0, fmt.Errorf("excess energy cost")
-	}
-	return after - used*energyPrice, nil
-}
-
 type transferFunding struct {
 	owner                             string
 	size, wirePrice, energyPrice, cap int64
+	multiSignFee                      int64
+}
+
+// Reserve the maximum liquid wire charge and, when applicable, one
+// multi-signature fee before applying the per-call energy cap. Divide
+// before multiplying to reject invalid/overflowing inputs.
+func (p transferFunding) beforeVM(sun int64) (balance, units int64, err error) {
+	if sun <= 0 || p.wirePrice <= 0 || p.energyPrice <= 0 || p.cap <= 0 || p.size <= 0 || p.size > sun/p.wirePrice {
+		return 0, 0, fmt.Errorf("unaffordable transfer bandwidth")
+	}
+	balance = sun - p.size*p.wirePrice
+	if p.multiSignFee < 0 || p.multiSignFee > balance {
+		return 0, 0, fmt.Errorf("unaffordable multi-signature fee")
+	}
+	balance -= p.multiSignFee
+	units = min(balance, p.cap) / p.energyPrice
+	if units == 0 {
+		return 0, 0, fmt.Errorf("no liquid energy after transaction charges")
+	}
+	return balance, units, nil
+}
+
+// Only *executed* energy reduces the balance carried to the next call.
+// Do not reserve the entire fee limit or infer a refund from a receipt.
+func transferRemainder(balance, energyPrice, budget, used int64) (int64, error) {
+	if balance < 0 || energyPrice <= 0 || used <= 0 || used > budget || used > balance/energyPrice {
+		return 0, fmt.Errorf("unfunded energy consumption")
+	}
+	return balance - used*energyPrice, nil
 }
 
 func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[string]transferFunding {
@@ -73,6 +75,7 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 			LiquidFunding, LiquidSHA256, LiquidHolderEvidence, LiquidHolderSHA256     string
 			OrderedFunding, OrderedSHA256, OrderedHolderEvidence, OrderedHolderSHA256 string
 			ActiveFunding, ActiveSHA256, ActiveHolderEvidence, ActiveHolderSHA256     string
+			DualFunding, DualSHA256, DualHolderEvidence, DualHolderSHA256             string
 		}
 	}
 	if err = json.Unmarshal(raw, &meta); err != nil {
@@ -80,6 +83,16 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 	}
 	m := meta.Source
 	result := make(map[string]transferFunding)
+	// Only the proposal-derived policy is used, not burn amounts, refunds
+	// or VM measurements from the bandwidth/receipt comparison.
+	signed, err := f.SignedBlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, policy, _, err := f.AuditBandwidth(signed)
+	if err != nil || audit == nil || policy.MultiSignFee != 1_000_000 {
+		t.Fatalf("missing parent multi-signature policy: %v", err)
+	}
 	_, history := readContractHistory(t)
 	resources := readResourceHistory(t, f)
 	for _, g := range []struct {
@@ -90,6 +103,7 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 		{"contract_block_liquid", m.LiquidFunding, m.LiquidSHA256, m.LiquidHolderEvidence, m.LiquidHolderSHA256, []int{5, 6}, 2},
 		{"contract_block_ordered", m.OrderedFunding, m.OrderedSHA256, m.OrderedHolderEvidence, m.OrderedHolderSHA256, []int{30, 254}, 29},
 		{"contract_block_active", m.ActiveFunding, m.ActiveSHA256, m.ActiveHolderEvidence, m.ActiveHolderSHA256, []int{10, 32, 40, 41, 74, 315, 468}, 17},
+		{"contract_block_dual", m.DualFunding, m.DualSHA256, m.DualHolderEvidence, m.DualHolderSHA256, []int{55}, 7},
 	} {
 		if g.filename != g.name+".json" || g.ledger != g.name+"_holders.json" {
 			t.Fatal("missing bound liquid funding companion")
@@ -99,7 +113,7 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 			t.Fatal("liquid funding digest mismatch", err)
 		}
 		prev := len(result)
-		verifyLiquidGroup(t, dir, g.name+"_holders", g.ledgerSHA, raw, f, history, resources, g.first, result)
+		verifyLiquidGroup(t, dir, g.name+"_holders", g.ledgerSHA, raw, f, history, resources, policy, g.first, result)
 		if len(result)-prev != g.count {
 			t.Fatalf("%s: wrong coverage %d", g.name, len(result)-prev)
 		}
@@ -107,7 +121,7 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 	return result
 }
 
-func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f *replay.ContractBlockFixture, history historyData, resources resourceHistory, first []int, plans map[string]transferFunding) {
+func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f *replay.ContractBlockFixture, history historyData, resources resourceHistory, policy replay.WirePolicy, first []int, plans map[string]transferFunding) {
 	t.Helper()
 	var evidence struct {
 		IndexControl                            *lifetimeControl
@@ -137,7 +151,8 @@ func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f
 	}
 	headers := map[historyID]bool{}
 	active := manifest == "contract_block_active_holders"
-	if active || manifest == "contract_block_ordered_holders" {
+	dual := manifest == "contract_block_dual_holders"
+	if active || dual || manifest == "contract_block_ordered_holders" {
 		depth := 1129
 		if active {
 			// Same token, UTC cutoff and page filter as the ordered group's
@@ -145,6 +160,10 @@ func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f
 			depth = int(block.HistoryWindow) + 1
 			if evidence.HashHistorySHA256 == "" || evidence.HashHistorySHA256 != f.HashHistorySHA256 || evidence.IndexControl != nil {
 				t.Fatal("missing extended ancestry or unexpected account index control")
+			}
+		} else if dual {
+			if evidence.IndexControl != nil || evidence.HashHistorySHA256 != "" {
+				t.Fatal("unexpected extra dual sources")
 			}
 		} else {
 			checkLifetimeControl(t, evidence.IndexControl, evidence.Cases[0].Owner, f.Block.Timestamp)
@@ -222,6 +241,9 @@ func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f
 			t.Fatalf("%d: missing or unanchored balance response", c.Index)
 		}
 		balance := *c.Balances[0].Balance
+		if dual && (c.Balances[0].Block != parent || balance != 309_131_092) {
+			t.Fatal("wrong dual payer opening balance")
+		}
 		if balance <= 0 || f.PreState.Accounts[c.Owner].Balance != balance {
 			t.Fatal("parent liquid balance is not the one used for execution")
 		}
@@ -240,7 +262,7 @@ func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f
 				continue
 			}
 			if (last < 0 && i != c.Index) || !slices.Contains(f.Scope.ContractTxIDs, tf.TxID) || plans[tf.TxID].owner != "" ||
-				cs[0].GetPermissionId() != 0 || len(tx.Signature) != 1 || !crypto.VerifyTransactionSignature(actuator.TxID(tx), tx.Signature[0], op.OwnerAddress) ||
+				!transferSignaturesMatch(tx, op.OwnerAddress, dual) ||
 				hex.EncodeToString(op.ContractAddress) != historicalUSDT || len(op.Data) != 68 || hex.EncodeToString(op.Data[:4]) != "a9059cbb" ||
 				op.CallValue != 0 || op.CallTokenValue != 0 || len(tx.RawData.Data) != 0 || tx.RawData.FeeLimit <= 0 {
 				t.Fatalf("unverified, missing or duplicate direct transfer at %d", i)
@@ -249,7 +271,11 @@ func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f
 			if err != nil || size <= 0 {
 				t.Fatal("missing billable size", err)
 			}
-			plans[tf.TxID] = transferFunding{c.Owner, int64(size), wirePrice, energyPrice, tx.RawData.FeeLimit}
+			plan := transferFunding{owner: c.Owner, size: int64(size), wirePrice: wirePrice, energyPrice: energyPrice, cap: tx.RawData.FeeLimit}
+			if len(tx.Signature) > 1 {
+				plan.multiSignFee = policy.MultiSignFee
+			}
+			plans[tf.TxID] = plan
 			last = i
 		}
 		if last < 0 {

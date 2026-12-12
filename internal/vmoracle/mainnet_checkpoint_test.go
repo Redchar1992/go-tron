@@ -35,7 +35,7 @@ func checkCheckpointStorage(t *testing.T, j *OracleClient, revision string) {
 	const contract = "41a614f803b6fd780986a42c78ec9c7f77e6ded13c"
 	a, _ := hex.DecodeString(contract)
 	terms := f.PreState.Accounts[contract]
-	if len(terms.Storage) != 76 {
+	if len(terms.Storage) != 85 {
 		t.Fatal("missing observed USDT slots")
 	}
 	slots := make([]string, 0, len(terms.Storage))

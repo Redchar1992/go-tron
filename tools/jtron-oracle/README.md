@@ -20,7 +20,11 @@ The separate `v37-permissions.json` report uses the original
 stores. It compares 556 default-account decisions, 44 boundary cases and three
 history-backed owner projections under both duplicate rules. None supplies
 a native parent state or counts as additional VM execution.
-The 52 successful holdouts, independently bounded first-op fault and 76 physical
+The common-admission probe also executes Manager.consumeMultiSignFee for
+all 556 signed transactions at a controlled post-bandwidth balance, plus
+nine balance and signature-count controls. It checks the actual native
+receipt, account debit, writes and burn, not a historical balance snapshot.
+The 59 successful holdouts, independently bounded first-op fault and 85 physical
 storage keys have separate reports under `.cache/contract-signoff/v37-{metering,faults,storage-keys}.json`.
 The two metering controls are not holdouts. The storage check verifies key derivation
 on controlled values, not native parent data or a full-block sign-off.

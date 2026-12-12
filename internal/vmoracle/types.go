@@ -36,9 +36,10 @@ type TxIndexInput struct {
 // CommonAdmissionInput carries the signed block, parent header and separate unsigned
 // boundary controls. Padding expands the control wires without bloating the oracle pipe.
 type CommonAdmissionInput struct {
-	Block    string             `json:"block"`
-	Parent   string             `json:"parent"`
-	Controls []AdmissionControl `json:"controls"`
+	MultiSignFee int64              `json:"multiSignFee"`
+	Block        string             `json:"block"`
+	Parent       string             `json:"parent"`
+	Controls     []AdmissionControl `json:"controls"`
 }
 type AdmissionControl struct {
 	Wire        string `json:"wire"`

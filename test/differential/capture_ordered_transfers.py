@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the ordered or high-activity liquid-only holdouts. Stages output outside testdata."""
+"""Rebuild the single- and two-signature liquid-only holdouts. Stages output outside testdata."""
 import argparse
 import csv
 import gzip
@@ -18,8 +18,13 @@ from capture_holder_ledger import ROOT, TOKEN, generate, lifetime_query
 from capture_transfer_funding import address58, capture
 from capture_transfer_window import corroborate
 
-FIRST = (30, 254)
-ACTIVE = (10, 32, 40, 41, 74, 315, 468)
+DUAL = (55, 114, 156, 232, 400, 499, 555)
+# First signed positions, per-owner call counts, distinct holders and signatures per transfer.
+GROUPS = {
+    "ordered": ((30, 254), [2, 27], 27, 1),
+    "active": ((10, 32, 40, 41, 74, 315, 468), [2, 2, 2, 2, 2, 5, 2], 24, 1),
+    "dual": ((DUAL[0],), [len(DUAL)], 8, 2),
+}
 CONTRACT = base58_hex(TOKEN)
 
 
@@ -44,7 +49,7 @@ def destination(data):
     return "41" + raw[16:36].hex()
 
 
-def select(block, *, active=False):
+def select(block, *, group="ordered"):
     """Use signed call arguments only, never the ret or transfer receipt."""
     def call(tx):
         ops = tx["raw_data"]["contract"]
@@ -52,7 +57,7 @@ def select(block, *, active=False):
             return {}
         return ops[0]["parameter"]["value"]
 
-    first = ACTIVE if active else FIRST
+    first, sizes, holder_count, signature_count = GROUPS[group]
     owners = [call(block["transactions"][i])["owner_address"] for i in first]
     calls, holders = [], set(owners)
     for i, tx in enumerate(block["transactions"]):
@@ -62,11 +67,13 @@ def select(block, *, active=False):
             continue
         data = op["data"]
         recipient = destination(data)
+        signatures = [bytes.fromhex(s) for s in tx["signature"]]
         if (op["contract_address"] != CONTRACT or op.get("call_value")
                 or tx["raw_data"]["contract"][0].get("Permission_id")
-                or data[30:32] != ("41" if active and i not in (468, 472) else "00")
+                or data[30:32] != ("41" if group == "active" and i not in (468, 472) else "00")
                 or op.get("call_token_value") or tx["raw_data"].get("data")
-                or len(tx["signature"]) != 1 or tx["raw_data"]["fee_limit"] <= 0
+                or len(signatures) != signature_count or len(set(signatures)) != signature_count
+                or any(len(s) != 65 for s in signatures) or tx["raw_data"]["fee_limit"] <= 0
                 or hashlib.sha256(bytes.fromhex(tx["raw_data_hex"])).hexdigest() != tx["txID"]):
             raise ValueError(f"unexpected caller action at {i}")
         amount = int(data[72:], 16)
@@ -74,10 +81,9 @@ def select(block, *, active=False):
             raise ValueError("not a distinct positive transfer")
         holders.add(recipient)
         calls.append((i, tx["txID"], owner, recipient, amount))
-    sizes = [2, 2, 2, 2, 2, 5, 2] if active else [2, 27]
     runs = [[i for i, _, src, _, _ in calls if src == a] for a in owners]
-    if (len(holders) != (24 if active else 27) or [len(run) for run in runs] != sizes
-            or tuple(run[0] for run in runs) != first):
+    if (len(holders) != holder_count or [len(run) for run in runs] != sizes
+            or tuple(run[0] for run in runs) != first or (group == "dual" and tuple(runs[0]) != DUAL)):
         raise ValueError("incomplete signed sequences")
     return calls, holders
 
@@ -152,24 +158,25 @@ def index_control(cache, holder, day):
     return dict(query=query, pageSize=5, hasNext=True, first=row, info=info, header=header)
 
 
-def build(cache, out, *, active=False):
+def build(cache, out, *, group="ordered"):
     data = ROOT / "test/differential/testdata"
     f = json.loads((data / "contract_block.json").read_bytes())
     full = cache.request("signed target", PRIMARY + "/getblockbynum", {"num": f["block"]["number"]})
     if block_fixture(full) != f["block"]:
         raise ValueError("not the signed target")
-    calls, holders = select(full, active=active)
-    label = "active" if active else "ordered"
-    name = "contract_block_" + label
+    calls, holders = select(full, group=group)
+    active = group == "active"
+    overlap = group in ("active", "dual")
+    name = "contract_block_" + group
     # Reuse the independently pinned, same-token, same-day non-transfer controls.
     shared = (data / "contract_block_liquid_holders.json").read_bytes()
     if sha(shared) != f["source"]["liquidHolderSHA256"]:
         raise ValueError("unbound event controls")
     manifest, body = generate(f, sorted(map(address58, holders)), 86483008, 86512008,
-                              1500 if active else 5000, cache, allow_first_day=True,
+                              1500 if active else 5000, cache, allow_first_day=group != "dual",
                               controls=json.loads(shared), incoming_step=4500 if active else None)
     out.mkdir(exist_ok=True, parents=True)
-    if active:
+    if overlap:
         window = corroborate(cache, holders, f["block"], body)
         companion = out / (name + "_window.json.gz")
         companion.write_bytes(gzip.compress(window, mtime=0))
@@ -179,13 +186,12 @@ def build(cache, out, *, active=False):
     ledger.with_suffix(".csv.gz").write_bytes(gzip.compress(body, mtime=0))
     recent = gzip.decompress((data / "contract_block.headers.json.gz").read_bytes())
     older = None
-    guard_from = None
+    guard_from = 86494958 if overlap else None
     if active:
         older = gzip.decompress((data / "contract_block.hash-history.json.gz").read_bytes())
-        # Reuse the wider, independently verified event filter of the earlier
-        # pair. A new preceding transfer outside it must never shorten it.
-        guard_from = 86494958
-    funding = capture(f, list(ACTIVE if active else FIRST), cache, ledger,
+    # The parent transfer for the dual signer is inside the independently
+    # covered blacklist interval; never shrink it to fit a selected sender.
+    funding = capture(f, list(GROUPS[group][0]), cache, ledger,
                       recent=recent, older=older, preceding=True, guard_from=guard_from)
     # Bind the header companions instead of duplicating thousands of headers.
     del funding["headers"]
@@ -194,16 +200,16 @@ def build(cache, out, *, active=False):
         funding["hashHistorySHA256"] = sha(older)
         # The same filter and UTC day are covered by the ordered
         # companion's independently receipt-backed account-index control.
-    else:
+    elif group == "ordered":
         funding["indexControl"] = index_control(cache, funding["cases"][0]["owner"], manifest["dayStart"])
     path = out / (name + ".json")
     path.write_text(json.dumps(funding, indent=2, sort_keys=True)+"\n")
-    f["source"].update({label+"Funding": path.name, label+"SHA256": sha(path.read_bytes()),
-                        label+"HolderEvidence": ledger.name, label+"HolderSHA256": sha(ledger.read_bytes())})
+    f["source"].update({group+"Funding": path.name, group+"SHA256": sha(path.read_bytes()),
+                        group+"HolderEvidence": ledger.name, group+"HolderSHA256": sha(ledger.read_bytes())})
     attach(f, calls, manifest, body, funding)
     f["source"]["note"] = ("Scoped history, not a native checkpoint. Opening balances are from UTC closes "
         "or closed first-day activity indexes reconciled to logs and closing balances. Transfer writes follow "
-        "signed intent. Repeated callers can afford cumulative full wire and energy costs from liquid TRX. "
+        "signed intent. Repeated callers can afford cumulative full wire, multisignature and energy costs from liquid TRX. "
         "Native resource stocks, payer splits and complete execution are not certified.")
     (out / "contract_block.json").write_text(json.dumps(f, indent=2)+"\n")
     print(len(calls), "ordered transfers;", len(holders), "holders;", manifest["rows"], "unique log positions")
@@ -214,6 +220,11 @@ if __name__ == "__main__":
     p.add_argument("--cache-dir", type=Path, default=ROOT / ".cache/ordered-transfers/raw")
     p.add_argument("--out-dir", type=Path, default=ROOT / ".cache/ordered-transfers")
     p.add_argument("--fetch", action="store_true")
-    p.add_argument("--active", action="store_true", help="seven high-activity callers and SQD overlap")
+    cohorts = p.add_mutually_exclusive_group()
+    cohorts.add_argument("--active", dest="group", action="store_const", const="active",
+                         help="seven high-activity callers and SQD overlap")
+    cohorts.add_argument("--dual", dest="group", action="store_const", const="dual",
+                         help="seven two-signature transfers from one payer")
+    p.set_defaults(group="ordered")
     args = p.parse_args()
-    build(PacedCapture(args.cache_dir, args.fetch), args.out_dir, active=args.active)
+    build(PacedCapture(args.cache_dir, args.fetch), args.out_dir, group=args.group)

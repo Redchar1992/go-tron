@@ -31,6 +31,7 @@ import org.tron.protos.Protocol;
 public final class CommonAdmissionProbe {
   public static final class Input {
     String parent, block;
+    long multiSignFee;
     List<Control> controls;
   }
   public static final class Control {
@@ -50,6 +51,8 @@ public final class CommonAdmissionProbe {
   }
   public static final class Result {
     List<Keys> keys = new ArrayList<>();
+    List<Long> multiSignCharges = new ArrayList<>();
+    List<Long> multiSignControls = new ArrayList<>();
     String blockID, parentID;
     List<Integer> childFlags = new ArrayList<>();
     List<Batch> batches = new ArrayList<>();
@@ -104,6 +107,7 @@ public final class CommonAdmissionProbe {
     result.blockID = block.getBlockId().toString();
     result.parentID = parent.getBlockId().toString();
     registerContracts();
+    MultiSignFeeProbe fees = new MultiSignFeeProbe(in.multiSignFee);
     boolean ec = CommonParameter.getInstance().isECKeyCryptoEngine();
     for (TransactionCapsule tx : block.getTransactions()) {
       Protocol.Transaction.Contract contract = tx.getInstance().getRawData().getContract(0);
@@ -122,6 +126,18 @@ public final class CommonAdmissionProbe {
         row.signers.add(Hex.toHexString(SignUtils.signatureToAddress(hash, encoded, ec)));
       }
       result.keys.add(row);
+      result.multiSignCharges.add(fees.charge(tx, in.multiSignFee));
+    }
+    // Fee-only controls: vary signature multiplicity and the
+    // post-bandwidth balance, not the original block or an admission result.
+    Protocol.Transaction sample = block.getTransactions().get(0).getInstance();
+    Protocol.Transaction.Builder count = sample.toBuilder().clearSignature();
+    for (int n = 1; n <= 3; n++) {
+      count.addSignature(sample.getSignature(0));
+      for (int delta = -1; delta <= 1; delta++) {
+        result.multiSignControls.add(fees.charge(
+            new TransactionCapsule(count.build()), in.multiSignFee + delta));
+      }
     }
     for (int mode = 0; mode < 3; ++mode) {
       Mockito.when(props.allowConsensusLogicOptimization()).thenReturn(mode != 0);

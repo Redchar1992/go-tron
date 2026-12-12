@@ -19,7 +19,7 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Block.Transactions) != 556 || len(f.Scope.ContractTxIDs) != 53 || !f.Scope.CompareBaseEnergy || !f.Scope.CompareStorage || !f.Scope.RequireKnownStorage || !f.Scope.CompareReturn || !f.Scope.CompareLogs {
+	if len(f.Block.Transactions) != 556 || len(f.Scope.ContractTxIDs) != 60 || !f.Scope.CompareBaseEnergy || !f.Scope.CompareStorage || !f.Scope.RequireKnownStorage || !f.Scope.CompareReturn || !f.Scope.CompareLogs {
 		t.Fatal("pinned transaction coverage or scope changed")
 	}
 	r, err := node.SignoffContractBlock(f)
@@ -33,13 +33,14 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 	if c == nil || c.Transactions != 556 || c.VMResults != 208 || c.Outcomes["SUCCESS"] != 201 || c.Outcomes["OUT_OF_ENERGY"] != 7 || len(c.Outcomes) != 2 {
 		t.Fatalf("unexpected bulk receipt coverage: %+v", c)
 	}
-	if r.BlockTransactions != 556 || r.ContractTxs != 208 || len(r.SkippedContractTxIDs) != 155 || r.Checked != 53 || r.Matched != 53 {
+	if r.BlockTransactions != 556 || r.ContractTxs != 208 || len(r.SkippedContractTxIDs) != 148 || r.Checked != 60 || r.Matched != 60 {
 		t.Fatalf("unexpected execution coverage: %+v", r)
 	}
 	deferFields := []string{"block:prestate"}
 	var checks []replay.BaseEnergyCheck
 	indices := append(slices.Clone(orderedTransfers), 1, 5, 6, 54, 97, 110, 125)
 	indices = append(indices, activeTransfers...)
+	indices = append(indices, dualTransfers...)
 	slices.Sort(indices)
 	// These are held-out mainnet expectations only. No receipt chooses a
 	// transfer, initializes storage, or supplies its execution budget.
@@ -74,7 +75,7 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 			missing = append(missing, read.Slot)
 		}
 	}
-	if len(r.StorageReads) != 76 || len(missing) != 0 {
+	if len(r.StorageReads) != 85 || len(missing) != 0 {
 		t.Fatalf("archive inputs changed: %+v", r.StorageReads)
 	}
 	t.Logf("block %d: 556 receipt identities; VM results %v; Manager executed %d/%d, matched=%d; %d/%d storage inputs missing; full fees unverified", r.BlockNumber, c.Outcomes, r.Checked, r.ContractTxs, r.Matched, len(missing), len(r.StorageReads))
@@ -107,6 +108,7 @@ func TestMainnetContractBlockNeedsEarlierSenderWrites(t *testing.T) {
 	}{
 		{1, []int{54, 97}},
 		{315, []int{347, 444, 461, 501}},
+		{55, []int{114, 156, 232, 400, 499, 555}},
 	} {
 		t.Run(fmt.Sprintf("omit_%d", tc.first), func(t *testing.T) {
 			f, err := replay.LoadContractBlock("testdata/contract_block.json")
@@ -121,7 +123,7 @@ func TestMainnetContractBlockNeedsEarlierSenderWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r.Checked != 52 || r.Matched != 52-len(tc.later) || len(r.Divergences) != len(tc.later) {
+			if r.Checked != 59 || r.Matched != 59-len(tc.later) || len(r.Divergences) != len(tc.later) {
 				t.Fatalf("dropped predecessor falsely signed off: %+v", r)
 			}
 			for i, d := range r.Divergences {
@@ -153,7 +155,7 @@ func TestMainnetContractBlockNeedsEarlierRecipientWrites(t *testing.T) {
 			energy = energy || d.Field == "baseEnergy" && d.Got == "29650" && d.Want == "14650"
 		}
 	}
-	if !energy || !storage || r.Checked != 52 {
+	if !energy || !storage || r.Checked != 59 {
 		t.Fatalf("lost recipient dependency: energy=%t storage=%t checked=%d", energy, storage, r.Checked)
 	}
 }
@@ -196,7 +198,7 @@ func TestMainnetContractBlockOrderedDepletion(t *testing.T) {
 				changed = true
 			}
 		}
-		if r.Checked != 53 || (r.Matched == 53) != (delta == 0) || failed != (delta < 0) || changed != (delta != 0) {
+		if r.Checked != 60 || (r.Matched == 60) != (delta == 0) || failed != (delta < 0) || changed != (delta != 0) {
 			t.Fatalf("delta=%d checked=%d matched=%d failed=%t changed=%t", delta, r.Checked, r.Matched, failed, changed)
 		}
 		t.Logf("sender delta %+d: matched %d/%d, final result mismatch=%t, final write mismatch=%t", delta, r.Matched, r.Checked, failed, changed)

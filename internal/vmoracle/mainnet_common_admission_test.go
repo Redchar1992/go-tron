@@ -183,7 +183,10 @@ func checkCommonAdmission(t *testing.T, java *OracleClient) {
 	sizes := 0
 	minGap, maxGap := int64(math.MaxInt64), int64(0)
 	examples := admissionExamples(t, head)
-	in := CommonAdmissionInput{Block: wire(b), Parent: wire(h)}
+	if policy.MultiSignFee != 1_000_000 || policy.AllowBlackHoleOptimization != 1 {
+		t.Fatal("unexpected multi-signature fee or burn rule")
+	}
+	in := CommonAdmissionInput{Block: wire(b), Parent: wire(h), MultiSignFee: policy.MultiSignFee}
 	for _, ex := range examples {
 		tx := proto.CloneOf(ex.tx)
 		c := AdmissionControl{DataBytes: len(tx.RawData.Data)}
@@ -233,10 +236,11 @@ func checkCommonAdmission(t *testing.T, java *OracleClient) {
 		return
 	}
 	var native struct {
-		BlockID, ParentID string
-		Keys              []recoveredKeys
-		Batches           []admissionBatch
-		ChildFlags        []int
+		BlockID, ParentID                   string
+		Keys                                []recoveredKeys
+		MultiSignCharges, MultiSignControls []int64
+		Batches                             []admissionBatch
+		ChildFlags                          []int
 	}
 	if err = java.roundTrip(Request{Method: "commonAdmission", CommonAdmission: &in}, &native); err != nil {
 		t.Fatal(err)
@@ -253,6 +257,26 @@ func checkCommonAdmission(t *testing.T, java *OracleClient) {
 		}
 	}
 	t.Log("v37: 556 payers and permission IDs, 563 signing keys matched in wire order")
+	fee := policy.MultiSignFee
+	if len(native.MultiSignCharges) != len(b.Transactions) ||
+		!slices.Equal(native.MultiSignControls, []int64{0, 0, 0, -1, fee, fee, -1, fee, fee}) {
+		t.Fatalf("native multi-signature count/threshold mismatch: %d decisions, %v", len(native.MultiSignCharges), native.MultiSignControls)
+	}
+	var charged []int
+	for i, tx := range b.Transactions {
+		var want int64
+		if len(tx.Signature) > 1 {
+			charged = append(charged, i)
+			want = fee
+		}
+		if native.MultiSignCharges[i] != want {
+			t.Fatalf("native multi-signature fee at %d: %d, want %d", i, native.MultiSignCharges[i], want)
+		}
+	}
+	if !slices.Equal(charged, []int{55, 114, 156, 232, 400, 499, 555}) {
+		t.Fatalf("unexpected levy positions %v", charged)
+	}
+	t.Logf("v37 Manager.consumeMultiSignFee: 556 controlled charges, %d SUN at %v, 9 count/balance controls", fee, charged)
 	counts := []int{}
 	var sensitive []map[string]any
 	afterMaintenance := map[string]bool{}
@@ -277,19 +301,22 @@ func checkCommonAdmission(t *testing.T, java *OracleClient) {
 	}
 	if path := os.Getenv("GOTRON_COMMON_ADMISSION_REPORT"); path != "" {
 		if err = writeMeteringReport(path, map[string]any{
-			"referenceRevision":             historicalV37Revision,
-			"blockHeight":                   f.Block.Number,
-			"blockID":                       native.BlockID,
-			"parentID":                      native.ParentID,
-			"parentTimestampMS":             head,
-			"proposalEvidenceSHA256":        f.BandwidthEvidenceSHA256,
-			"consensusLogicOptimization":    policy.ConsensusLogicOptimization,
-			"modes":                         []string{"legacy-control", "optimized-normal-slot", "optimized-post-maintenance-slot"},
-			"matchedTransactionKeys":        native.Keys,
-			"matchedSignatureCount":         563,
-			"historicalPermissionsVerified": false,
-			"matchedAcceptedCounts":         counts,
-			"referenceHeaderSlotsNormalAndPostMaintenance":       []int64{native.Batches[1].ChildSlot, native.Batches[2].ChildSlot},
+			"referenceRevision":                            historicalV37Revision,
+			"blockHeight":                                  f.Block.Number,
+			"blockID":                                      native.BlockID,
+			"parentID":                                     native.ParentID,
+			"parentTimestampMS":                            head,
+			"proposalEvidenceSHA256":                       f.BandwidthEvidenceSHA256,
+			"consensusLogicOptimization":                   policy.ConsensusLogicOptimization,
+			"modes":                                        []string{"legacy-control", "optimized-normal-slot", "optimized-post-maintenance-slot"},
+			"matchedTransactionKeys":                       native.Keys,
+			"matchedSignatureCount":                        563,
+			"controlledMultiSignChargesSun":                native.MultiSignCharges,
+			"controlledMultiSignBoundariesSun":             native.MultiSignControls,
+			"multiSignChargeScope":                         "Manager.consumeMultiSignFee: controlled post-bandwidth balance. Boundaries in signature count order (1..3), then fee-1, fee, fee+1. -1 denotes insufficient funds. Not historical payer state.",
+			"historicalPermissionsVerified":                false,
+			"matchedAcceptedCounts":                        counts,
+			"referenceHeaderSlotsNormalAndPostMaintenance": []int64{native.Batches[1].ChildSlot, native.Batches[2].ChildSlot},
 			"referenceAcceptsHeaderTimeNormalAndPostMaintenance": []bool{native.Batches[1].ChildTimeAdmissible, native.Batches[2].ChildTimeAdmissible},
 			"postMaintenanceOnlyRejections":                      sensitive,
 			"maintenanceBoundaryChildFlags":                      native.ChildFlags,
