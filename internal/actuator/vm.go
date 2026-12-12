@@ -200,9 +200,21 @@ func (a vmActuator) Execute(ctx *Context) error {
 		sdb.AddBalance(contractAddr, value)
 	}
 
-	// Resolve the TVM fork gates from the block's header version (not the hardcoded
-	// latest preset) so historical blocks replay with the exact gate set they ran under.
-	evm := tvm.NewEVM(sdb, blockCtx, tvm.VMConfigForVersion(blockCtx.Version))
+	// Proposal parameter 76 controls PUSH0. An explicit zero overrides the version
+	// preset. A checkpoint fails on a missing native property; only a local
+	// world with no stored switch falls back to its diagnostic preset.
+	cfg := tvm.VMConfigForVersion(blockCtx.Version)
+	shanghai, ok, err := ctx.State.Properties.GetInt64([]byte("ALLOW_TVM_SHANGHAI"))
+	if err != nil {
+		return fmt.Errorf("actuator: Shanghai switch: %w", err)
+	}
+	if ok {
+		if shanghai != 0 && shanghai != 1 {
+			return fmt.Errorf("actuator: invalid ALLOW_TVM_SHANGHAI %d", shanghai)
+		}
+		cfg.AllowShanghai = shanghai == 1
+	}
+	evm := tvm.NewEVM(sdb, blockCtx, cfg)
 	evm.SetRootTxID(ctx.TxID)
 	params, err := ctx.State.Properties.DynamicEnergy()
 	if err != nil {

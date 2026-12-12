@@ -79,6 +79,12 @@ func checkSettlementRollback(t *testing.T, p replay.BlockFixture, pb, cb *core.B
 		if e = m.PushBlock(cb); e == nil || !strings.Contains(e.Error(), "BLOCK_FILLED_SLOTS_INDEX 128") || !o.scannedWitnesses || m.Head().Num != p.Number || len(o.writes) != 0 || m.db.Depth() != 0 {
 			t.Fatalf("late failure not revoked: %v", e)
 		}
+		historyAddr, _ := hex.DecodeString("410000f90827f1c53a10cb7a02335b175320002935")
+		var slot [32]byte
+		binary.BigEndian.PutUint64(slot[24:], 6438)
+		if old, ok, e := m.state.Storage.Get(historyAddr, slot); e != nil || !ok || !bytes.Equal(old[:], bytes.Repeat([]byte{0xa5}, 32)) {
+			t.Fatalf("system hash write survived rejection: %x %v", old, e)
+		}
 		addr := pb.BlockHeader.RawData.WitnessAddress
 		a, e := m.state.Accounts.Get(addr)
 		if e != nil || a.Allowance != 31 {

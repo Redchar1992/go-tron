@@ -50,6 +50,8 @@ public final class JtronOracleMain {
           output.println(gson.toJson(org.tron.core.db.RewardProbe.run(request.rewards)));
         } else if (request != null && "txIndex".equals(request.method)) {
           output.println(gson.toJson(org.tron.core.db.TransactionIndexProbe.run(request.txIndex)));
+        } else if (request != null && "historyHash".equals(request.method)) {
+          output.println(gson.toJson(HistoryHashProbe.run(request.historyHash)));
         } else if (request != null && "headers".equals(request.method)) {
           output.println(gson.toJson(org.tron.core.db.HeaderAdmissionProbe.run(request.headers)));
         } else if (request != null && "delegation".equals(request.method)) {

@@ -54,6 +54,40 @@ responses and two solid target responses. Rebuild from those raw files with
 `python3 -B test/differential/capture_recent_headers.py --cache-dir <raw-directory> --out <file>`
 (no network without `--fetch`). VM coverage remains **7/208**, not 556/556.
 
+### TIP-2935 system history before transaction zero
+
+The SHA-256-bound history companion adds **7,063** older header projections to
+the 1,129 above. Rehash the complete parent-linked interval **#86487016–86495207**.
+If the system contract was installed, block #86495208 replaces the oldest
+ID (#86487016) with the full parent ID (#86495207) at **6438** =
+`(86495208 - 1) % 8191`. This is not the two-byte TAPOS index. Each window
+digest hashes 8,191 consecutive 32-byte IDs in **slot order**, not height order.
+
+The pinned v37 oracle gets the header inputs and signed target, not Go's
+predicted keys or values. It calls the original `HistoryBlockHashUtil.deploy`
+and `write` with controlled backing stores, first exercising a collision,
+then checking 8,192 writes, the 8,191 physical keys, both window digests and
+the one overwrite. The deployed 83-byte getter runs in both VMs at offsets
+-8192, -8191, -8190, -1, 0 and +1 from the target height. Reading the parent
+costs 173 Energy. Its `PUSH0` (2 Energy) obeys native `ALLOW_TVM_SHANGHAI`
+in the strict path; a version preset alone is only a diagnostic approximation.
+
+Proposal 107 and two **later** FullNode identity observations do not prove
+installation. Strict replay reads the native `BLOCK_HASH_HISTORY_INSTALLED`
+marker. Explicit absence or zero disables the write; an uncaptured portable
+point fails. The installed path checks metadata and runtime, writes inside the
+revocable block session before transaction zero and charges no transaction for
+the write. This target's additional window check requires installation, checks the
+native Shanghai and Prague switches against governance, and reads **all**
+native parent and Go child rows; an independent child, if supplied,
+must agree too. Never infer missing storage from the header projections.
+
+Use `make capture-hash-history` for opt-in recapture or
+`python3 -B test/differential/capture_hash_history.py --cache-dir <raw-directory> --out <file>`
+for offline rebuilding. See `.cache/contract-signoff/v37-hash-history.json`
+after `make oracle-target-v37`. The header evidence and controlled system actions
+are not historical database reads, a state root or additional VM transactions.
+
 ### Historical producer rotation (not an election replay)
 
 The parent-linked archive has no missing 3-second slots in this interval.
@@ -588,9 +622,10 @@ without independent evidence, the global state root, transaction authorization o
 - The offline acceptance control pairs the **real #86495207 header and body** with explicitly
   controlled balances, a different two-transaction child and an independent child database.
   The first payer exhausts the shared free pool; the next VM payer burns the full wire fee.
-  It compares 54 keys, including the active-witness order, parent admission policy,
+  It compares 59 keys, including the active-witness order, parent admission policy,
   PUBLIC_NET_USAGE/TIME, fee stocks, witness permission, transaction inclusion,
-  recent rings, the full candidate range, rewards, slots and solid height.
+  recent rings, the full candidate range, rewards, slots, solid height and
+  one synthetic history overwrite (not a full-window native comparison).
   It also checks late rejection rollback, portable replay, independent
   end-state mismatch, and rejection of the actual 556-transaction target against those
   fabricated balances. Original JVM `Storage` also checks the sixteen known USDT slot positions

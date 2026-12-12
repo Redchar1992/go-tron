@@ -15,6 +15,12 @@ import (
 	"github.com/Redchar1992/go-tron/internal/resource"
 )
 
+// HistoryInput carries real headers from the ring predecessor through the parent.
+type HistoryInput struct {
+	Block   string   `json:"block"`
+	Headers []string `json:"headers"`
+}
+
 // HeaderInput carries exact protobuf wires for native TAPOS and signature checks.
 type HeaderInput struct {
 	Rotation  bool     `json:"rotation,omitempty"`
@@ -42,6 +48,7 @@ type AdmissionControl struct {
 
 // Request is one NDJSON control or execution request.
 type Request struct {
+	HistoryHash     *HistoryInput         `json:"historyHash,omitempty"`
 	Rewards         *RewardInput          `json:"rewards,omitempty"`
 	CommonAdmission *CommonAdmissionInput `json:"commonAdmission,omitempty"`
 	TxIndex         *TxIndexInput         `json:"txIndex,omitempty"`

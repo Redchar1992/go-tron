@@ -129,6 +129,7 @@ func buildTable() {
 	reg(MSIZE, opMsize, constGas(gasBase), 0, 1)
 	reg(GAS, opGas, constGas(gasBase), 0, 1)
 	reg(JUMPDEST, opJumpdest, constGas(gasSpecial), 0, 0)
+	reg(PUSH0, opZeroWord, constGas(gasBase), 0, 1)
 
 	// 0x60–0x7f — PUSH1..PUSH32.
 	for n := 0; n <= 31; n++ {
@@ -172,6 +173,7 @@ func buildTable() {
 	// Hardfork/TIP gates: each opcode below faults as invalid until its flag is set.
 	gate := func(op OpCode, fn func(VMConfig) bool) { t[op].enabled = fn }
 	constantinople := func(c VMConfig) bool { return c.AllowConstantinople }
+	gate(PUSH0, func(c VMConfig) bool { return c.AllowShanghai })
 	gate(SHL, constantinople)
 	gate(SHR, constantinople)
 	gate(SAR, constantinople)

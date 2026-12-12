@@ -5,7 +5,7 @@ package tvm
 // era. The zero VMConfig is "pre-everything" (only the original TRON opcode set).
 
 // LatestVMConfig enables every implemented hardfork gate — current mainnet behavior
-// (TransferTrc10 + Constantinople + Solidity059 + Istanbul + London), plus the 63/64
+// (TransferTrc10 + Constantinople + Solidity059 + Istanbul + London + Shanghai), plus the 63/64
 // energy forwarding and the modern memory-cost surcharge.
 func LatestVMConfig() VMConfig {
 	return VMConfig{
@@ -15,6 +15,7 @@ func LatestVMConfig() VMConfig {
 		AllowSolidity059:    true,
 		AllowIstanbul:       true,
 		AllowLondon:         true,
+		AllowShanghai:       true,
 	}
 }
 
@@ -26,13 +27,10 @@ func ConstantinopleVMConfig() VMConfig {
 
 // Mainnet TVM fork activation versions.
 //
-// A TRON block header carries a `version` (BlockHeaderRaw.version). That version IS the
-// authoritative fork key: java-tron gates every TVM feature by block version via
-// ForkController.pass(ForkBlockVersionEnum.VERSION_X), and an SR only produces a block at
-// version V once that fork has passed — so a block of version V has every feature whose
-// activation version is <= V. We key on version rather than height/timestamp because
-// java-tron's actual activation timing depends on the 80%-SR-upgrade stat (a runtime fact
-// not derivable from height); the enum's hardForkTime is only a lower bound.
+// These version presets approximate committee activation for a diagnostic
+// run without native state. ProposalUtil's minimum version permits a proposal;
+// it does not prove the proposal passed. In particular, the actuator reads
+// ALLOW_TVM_SHANGHAI from the native state for strict checkpoint execution.
 //
 // Sources (local java-tron):
 //
@@ -45,6 +43,7 @@ const (
 	verIstanbul       = 19 // VERSION_4_1     ProposalUtil.java:337 (ALLOW_TVM_ISTANBUL)
 	verLondon         = 23 // VERSION_4_4     ProposalUtil.java:528 (ALLOW_TVM_LONDON)
 	verCompatibleEvm  = 23 // VERSION_4_4     ProposalUtil.java:539 (ALLOW_TVM_COMPATIBLE_EVM -> Forward6364)
+	verShanghai       = 28 // VERSION_4_7_2: minimum proposal version, NOT a proof of activation
 	verHigherCPULimit = 24 // VERSION_4_5     ProposalUtil.java:550 (ALLOW_HIGHER_LIMIT... -> !LegacyMemCost)
 
 	// LatestForkVersion is the newest ForkBlockVersionEnum value we model
@@ -52,9 +51,8 @@ const (
 	LatestForkVersion = 35
 )
 
-// VMConfigForVersion returns the TVM hardfork gates active for a mainnet block of the
-// given header version, matching java-tron's per-version proposal gating (see the version
-// constants above). Version 0 (pre-everything) yields the original TRON opcode set only.
+// VMConfigForVersion returns a version preset, not a property snapshot.
+// Version 0 yields only the original TRON opcode set.
 func VMConfigForVersion(version int32) VMConfig {
 	on := func(v int) bool { return int(version) >= v }
 	return VMConfig{
@@ -63,6 +61,7 @@ func VMConfigForVersion(version int32) VMConfig {
 		AllowSolidity059:    on(verSolidity059),
 		AllowIstanbul:       on(verIstanbul),
 		AllowLondon:         on(verLondon),
+		AllowShanghai:       on(verShanghai),
 		Forward6364:         on(verCompatibleEvm),
 		// LegacyMemCost is the PRE-HigherLimit memory cost; the surcharge turns on with it.
 		LegacyMemCost: !on(verHigherCPULimit),

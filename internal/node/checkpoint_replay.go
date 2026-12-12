@@ -371,6 +371,13 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 		}
 		settlement.ProductionWindowsMatched = true
 	}
+	if a := r.HeaderAdmission; a != nil && a.HashHistory != nil {
+		base := state.New(db.NewDatabase(overlay))
+		if err := verifyHistoryWindow(base, m.state, settlement.HashHistory, a.HashHistory); err != nil {
+			return r, err
+		}
+		r.ParentReadKeys = len(overlay.read)
+	}
 	r.ParentLinked = true
 	r.NativeHeaderAdmission = true
 	r.AcceptedTransactions = len(b.Transactions)

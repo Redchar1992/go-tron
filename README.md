@@ -40,6 +40,10 @@ Strict replay checks the producer's turn against the parent's native
 permission, and every signed TAPOS reference against the native `recent-block`
 table. The 27-seat rotation independently inferred from earlier mainnet headers
 is compared with the parent row, never used to replace it.
+Before transaction zero the strict path uses the native installation marker to
+gate the [TIP-2935 parent-ID write](SCOPE.md#tip-2935-system-history-before-transaction-zero).
+For this target a separate 8,192-header proof checks the overwritten ID and both
+8,191-word windows. It **never fills missing storage**.
 Before charging each transaction the strict replay checks the native `trans` table for its raw-data hash.
 Included transactions (even VM failures) post their block height. The optional child also checks
 all inclusion rows and the ordered `recent-transaction` ring capsule, not just VM receipts.

@@ -53,6 +53,8 @@ type OptimizedFeeProjection struct {
 }
 
 type WirePolicy struct {
+	AllowTvmShanghai           int64 `json:"allowTvmShanghai"`
+	AllowTvmPrague             int64 `json:"allowTvmPrague"`
 	WitnessPayPerBlock         int64 `json:"witnessPayPerBlock"`
 	Witness127PayPerBlock      int64 `json:"witness127PayPerBlock"`
 	ChangeDelegation           int64 `json:"changeDelegation"`
@@ -157,7 +159,13 @@ func readBoundEvidence(path, suffix, digest string, dst any) error {
 // approved, expired changes, in activation order. Refuse ambiguity at a maintenance boundary.
 func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
 	p := WirePolicy{WitnessPayPerBlock: 32_000_000, Witness127PayPerBlock: 16_000_000, FreeNetLimit: bandwidth.DefaultFreeNetLimit, BytePrice: 10, CreatePrice: 100000, CreateRate: 1, MultiSignFee: 1000000, EnergyPrice: 10}
-	fields := map[int64]*int64{2: &p.CreatePrice, 3: &p.BytePrice, 5: &p.WitnessPayPerBlock, 30: &p.ChangeDelegation, 31: &p.Witness127PayPerBlock, 7: &p.ActivationFee, 8: &p.CreateRate, 11: &p.EnergyPrice, 23: &p.MultiSignFee, 48: &p.AllowTransactionFeePool, 49: &p.AllowBlackHoleOptimization, 61: &p.FreeNetLimit, 68: &p.MemoFee, 70: &p.UnfreezeDelayDays, 77: &p.AllowCancelAllUnfreezeV2, 88: &p.ConsensusLogicOptimization}
+	fields := map[int64]*int64{
+		2: &p.CreatePrice, 3: &p.BytePrice, 5: &p.WitnessPayPerBlock, 7: &p.ActivationFee,
+		8: &p.CreateRate, 11: &p.EnergyPrice, 23: &p.MultiSignFee, 30: &p.ChangeDelegation,
+		31: &p.Witness127PayPerBlock, 48: &p.AllowTransactionFeePool, 49: &p.AllowBlackHoleOptimization,
+		61: &p.FreeNetLimit, 68: &p.MemoFee, 70: &p.UnfreezeDelayDays, 76: &p.AllowTvmShanghai,
+		77: &p.AllowCancelAllUnfreezeV2, 88: &p.ConsensusLogicOptimization, 95: &p.AllowTvmPrague,
+	}
 	last := map[int64]int64{}
 	var created int64
 	if len(h.Proposals) < 2 {
@@ -192,6 +200,9 @@ func (h *wireEvidence) policy(parent *BlockFixture) (WirePolicy, error) {
 				return p, fmt.Errorf("invalid resource window proposal %d", r.ID)
 			}
 			last[v.Key] = r.Expires
+			if (v.Key == 76 || v.Key == 95) && v.Value != 1 {
+				return p, fmt.Errorf("invalid TVM gate proposal %d", r.ID)
+			}
 			if v.Key == 30 && v.Value > 1 {
 				return p, fmt.Errorf("invalid delegation reward proposal %d", r.ID)
 			}

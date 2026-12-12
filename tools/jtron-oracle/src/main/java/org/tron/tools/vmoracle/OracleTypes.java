@@ -10,7 +10,13 @@ final class OracleTypes {
   private OracleTypes() {
   }
 
+  static final class HistoryInput {
+    String block;
+    java.util.List<String> headers;
+  }
+
   static final class Request {
+    HistoryInput historyHash;
     org.tron.core.db.RewardProbe.Input rewards;
     String method;
     org.tron.core.db.CommonAdmissionProbe.Input commonAdmission;

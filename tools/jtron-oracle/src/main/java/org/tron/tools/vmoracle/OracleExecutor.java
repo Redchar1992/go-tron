@@ -147,7 +147,7 @@ final class OracleExecutor {
     VMConfig.initAllowTvmFreezeV2(0);
     VMConfig.initAllowOptimizedReturnValueOfChainId(0);
     VMConfig.initAllowDynamicEnergy(0);
-    VMConfig.initAllowTvmShangHai(0);
+    VMConfig.initAllowTvmShangHai(on(version, 28));
     VMConfig.initAllowEnergyAdjustment(0);
     VMConfig.initAllowStrictMath(0);
     VMConfig.initAllowTvmCancun(0);

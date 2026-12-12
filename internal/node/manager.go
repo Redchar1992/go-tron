@@ -998,6 +998,14 @@ func (m *Manager) processBlock(b *core.Block) error {
 			}
 		}
 	}
+	var history *CheckpointHistoryWrite
+	if m.checkpointAdmission {
+		var err error
+		history, err = m.writeCheckpointHistory(hdr)
+		if err != nil {
+			return fmt.Errorf("block %d TIP-2935: %w", hdr.Number, err)
+		}
+	}
 	for i, tx := range b.GetTransactions() {
 		if m.replayFilter != nil && !m.replayFilter(tx) {
 			continue
@@ -1143,6 +1151,7 @@ func (m *Manager) processBlock(b *core.Block) error {
 		return fmt.Errorf("manager: block %d header timestamp: %w", block.Number(b), err)
 	}
 	if settlement != nil && m.settlementSink != nil {
+		settlement.HashHistory = history
 		m.settlementSink(settlement)
 	}
 	if m.receiptSink != nil && len(receipts) > 0 {

@@ -317,6 +317,11 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 			name = " ALLOW_SAME_TOKEN_NAME"
 		}
 		b, e := s.raw("properties", []byte(name))
+		// HistoryBlockHashUtil deploy may have skipped an occupied address.
+		// An explicit missing marker means off; an uncaptured point is unknown.
+		if name == "BLOCK_HASH_HISTORY_INSTALLED" && errors.Is(e, db.ErrNotFound) {
+			return nil, e
+		}
 		if e != nil {
 			return nil, fmt.Errorf("required historical property %s: %v", name, e)
 		}

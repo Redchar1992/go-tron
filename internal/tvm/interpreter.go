@@ -45,6 +45,7 @@ type VMConfig struct {
 	AllowSolidity059    bool // ISCONTRACT
 	AllowIstanbul       bool // CHAINID, SELFBALANCE
 	AllowLondon         bool // BASEFEE (not yet implemented)
+	AllowShanghai       bool // PUSH0 (proposal parameter 76)
 
 	// AllowShieldedTRC20Transaction gates the shielded-TRC-20 precompiles (0x1000001..4).
 	// It is proposal #39, DISABLED by default and off on mainnet & a from-genesis chain, so

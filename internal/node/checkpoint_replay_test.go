@@ -267,6 +267,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 		s.add("properties", []byte(k), n64(v))
 	}
 	seedSettlementControl(t, s, pb, wit, declared)
+	historyControl(t, s, false, pid)
 	for _, x := range []*core.Account{{Address: a, Balance: 2_000_000, FreeNetUsage: 80, LatestConsumeFreeTime: p.Timestamp/3000 - 14_400}, {Address: b}, {Address: c, Type: core.AccountType_Contract}} {
 		s.add("account", x.Address, enc(t, x))
 	}
@@ -297,6 +298,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	checkInclusionPropertyControls(t, fixture, s)
 	checkFeeParentInputs(t, fixture, s)
 	saveStores(t, parentDir, s)
+	checkHistoryFirstCall(t, p, pb, cb, parentDir, signer)
 	// Separate negative control: allow the authentic target's slot and producer,
 	// but still omit its TAPOS rows. Neither parent state is historical.
 	realParent := maps.Clone(s)
@@ -333,6 +335,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	saveStores(t, realParentDir, realParent)
 	storeAnchor(t, s, cb)
 	finishSettlementControl(t, s, cb, wit, declared)
+	historyControl(t, s, true, pid)
 	s.add("properties", []byte("state_flag"), []byte{0, 0, 0, 0}) // the child is not a maintenance block
 	seedFeeControl(s, 73+2*wireUnits[1]+6600, 41+2*wireUnits[1], 29)
 	s.add("recent-block", id[6:8], id[8:16])
@@ -428,6 +431,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if err = json.Unmarshal(pack["points"], &points); err != nil {
 		t.Fatal(err)
 	}
+	checkHistoryPortable(t, fixture, r, s, pack, points)
 	checkRewardReadSet(t, fixture, pack, points)
 	delete(points, "account:"+hex.EncodeToString(b))
 	pack["points"], _ = json.Marshal(points)

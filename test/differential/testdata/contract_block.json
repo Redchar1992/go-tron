@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "hashHistorySHA256": "4c694ba563ac09ab52e5ae0eac8a9a9b65f41a46bc2e20f5e0b0656be3fe569d",
   "headerEvidenceSHA256": "aacbf5722b734301e6c86872f82b0e90aa79d0d2d85d8e62432310d94051efe0",
   "delegationEvidenceSHA256": "a1c97d536bf4042d3ddb5e923288c451ef1e6f686542641f4bdd867674b15b5e",
   "assetBandwidthSHA256": "f1c17c4fbcf03d3ac18dec4b2fe27cfb684cac07d81af11efd4a816aa4f95e8c",

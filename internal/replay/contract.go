@@ -16,6 +16,8 @@ import (
 // parent-anchored account and resource snapshots. A passing comparison is not proof that
 // all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
+	HashHistorySHA256        string `json:"hashHistorySHA256,omitempty"`
+	hashHistory              *hashHistoryEvidence
 	HeaderEvidenceSHA256     string `json:"headerEvidenceSHA256,omitempty"`
 	WitnessSignature         string `json:"witnessSignature,omitempty"` // standalone checkpoints without the two-source companion
 	headers                  *headerEvidence
@@ -132,6 +134,15 @@ func LoadContractBlock(path string) (*ContractBlockFixture, error) {
 	}
 	if f.Receipts == nil {
 		f.Receipts = map[string]Receipt{}
+	}
+	if f.HashHistorySHA256 != "" {
+		if f.HeaderEvidenceSHA256 == "" || f.BandwidthEvidenceSHA256 == "" {
+			return nil, fmt.Errorf("history window requires both signed ancestry and policy")
+		}
+		f.hashHistory = new(hashHistoryEvidence)
+		if err := readBoundEvidence(path, ".hash-history.json.gz", f.HashHistorySHA256, f.hashHistory); err != nil {
+			return nil, err
+		}
 	}
 	if f.HeaderEvidenceSHA256 != "" {
 		f.headers = new(headerEvidence)

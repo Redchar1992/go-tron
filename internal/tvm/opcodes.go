@@ -82,6 +82,7 @@ const (
 	MSIZE    OpCode = 0x59
 	GAS      OpCode = 0x5a
 	JUMPDEST OpCode = 0x5b
+	PUSH0    OpCode = 0x5f
 
 	// 0x60–0x7f — PUSH1..PUSH32.
 	PUSH1  OpCode = 0x60
