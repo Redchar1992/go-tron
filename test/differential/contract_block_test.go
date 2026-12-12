@@ -8,6 +8,7 @@ import (
 
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/node"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
 )
 
@@ -18,7 +19,7 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Block.Transactions) != 556 || len(f.Scope.ContractTxIDs) != 36 || !f.Scope.CompareBaseEnergy || !f.Scope.CompareStorage || !f.Scope.RequireKnownStorage || !f.Scope.CompareReturn || !f.Scope.CompareLogs {
+	if len(f.Block.Transactions) != 556 || len(f.Scope.ContractTxIDs) != 53 || !f.Scope.CompareBaseEnergy || !f.Scope.CompareStorage || !f.Scope.RequireKnownStorage || !f.Scope.CompareReturn || !f.Scope.CompareLogs {
 		t.Fatal("pinned transaction coverage or scope changed")
 	}
 	r, err := node.SignoffContractBlock(f)
@@ -32,16 +33,17 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 	if c == nil || c.Transactions != 556 || c.VMResults != 208 || c.Outcomes["SUCCESS"] != 201 || c.Outcomes["OUT_OF_ENERGY"] != 7 || len(c.Outcomes) != 2 {
 		t.Fatalf("unexpected bulk receipt coverage: %+v", c)
 	}
-	if r.BlockTransactions != 556 || r.ContractTxs != 208 || len(r.SkippedContractTxIDs) != 172 || r.Checked != 36 || r.Matched != 36 {
+	if r.BlockTransactions != 556 || r.ContractTxs != 208 || len(r.SkippedContractTxIDs) != 155 || r.Checked != 53 || r.Matched != 53 {
 		t.Fatalf("unexpected execution coverage: %+v", r)
 	}
 	deferFields := []string{"block:prestate"}
 	var checks []replay.BaseEnergyCheck
 	indices := append(slices.Clone(orderedTransfers), 1, 5, 6, 54, 97, 110, 125)
+	indices = append(indices, activeTransfers...)
 	slices.Sort(indices)
 	// These are held-out mainnet expectations only. No receipt chooses a
 	// transfer, initializes storage, or supplies its execution budget.
-	zeroRecipients := []int{5, 97, 254, 272, 295, 316, 317, 354, 356, 357, 359, 361, 377, 380, 396, 401, 402, 410}
+	zeroRecipients := []int{5, 10, 40, 41, 77, 97, 254, 272, 295, 316, 317, 347, 354, 356, 357, 359, 361, 377, 380, 396, 401, 402, 410, 444, 461, 468, 472}
 	for i, index := range indices {
 		id := f.Block.Transactions[index].TxID
 		if id != f.Scope.ContractTxIDs[i] {
@@ -72,7 +74,7 @@ func TestMainnetContractBlockSignoff(t *testing.T) {
 			missing = append(missing, read.Slot)
 		}
 	}
-	if len(r.StorageReads) != 45 || len(missing) != 0 {
+	if len(r.StorageReads) != 76 || len(missing) != 0 {
 		t.Fatalf("archive inputs changed: %+v", r.StorageReads)
 	}
 	t.Logf("block %d: 556 receipt identities; VM results %v; Manager executed %d/%d, matched=%d; %d/%d storage inputs missing; full fees unverified", r.BlockNumber, c.Outcomes, r.Checked, r.ContractTxs, r.Matched, len(missing), len(r.StorageReads))
@@ -99,24 +101,35 @@ func TestMainnetContractBlockRejectsUnknownZero(t *testing.T) {
 }
 
 func TestMainnetContractBlockNeedsEarlierSenderWrites(t *testing.T) {
-	f, err := replay.LoadContractBlock("testdata/contract_block.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Deleting the first transfer but keeping the same parent must break both
-	// subsequent post-balances, not the independent callers.
-	f.Scope.ContractTxIDs = f.Scope.ContractTxIDs[1:]
-	r, err := node.SignoffContractBlock(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Checked != 35 || r.Matched != 33 || len(r.Divergences) != 2 {
-		t.Fatalf("dropped predecessor falsely signed off: %+v", r)
-	}
-	for i, d := range r.Divergences {
-		if d.TxID != f.Block.Transactions[[]int{54, 97}[i]].TxID || d.Field != "storageWrites" {
-			t.Fatalf("want a sender-state mismatch, got %+v", d)
-		}
+	for _, tc := range []struct {
+		first int
+		later []int
+	}{
+		{1, []int{54, 97}},
+		{315, []int{347, 444, 461, 501}},
+	} {
+		t.Run(fmt.Sprintf("omit_%d", tc.first), func(t *testing.T) {
+			f, err := replay.LoadContractBlock("testdata/contract_block.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Deleting the first transfer but keeping the same parent must break all
+			// subsequent post-balances, not the independent callers.
+			first := f.Block.Transactions[tc.first].TxID
+			f.Scope.ContractTxIDs = slices.DeleteFunc(f.Scope.ContractTxIDs, func(id string) bool { return id == first })
+			r, err := node.SignoffContractBlock(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Checked != 52 || r.Matched != 52-len(tc.later) || len(r.Divergences) != len(tc.later) {
+				t.Fatalf("dropped predecessor falsely signed off: %+v", r)
+			}
+			for i, d := range r.Divergences {
+				if d.TxID != f.Block.Transactions[tc.later[i]].TxID || d.Field != "storageWrites" {
+					t.Fatalf("want a sender-state mismatch, got %+v", d)
+				}
+			}
+		})
 	}
 }
 
@@ -140,7 +153,7 @@ func TestMainnetContractBlockNeedsEarlierRecipientWrites(t *testing.T) {
 			energy = energy || d.Field == "baseEnergy" && d.Got == "29650" && d.Want == "14650"
 		}
 	}
-	if !energy || !storage || r.Checked != 35 {
+	if !energy || !storage || r.Checked != 52 {
 		t.Fatalf("lost recipient dependency: energy=%t storage=%t checked=%d", energy, storage, r.Checked)
 	}
 }
@@ -183,9 +196,40 @@ func TestMainnetContractBlockOrderedDepletion(t *testing.T) {
 				changed = true
 			}
 		}
-		if r.Checked != 36 || (r.Matched == 36) != (delta == 0) || failed != (delta < 0) || changed != (delta != 0) {
+		if r.Checked != 53 || (r.Matched == 53) != (delta == 0) || failed != (delta < 0) || changed != (delta != 0) {
 			t.Fatalf("delta=%d checked=%d matched=%d failed=%t changed=%t", delta, r.Checked, r.Matched, failed, changed)
 		}
 		t.Logf("sender delta %+d: matched %d/%d, final result mismatch=%t, final write mismatch=%t", delta, r.Matched, r.Checked, failed, changed)
+	}
+}
+
+// #10 is a first-day destination with a signed 0x41 prefix. The explicit
+// zero is required at the 20-byte mapping key, not at a 21-byte pseudo-key.
+func TestMainnetContractBlockPrefixedRecipientNeedsKnownZero(t *testing.T) {
+	f, err := replay.LoadContractBlock("testdata/contract_block.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.Block.Transactions[10].BuildTx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var op core.TriggerSmartContract
+	if err := tx.RawData.Contract[0].Parameter.UnmarshalTo(&op); err != nil || len(op.Data) != 68 || op.Data[15] != 0x41 {
+		t.Fatalf("expected original prefixed address: %v", err)
+	}
+	recipient, err := address.FromBytes(op.Data[15:36])
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := holderSlot(recipient)
+	storage := f.PreState.Accounts[fmt.Sprintf("%x", op.ContractAddress)].Storage
+	if storage[key] != strings.Repeat("0", 64) {
+		t.Fatal("missing explicit parent zero")
+	}
+	delete(storage, key)
+	r, err := node.SignoffContractBlock(f)
+	if err == nil || !strings.Contains(err.Error(), key) || r == nil || r.PreStateAnchorMatched || r.Matched != 0 {
+		t.Fatalf("unknown recipient slot: result=%v error=%v", r, err)
 	}
 }

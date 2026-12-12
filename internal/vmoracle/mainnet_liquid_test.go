@@ -72,6 +72,7 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 		Source struct {
 			LiquidFunding, LiquidSHA256, LiquidHolderEvidence, LiquidHolderSHA256     string
 			OrderedFunding, OrderedSHA256, OrderedHolderEvidence, OrderedHolderSHA256 string
+			ActiveFunding, ActiveSHA256, ActiveHolderEvidence, ActiveHolderSHA256     string
 		}
 	}
 	if err = json.Unmarshal(raw, &meta); err != nil {
@@ -88,6 +89,7 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 	}{
 		{"contract_block_liquid", m.LiquidFunding, m.LiquidSHA256, m.LiquidHolderEvidence, m.LiquidHolderSHA256, []int{5, 6}, 2},
 		{"contract_block_ordered", m.OrderedFunding, m.OrderedSHA256, m.OrderedHolderEvidence, m.OrderedHolderSHA256, []int{30, 254}, 29},
+		{"contract_block_active", m.ActiveFunding, m.ActiveSHA256, m.ActiveHolderEvidence, m.ActiveHolderSHA256, []int{10, 32, 40, 41, 74, 315, 468}, 17},
 	} {
 		if g.filename != g.name+".json" || g.ledger != g.name+"_holders.json" {
 			t.Fatal("missing bound liquid funding companion")
@@ -108,14 +110,14 @@ func verifiedLiquidTransfers(t *testing.T, f *replay.ContractBlockFixture) map[s
 func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f *replay.ContractBlockFixture, history historyData, resources resourceHistory, first []int, plans map[string]transferFunding) {
 	t.Helper()
 	var evidence struct {
-		IndexControl         *lifetimeControl
-		HeaderEvidenceSHA256 string
-		SchemaVersion        int
-		Parent, Target       string
-		BalanceNodes         []string
-		Headers              []replay.BlockFixture
-		Cases                []liquidCase
-		Membership           membershipEvidence
+		IndexControl                            *lifetimeControl
+		HeaderEvidenceSHA256, HashHistorySHA256 string
+		SchemaVersion                           int
+		Parent, Target                          string
+		BalanceNodes                            []string
+		Headers                                 []replay.BlockFixture
+		Cases                                   []liquidCase
+		Membership                              membershipEvidence
 	}
 	if err := json.Unmarshal(raw, &evidence); err != nil || evidence.SchemaVersion != 1 ||
 		evidence.Parent != f.ParentHeader.BlockID || evidence.Target != f.Block.BlockID ||
@@ -134,19 +136,30 @@ func verifyLiquidGroup(t *testing.T, dir, manifest, digest string, raw []byte, f
 		t.Fatal("balance/trace anchor mismatch")
 	}
 	headers := map[historyID]bool{}
-	if manifest == "contract_block_ordered_holders" {
-		checkLifetimeControl(t, evidence.IndexControl, evidence.Cases[0].Owner, f.Block.Timestamp)
+	active := manifest == "contract_block_active_holders"
+	if active || manifest == "contract_block_ordered_holders" {
+		depth := 1129
+		if active {
+			// Same token, UTC cutoff and page filter as the ordered group's
+			// lifetime positive control. Use the whole linked interval for #468.
+			depth = int(block.HistoryWindow) + 1
+			if evidence.HashHistorySHA256 == "" || evidence.HashHistorySHA256 != f.HashHistorySHA256 || evidence.IndexControl != nil {
+				t.Fatal("missing extended ancestry or unexpected account index control")
+			}
+		} else {
+			checkLifetimeControl(t, evidence.IndexControl, evidence.Cases[0].Owner, f.Block.Timestamp)
+		}
 		// Some last-change records predate the short walk. Reuse the
 		// authenticated ancestry, not a later block-index lookup.
 		if len(evidence.Headers) != 0 || evidence.HeaderEvidenceSHA256 == "" || evidence.HeaderEvidenceSHA256 != f.HeaderEvidenceSHA256 {
 			t.Fatal("unbound ordered header archive")
 		}
 		linked, err := f.HistoryHeaders()
-		if err != nil || len(linked) < 1129 {
+		if err != nil || len(linked) < depth {
 			t.Fatal("missing linked header interval", err)
 		}
 		next := parent
-		for i := len(linked) - 1; i >= len(linked)-1129; i-- {
+		for i := len(linked) - 1; i >= len(linked)-depth; i-- {
 			raw := linked[i].RawData
 			id, e := block.IDFromHeaderRaw(raw)
 			if e != nil || raw.Number != next.Number || hex.EncodeToString(id) != next.Hash {

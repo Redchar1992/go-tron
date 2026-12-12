@@ -55,6 +55,8 @@ type holderLedger struct {
 	Anchors                       []ledgerAnchor
 	Holders                       []holderStatement
 	Ranges                        []ledgerRange
+	IncomingRanges                []ledgerRange
+	WindowEvidence, WindowSHA256  string
 }
 
 func uintAmount(t *testing.T, s string) *big.Int {
@@ -125,7 +127,10 @@ func confirmedTransfers(t *testing.T, f *replay.ContractBlockFixture, receipts m
 // indirect calls. The two daily closes and per-call writes never come from a VM run.
 var orderedTransfers = []int{30, 254, 270, 272, 295, 316, 317, 354, 355, 356, 357, 359, 361, 377, 380, 381, 382, 387, 388, 389, 396, 398, 401, 402, 403, 404, 407, 409, 410}
 
+var activeTransfers = []int{10, 31, 32, 40, 41, 68, 74, 77, 93, 99, 315, 347, 444, 461, 468, 472, 501}
+
 func TestMainnetContractBlockHolderLedger(t *testing.T) {
+	t.Run("high activity", func(t *testing.T) { checkHolderLedger(t, "contract_block_active_holders", activeTransfers) })
 	t.Run("ordered liquid callers", func(t *testing.T) { checkHolderLedger(t, "contract_block_ordered_holders", orderedTransfers) })
 	t.Run("shared sender", func(t *testing.T) { checkHolderLedger(t, "contract_block_holders", []int{1, 54, 97}) })
 	t.Run("liquid callers", func(t *testing.T) { checkHolderLedger(t, "contract_block_liquid_holders", []int{5, 6}) })
@@ -150,6 +155,13 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 	holderCount, firstDayCount := 4, 0
 	if basename == "contract_block_ordered_holders" {
 		holderCount, firstDayCount = 27, 6
+	}
+	active := basename == "contract_block_active_holders"
+	if active {
+		holderCount, firstDayCount = 24, 4
+		if len(m.Ranges) != 20 || len(m.IncomingRanges) != 7 || m.WindowEvidence != "contract_block_active_window.json.gz" || len(m.WindowSHA256) != 64 {
+			t.Fatal("incomplete independent high-activity coverage")
+		}
 	}
 	if m.SchemaVersion != 1 || f.PreState == nil || f.ParentHeader == nil || len(m.Anchors) != 4 || len(m.Holders) != holderCount || len(m.Ranges) == 0 || m.Topic0 != topic || m.RPC != "https://api.trongrid.io/jsonrpc" {
 		t.Fatal("missing ledger metadata")
@@ -202,7 +214,8 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 	}
 	next := first.Number
 	for _, r := range m.Ranges {
-		if r.FromBlock != next || r.ToBlock < r.FromBlock || r.FromCount < 0 || r.ToCount < 0 {
+		if r.FromBlock != next || r.ToBlock < r.FromBlock || r.ToBlock-r.FromBlock >= 5000 || r.FromCount < 0 || r.ToCount < 0 ||
+			active && (r.ToBlock != min(last.Number, next+1499) || r.FromCount >= 10000) {
 			t.Fatal("incomplete ledger range")
 		}
 		next = r.ToBlock + 1
@@ -279,6 +292,7 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 	var prevBlock string
 	rangeCounts := make([][2]int64, len(m.Ranges))
 	var indices []int
+	var overlap []windowEvent
 	for {
 		row, err := rows.Read()
 		if err == io.EOF {
@@ -307,6 +321,9 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 		}
 		if slots[from] == "" && slots[to] == "" {
 			t.Fatal("unrelated Transfer in holder ledger")
+		}
+		if active && activeWindowStart <= n && n <= activeWindowEnd {
+			overlap = append(overlap, windowEvent{n, ts, bid, ti, row[5], from, to, row[8]})
 		}
 		if ts < m.DayStart+day {
 			for _, a := range []string{from, to} {
@@ -367,6 +384,21 @@ func checkHolderLedger(t *testing.T, basename string, wantIndices []int) {
 		if rangeCounts[i] != [2]int64{r.FromCount, r.ToCount} {
 			t.Fatalf("log coverage mismatch at %d", r.FromBlock)
 		}
+	}
+	if active {
+		// Check the independent inbound query counts before deduplication.
+		// Each closed 4,500-block window covers up to three outbound windows.
+		for i, r := range m.IncomingRanges {
+			lo := first.Number + int64(i)*4500
+			var hits int64
+			for _, pair := range rangeCounts[i*3 : min(i*3+3, len(rangeCounts))] {
+				hits += pair[1]
+			}
+			if r.FromBlock != lo || r.ToBlock != min(last.Number, lo+4499) || r.ToCount >= 10000 || r.ToCount != hits {
+				t.Fatal("unbound incoming window", i)
+			}
+		}
+		checkActiveWindow(t, f, &m, overlap)
 	}
 	for _, missing := range initial {
 		if len(missing) != 0 {

@@ -1,7 +1,6 @@
 package vmoracle
 
 import (
-	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/csv"
@@ -110,22 +109,51 @@ func checkMembership(t *testing.T, dir, manifest, manifestSHA string, f *replay.
 		t.Fatal(err)
 	}
 	defer z.Close()
-	raw, err = io.ReadAll(io.LimitReader(z, 16<<20))
-	if err != nil || len(raw) >= 16<<20 || fmt.Sprintf("%x", sha256.Sum256(raw)) != meta.CSVSHA256 {
-		t.Fatal("unbound liquid Transfer rows")
-	}
-	rows, err := csv.NewReader(bytes.NewReader(raw)).ReadAll()
-	if err != nil || len(rows) < 2 || len(rows[0]) != 9 {
-		t.Fatal("malformed independent log ledger", err)
-	}
-
-	preceding := manifest == "contract_block_ordered_holders"
+	active := manifest == "contract_block_active_holders"
+	preceding := active || manifest == "contract_block_ordered_holders"
 	transfers := m.Follows
 	if preceding {
 		transfers = m.Precedes
 	}
 	if m.RPC != "https://api.trongrid.io/jsonrpc" || len(transfers) != len(cases) || len(m.Follows)+len(m.Precedes) != len(cases) {
 		t.Fatal("missing independent sender guard interval")
+	}
+	// Stream the busy-day CSV, hashing all rows but retaining only the
+	// independent guard transactions. Refuse truncated input and extra hits.
+	limit := int64(16 << 20)
+	if active {
+		limit = 64 << 20
+	}
+	input := &io.LimitedReader{R: z, N: limit}
+	digest := sha256.New()
+	reader := csv.NewReader(io.TeeReader(input, digest))
+	reader.FieldsPerRecord = 9
+	reader.ReuseRecord = true
+	header, err := reader.Read()
+	if err != nil || !slices.Equal(header, []string{"height", "timestampSeconds", "blockID", "transactionIndex", "logIndex", "txID", "from", "to", "rawAmount"}) {
+		t.Fatal("malformed independent log ledger", err)
+	}
+	matches := make(map[string][]string)
+	for _, w := range transfers {
+		matches[w.Tx.TxID] = nil
+	}
+	for {
+		row, e := reader.Read()
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			t.Fatal("unreadable independent log", e)
+		}
+		if prior, need := matches[row[5]]; need {
+			if prior != nil {
+				t.Fatal("duplicate independent transfer")
+			}
+			matches[row[5]] = slices.Clone(row)
+		}
+	}
+	if input.N == 0 || hex.EncodeToString(digest.Sum(nil)) != meta.CSVSHA256 {
+		t.Fatal("unbound or oversized liquid Transfer rows")
 	}
 	want := map[string]bool{}
 	for _, c := range cases {
@@ -155,18 +183,22 @@ func checkMembership(t *testing.T, dir, manifest, manifestSHA string, f *replay.
 		if r.Log[0].Address != historicalUSDT[2:] || !slices.Equal(r.Log[0].Topics, []string{eventTopic("Transfer(address,address,uint256)"), fmt.Sprintf("%064s", from), fmt.Sprintf("%064s", to)}) || r.Log[0].Data != hex.EncodeToString(op.Data[36:]) {
 			t.Fatal("independent receipt does not confirm signed transfer")
 		}
-		matches := 0
-		for _, row := range rows[1:] {
-			if row[5] == r.ID && row[0] == fmt.Sprint(r.BlockNumber) && row[1] == fmt.Sprint(r.BlockTimeStamp/1000) && row[2] == w.Header.BlockID &&
-				row[6] == from && row[7] == to && row[8] == amount.String() {
-				matches++
-			}
-		}
-		if matches != 1 {
+		row := matches[r.ID]
+		if row == nil || row[0] != fmt.Sprint(r.BlockNumber) || row[1] != fmt.Sprint(r.BlockTimeStamp/1000) ||
+			row[2] != w.Header.BlockID || row[6] != from || row[7] != to || row[8] != amount.String() {
 			t.Fatal("independent receipt not corroborated by independent holder ledger")
 		}
 		first = min(first, r.BlockNumber)
 		last = max(last, r.BlockNumber)
+	}
+	if active {
+		// The earlier ordered cohort already bounds the entire interval.
+		// Its first block must be at least as old as every new guard transfer.
+		const lower = 86494958
+		if first < lower {
+			t.Fatal("active caller precedes covered blacklist interval")
+		}
+		first = lower
 	}
 	if len(want) != 0 || len(m.Ranges) < 2 || last-first > 30000 {
 		t.Fatal("missing guard interval or positive control")

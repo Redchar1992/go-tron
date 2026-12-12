@@ -15,7 +15,7 @@ Its top-level transaction table is `prepareAndGetTable(false)`, not the constant
 The v37 common-admission report includes all 556 transaction IDs, payers,
 permission IDs and 563 recovered signing addresses in wire order. It compares
 keys via the original transaction decoder, not historical weights or thresholds.
-The 35 successful holdouts, independently bounded first-op fault and 45 physical
+The 52 successful holdouts, independently bounded first-op fault and 76 physical
 storage keys have separate reports under `.cache/contract-signoff/v37-{metering,faults,storage-keys}.json`.
 The two metering controls are not holdouts. The storage check verifies key derivation
 on controlled values, not native parent data or a full-block sign-off.

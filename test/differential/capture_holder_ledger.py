@@ -208,7 +208,46 @@ def reconcile_first_day(holder, transfers, rows, end):
         raise ValueError("first-day history and Transfer logs disagree")
 
 
-def generate(f, holders58, first, last, step, cache, *, allow_first_day=False, controls=None):
+def transfer_pages(cache, token, holders, first, last, step, incoming_step):
+    """Query a denser outgoing stream separately from incoming transfers.
+    Count each direction before deduplication. A transfer between two watched
+    accounts must occur at the same position in *both* responses."""
+    if first > last or not 1 <= step <= 5000 or not 1 <= incoming_step <= 5000:
+        raise ValueError("invalid transfer window")
+    topics = sorted("0x" + "0" * 24 + x for x in holders)
+    parts = [dict(fromBlock=n, toBlock=min(n+step-1, last), fromCount=0, toCount=0)
+             for n in range(first, last+1, step)]
+    rows, incoming, both = {}, [], set()
+    for direction, span, query in (("from", step, ["0x"+TRANSFER, topics]),
+                                   ("to", incoming_step, ["0x"+TRANSFER, None, topics])):
+        for start in range(first, last+1, span):
+            end = min(last, start+span-1)
+            filt = dict(fromBlock=hex(start), toBlock=hex(end), address="0x"+token, topics=query)
+            page = cache.rpc("eth_getLogs", [filt])
+            if not isinstance(page, list) or len(page) >= 10000:
+                raise ValueError("missing or potentially truncated log response")
+            if direction == "to":
+                incoming.append(dict(fromBlock=start, toBlock=end, toCount=len(page)))
+            for item in page:
+                row = parse_log(item, start, end, token, holders, direction)
+                pos = row[0], row[4]
+                if pos in rows:
+                    if direction != "to" or pos not in both or rows[pos] != row:
+                        raise ValueError("duplicate or contradictory global log index")
+                    both.remove(pos)
+                else:
+                    if row[6] in holders and row[7] in holders:
+                        if direction == "to":
+                            raise ValueError("missing outbound copy of watched transfer")
+                        both.add(pos)
+                    rows[pos] = row
+                parts[(row[0]-first)//step][direction+"Count"] += 1
+    if both:
+        raise ValueError("missing inbound copy of watched transfer")
+    return rows, parts, incoming
+
+
+def generate(f, holders58, first, last, step, cache, *, allow_first_day=False, controls=None, incoming_step=None):
     b = f["block"]
     height, day = b["number"], b["timestamp"] // (DAY * 1000) * DAY
     if not first < height - 1 < height < last or not 1 <= step <= 5000:
@@ -217,7 +256,6 @@ def generate(f, holders58, first, last, step, cache, *, allow_first_day=False, c
     holders = {base58_hex(a)[2:]: a for a in holders58}
     if not holders or len(holders) != len(holders58):
         raise ValueError("missing or duplicate holder")
-    topics = sorted("0x" + "0" * 24 + x for x in holders)
 
     anchors = []
     for n in (first, height - 1, height, last):
@@ -256,27 +294,8 @@ def generate(f, holders58, first, last, step, cache, *, allow_first_day=False, c
         statements.append({"address": base58, "hex": "41" + addr, "opening": str(opening),
                            "closing": str(raw_amount(close[0]["balance"])), "source": url, **proof})
 
-    all_rows, parts = {}, []
-    for start in range(first, last + 1, step):
-        end = min(last, start + step - 1)
-        part = {"fromBlock": start, "toBlock": end}
-        for direction, query in (("from", ["0x" + TRANSFER, topics]), ("to", ["0x" + TRANSFER, None, topics])):
-            filt = {"fromBlock": hex(start), "toBlock": hex(end), "address": "0x" + token, "topics": query}
-            rows = cache.rpc("eth_getLogs", [filt])
-            if not isinstance(rows, list) or len(rows) >= 10000:
-                raise ValueError("missing or potentially truncated log response")
-            positions = set()
-            for item in rows:
-                row = parse_log(item, start, end, token, holders, direction)
-                pos = (row[0], row[4])
-                # One transfer may appear in both directions. Multiple logs
-                # from the same transaction must keep their separate positions.
-                if pos in positions or (pos in all_rows and all_rows[pos] != row):
-                    raise ValueError("duplicate or contradictory global log index")
-                positions.add(pos)
-                all_rows[pos] = row
-            part[direction + "Count"] = len(rows)
-        parts.append(part)
+    all_rows, parts, incoming = transfer_pages(cache, token, holders, first, last, step,
+                                                step if incoming_step is None else incoming_step)
 
     csvbuf = io.StringIO(newline="")
     out = csv.writer(csvbuf, lineterminator="\n")
@@ -310,6 +329,8 @@ def generate(f, holders58, first, last, step, cache, *, allow_first_day=False, c
     manifest = {"schemaVersion": 1, "rpc": RPC, "token": TOKEN, "topic0": TRANSFER, "dayStart": day,
                 "anchors": anchors, "holders": statements, "ranges": parts, "rows": len(all_rows),
                 "nonTransferChecks": checks, "csvSHA256": hashlib.sha256(body).hexdigest()}
+    if incoming_step is not None:
+        manifest["incomingRanges"] = incoming
     return manifest, body
 
 

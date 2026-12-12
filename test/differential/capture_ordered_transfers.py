@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the two ordered liquid-only holdouts. Stages output outside testdata."""
+"""Rebuild the ordered or high-activity liquid-only holdouts. Stages output outside testdata."""
 import argparse
 import csv
 import gzip
@@ -16,9 +16,10 @@ from capture_contract_corpus import base58_hex
 from capture_contract_history import Capture, PRIMARY
 from capture_holder_ledger import ROOT, TOKEN, generate, lifetime_query
 from capture_transfer_funding import address58, capture
+from capture_transfer_window import corroborate
 
 FIRST = (30, 254)
-NAME = "contract_block_ordered"
+ACTIVE = (10, 32, 40, 41, 74, 315, 468)
 CONTRACT = base58_hex(TOKEN)
 
 
@@ -33,7 +34,17 @@ class PacedCapture(Capture):
         return super().fetch_bytes(url, body)
 
 
-def select(block):
+def destination(data):
+    """The signed word contains 20 address bytes, optionally preceded by 41.
+    Decode for lookup only. The original 68 bytes remain the VM input."""
+    raw = bytes.fromhex(data)
+    if (len(raw) != 68 or raw.hex() != data or raw[:4].hex() != "a9059cbb"
+            or raw[4:15] != bytes(11) or raw[15] not in (0, 0x41)):
+        raise ValueError("not a supported transfer address word")
+    return "41" + raw[16:36].hex()
+
+
+def select(block, *, active=False):
     """Use signed call arguments only, never the ret or transfer receipt."""
     def call(tx):
         ops = tx["raw_data"]["contract"]
@@ -41,7 +52,8 @@ def select(block):
             return {}
         return ops[0]["parameter"]["value"]
 
-    owners = [call(block["transactions"][i])["owner_address"] for i in FIRST]
+    first = ACTIVE if active else FIRST
+    owners = [call(block["transactions"][i])["owner_address"] for i in first]
     calls, holders = [], set(owners)
     for i, tx in enumerate(block["transactions"]):
         op = call(tx)
@@ -49,18 +61,23 @@ def select(block):
         if owner not in owners:
             continue
         data = op["data"]
-        if (op["contract_address"] != CONTRACT or len(data) != 136
-                or not data.startswith("a9059cbb" + "0"*24) or op.get("call_value")
+        recipient = destination(data)
+        if (op["contract_address"] != CONTRACT or op.get("call_value")
+                or tx["raw_data"]["contract"][0].get("Permission_id")
+                or data[30:32] != ("41" if active and i not in (468, 472) else "00")
                 or op.get("call_token_value") or tx["raw_data"].get("data")
                 or len(tx["signature"]) != 1 or tx["raw_data"]["fee_limit"] <= 0
                 or hashlib.sha256(bytes.fromhex(tx["raw_data_hex"])).hexdigest() != tx["txID"]):
             raise ValueError(f"unexpected caller action at {i}")
-        recipient, amount = "41" + data[32:72], int(data[72:], 16)
+        amount = int(data[72:], 16)
         if recipient in owners or amount == 0:
             raise ValueError("not a distinct positive transfer")
         holders.add(recipient)
         calls.append((i, tx["txID"], owner, recipient, amount))
-    if len(holders) != 27 or [sum(c[2] == a for c in calls) for a in owners] != [2, 27]:
+    sizes = [2, 2, 2, 2, 2, 5, 2] if active else [2, 27]
+    runs = [[i for i, _, src, _, _ in calls if src == a] for a in owners]
+    if (len(holders) != (24 if active else 27) or [len(run) for run in runs] != sizes
+            or tuple(run[0] for run in runs) != first):
         raise ValueError("incomplete signed sequences")
     return calls, holders
 
@@ -82,7 +99,7 @@ def attach(f, calls, manifest, body, funding):
     """Compute parent words by the prefix; post-write expectations by signed intent."""
     balances = {s["hex"]: int(s["opening"]) for s in manifest["holders"]}
     height = f["block"]["number"]
-    for log in csv.DictReader(io.StringIO(body.decode("ascii"))):
+    for log in csv.DictReader(io.TextIOWrapper(io.BytesIO(body), encoding="ascii")):
         if int(log["height"]) >= height:
             break
         if int(log["timestampSeconds"]) < manifest["dayStart"]:
@@ -135,33 +152,54 @@ def index_control(cache, holder, day):
     return dict(query=query, pageSize=5, hasNext=True, first=row, info=info, header=header)
 
 
-def build(cache, out):
+def build(cache, out, *, active=False):
     data = ROOT / "test/differential/testdata"
     f = json.loads((data / "contract_block.json").read_bytes())
     full = cache.request("signed target", PRIMARY + "/getblockbynum", {"num": f["block"]["number"]})
     if block_fixture(full) != f["block"]:
         raise ValueError("not the signed target")
-    calls, holders = select(full)
+    calls, holders = select(full, active=active)
+    label = "active" if active else "ordered"
+    name = "contract_block_" + label
     # Reuse the independently pinned, same-token, same-day non-transfer controls.
     shared = (data / "contract_block_liquid_holders.json").read_bytes()
     if sha(shared) != f["source"]["liquidHolderSHA256"]:
         raise ValueError("unbound event controls")
-    manifest, body = generate(f, sorted(map(address58, holders)), 86483008, 86512008, 5000,
-                              cache, allow_first_day=True, controls=json.loads(shared))
+    manifest, body = generate(f, sorted(map(address58, holders)), 86483008, 86512008,
+                              1500 if active else 5000, cache, allow_first_day=True,
+                              controls=json.loads(shared), incoming_step=4500 if active else None)
     out.mkdir(exist_ok=True, parents=True)
-    ledger = out / (NAME + "_holders.json")
+    if active:
+        window = corroborate(cache, holders, f["block"], body)
+        companion = out / (name + "_window.json.gz")
+        companion.write_bytes(gzip.compress(window, mtime=0))
+        manifest.update(windowEvidence=companion.name, windowSHA256=sha(window))
+    ledger = out / (name + "_holders.json")
     ledger.write_text(json.dumps(manifest, indent=2)+"\n")
     ledger.with_suffix(".csv.gz").write_bytes(gzip.compress(body, mtime=0))
     recent = gzip.decompress((data / "contract_block.headers.json.gz").read_bytes())
-    funding = capture(f, list(FIRST), cache, ledger, recent=recent, preceding=True)
-    # The signed TAPOS companion already carries every last-change header.
+    older = None
+    guard_from = None
+    if active:
+        older = gzip.decompress((data / "contract_block.hash-history.json.gz").read_bytes())
+        # Reuse the wider, independently verified event filter of the earlier
+        # pair. A new preceding transfer outside it must never shorten it.
+        guard_from = 86494958
+    funding = capture(f, list(ACTIVE if active else FIRST), cache, ledger,
+                      recent=recent, older=older, preceding=True, guard_from=guard_from)
+    # Bind the header companions instead of duplicating thousands of headers.
     del funding["headers"]
     funding["headerEvidenceSHA256"] = sha(recent)
-    funding["indexControl"] = index_control(cache, funding["cases"][0]["owner"], manifest["dayStart"])
-    path = out / (NAME + ".json")
+    if active:
+        funding["hashHistorySHA256"] = sha(older)
+        # The same filter and UTC day are covered by the ordered
+        # companion's independently receipt-backed account-index control.
+    else:
+        funding["indexControl"] = index_control(cache, funding["cases"][0]["owner"], manifest["dayStart"])
+    path = out / (name + ".json")
     path.write_text(json.dumps(funding, indent=2, sort_keys=True)+"\n")
-    f["source"].update(orderedFunding=path.name, orderedSHA256=sha(path.read_bytes()),
-                       orderedHolderEvidence=ledger.name, orderedHolderSHA256=sha(ledger.read_bytes()))
+    f["source"].update({label+"Funding": path.name, label+"SHA256": sha(path.read_bytes()),
+                        label+"HolderEvidence": ledger.name, label+"HolderSHA256": sha(ledger.read_bytes())})
     attach(f, calls, manifest, body, funding)
     f["source"]["note"] = ("Scoped history, not a native checkpoint. Opening balances are from UTC closes "
         "or closed first-day activity indexes reconciled to logs and closing balances. Transfer writes follow "
@@ -176,5 +214,6 @@ if __name__ == "__main__":
     p.add_argument("--cache-dir", type=Path, default=ROOT / ".cache/ordered-transfers/raw")
     p.add_argument("--out-dir", type=Path, default=ROOT / ".cache/ordered-transfers")
     p.add_argument("--fetch", action="store_true")
+    p.add_argument("--active", action="store_true", help="seven high-activity callers and SQD overlap")
     args = p.parse_args()
-    build(PacedCapture(args.cache_dir, args.fetch), args.out_dir)
+    build(PacedCapture(args.cache_dir, args.fetch), args.out_dir, active=args.active)
