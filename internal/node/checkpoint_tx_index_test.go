@@ -72,7 +72,7 @@ func checkIndexRollback(t *testing.T, p replay.BlockFixture, parent, child *core
 	}
 	bad := proto.Clone(child).(*core.Block)
 	second := proto.Clone(bad.Transactions[0]).(*core.Transaction)
-	second.Signature[0][0] ^= 1
+	second.Signature[0][64] += 27 // same signer, different signed wire
 	second.Ret[0].ContractRet = core.Transaction_Result_OUT_OF_ENERGY
 	bad.Transactions[1] = second
 	signChild := func(b *core.Block) {
@@ -108,8 +108,23 @@ func checkIndexRollback(t *testing.T, p replay.BlockFixture, parent, child *core
 		t.Fatal(e)
 	}
 	id := sha256.Sum256(enc(t, first.RawData))
+	// Correct witness signature, but use a different key for the VM
+	// transaction. No earlier index, history write or payer change can survive.
+	unauthorized := proto.CloneOf(child)
+	signCheckpointTx(t, unauthorized.Transactions[1], 11)
+	signChild(unauthorized)
+	if err := m.PushBlock(unauthorized); err == nil || !strings.Contains(err.Error(), "tx 1") || !strings.Contains(err.Error(), "permission") || m.db.Depth() != 0 || len(o.writes) != 0 || m.Head().Num != p.Number {
+		t.Fatalf("invalid second signer accepted or not rolled back: %v", err)
+	}
+	if err := m.state.RequireUnseenTransaction(id[:]); err != nil {
+		t.Fatal("permission rejection indexed first transaction", err)
+	}
+	if a, err := m.state.Accounts.Get(op.OwnerAddress); err != nil || !proto.Equal(before, a) {
+		t.Fatal("permission rejection changed payer", err)
+	}
 	expired := proto.CloneOf(child)
 	expired.Transactions[1].RawData.Expiration = p.Timestamp + 8999
+	signCheckpointTx(t, expired.Transactions[1], 12)
 	signChild(expired)
 	if err := m.PushBlock(expired); err == nil || !strings.Contains(err.Error(), "tx 1: transaction expiration") || len(o.writes) != 0 || m.Head().Num != p.Number || m.db.Depth() != 0 {
 		t.Fatalf("expired second transaction accepted or not rolled back: %v", err)
@@ -137,6 +152,7 @@ func checkIndexRollback(t *testing.T, p replay.BlockFixture, parent, child *core
 	valid := proto.Clone(child).(*core.Block)
 	valid.Transactions[1].RawData.FeeLimit = 0
 	valid.Transactions[1].Ret[0].ContractRet = core.Transaction_Result_OUT_OF_ENERGY
+	signCheckpointTx(t, valid.Transactions[1], 12)
 	signChild(valid)
 	var execs []*actuator.Receipt
 	m.SetReceiptSink(func(_ int64, rs []*actuator.Receipt) { execs = rs })

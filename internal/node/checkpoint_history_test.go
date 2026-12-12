@@ -68,11 +68,13 @@ func checkHistoryFirstCall(t *testing.T, p replay.BlockFixture, pb, child *core.
 			b := proto.CloneOf(child)
 			b.Transactions = b.Transactions[1:]
 			addr, _ := hex.DecodeString("410000f90827f1c53a10cb7a02335b175320002935")
-			param, e := anypb.New(&core.TriggerSmartContract{OwnerAddress: signoffAddr(11), ContractAddress: addr, Data: append(make([]byte, 24), n64(p.Number)...)})
+			param, e := anypb.New(&core.TriggerSmartContract{OwnerAddress: checkpointTestKey(t, 11).Address(), ContractAddress: addr, Data: append(make([]byte, 24), n64(p.Number)...)})
 			if e != nil {
 				t.Fatal(e)
 			}
 			b.Transactions[0].RawData.Contract[0].Parameter = param
+			b.Transactions[0].RawData.Contract[0].PermissionId = 0
+			signCheckpointTx(t, b.Transactions[0], 11)
 			h := b.BlockHeader
 			h.RawData.TxTrieRoot, e = block.CalcTxTrieRoot(b.Transactions)
 			if e != nil {

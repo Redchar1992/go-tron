@@ -55,6 +55,16 @@ public final class CommonAdmissionProbe {
     List<Batch> batches = new ArrayList<>();
   }
 
+  static void registerContracts() {
+    // The standalone probe has no node bootstrap. Register the four native
+    // contract classes with TransactionFactory just as the actuators do on
+    // startup. TriggerSmartContract is registered by the factory itself.
+    new TransferActuator();
+    new TransferAssetActuator();
+    new DelegateResourceActuator();
+    new UnDelegateResourceActuator();
+  }
+
   public static Result run(Input in) throws Exception {
     BlockCapsule block = new BlockCapsule(Hex.decode(in.block));
     BlockCapsule parent = new BlockCapsule(Protocol.Block.newBuilder()
@@ -93,13 +103,7 @@ public final class CommonAdmissionProbe {
     Result result = new Result();
     result.blockID = block.getBlockId().toString();
     result.parentID = parent.getBlockId().toString();
-    // The standalone probe has no node bootstrap. Register the four native
-    // contract classes with TransactionFactory just as the actuators do on
-    // startup. TriggerSmartContract is registered by the factory itself.
-    new TransferActuator();
-    new TransferAssetActuator();
-    new DelegateResourceActuator();
-    new UnDelegateResourceActuator();
+    registerContracts();
     boolean ec = CommonParameter.getInstance().isECKeyCryptoEngine();
     for (TransactionCapsule tx : block.getTransactions()) {
       Protocol.Transaction.Contract contract = tx.getInstance().getRawData().getContract(0);

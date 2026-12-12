@@ -46,8 +46,26 @@ type AdmissionControl struct {
 	ResultBytes int    `json:"resultBytes"`
 }
 
+// PermissionInput supplies signed bytes and controlled parent inputs only.
+// No expected identities or permission decisions cross the oracle boundary.
+type PermissionInput struct {
+	Block    string              `json:"block"`
+	Controls []PermissionControl `json:"controls"`
+}
+
+type PermissionControl struct {
+	Wire       string `json:"wire"`
+	Account    string `json:"account"`
+	Limit      int    `json:"limit"`
+	Stats      string `json:"stats"`
+	DefaultOps string `json:"defaultOps"`
+	ParentMS   int64  `json:"parentMS"`
+	Interval   int64  `json:"interval"`
+}
+
 // Request is one NDJSON control or execution request.
 type Request struct {
+	Permissions     *PermissionInput      `json:"permissions,omitempty"`
 	HistoryHash     *HistoryInput         `json:"historyHash,omitempty"`
 	Rewards         *RewardInput          `json:"rewards,omitempty"`
 	CommonAdmission *CommonAdmissionInput `json:"commonAdmission,omitempty"`

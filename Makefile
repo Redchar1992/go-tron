@@ -89,7 +89,7 @@ capture-archive-prestate:
 
 contract-signoff:
 	@python3 -B -m unittest discover -s test/differential -p 'test_*capture.py'
-	@GOTRON_CHECKPOINT_CONTROL_REPORT="$(CHECKPOINT_CONTROL_REPORT)" go test ./test/differential ./internal/tvm ./internal/checkpoint ./internal/consensus ./internal/node ./internal/replay ./internal/state ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
+	@GOTRON_CHECKPOINT_CONTROL_REPORT="$(CHECKPOINT_CONTROL_REPORT)" go test ./test/differential ./internal/actuator ./internal/tvm ./internal/checkpoint ./internal/consensus ./internal/node ./internal/replay ./internal/state ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
 
 # The exact consensus-version reference is separate from the compatibility JVM suite.
 .PHONY: oracle-target-v37 capture-ordered-transfers capture-active-transfers capture-fault-principal capture-recent-headers capture-hash-history capture-internal-actions capture-transaction-index
@@ -113,7 +113,7 @@ capture-recent-headers:
 
 oracle-target-v37:
 	@test -n "$(JAVA_TRON_V37_ROOT)" || { echo "set JAVA_TRON_V37_ROOT to a clean GreatVoyage-v4.8.2.2 checkout" >&2; exit 2; }
-	@JAVA_TRON_ROOT="$(abspath $(JAVA_TRON_V37_ROOT))" JTRON_ORACLE_CACHE="$(CURDIR)/.cache/jtron-oracle-v37" JTRON_TARGET_V37_INTEGRATION=1 GOTRON_STORAGE_KEY_REPORT="$(CURDIR)/.cache/contract-signoff/v37-storage-keys.json" GOTRON_HASH_HISTORY_REPORT="$(CURDIR)/.cache/contract-signoff/v37-hash-history.json" GOTRON_REWARD_REPORT="$(CURDIR)/.cache/contract-signoff/v37-rewards.json" GOTRON_COMMON_ADMISSION_REPORT="$(CURDIR)/.cache/contract-signoff/v37-common-admission.json" GOTRON_TX_INDEX_REPORT="$(CURDIR)/.cache/contract-signoff/v37-transaction-index.json" GOTRON_APPROVAL_FUNDING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-bounded-approval.json" GOTRON_HEADER_REPORT="$(CURDIR)/.cache/contract-signoff/v37-headers.json" GOTRON_METERING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-metering.json" GOTRON_FAULT_REPORT="$(CURDIR)/.cache/contract-signoff/v37-faults.json" go test -run '^TestJavaOracleTargetV37ContractCohort$$' -count=1 ./internal/vmoracle
+	@JAVA_TRON_ROOT="$(abspath $(JAVA_TRON_V37_ROOT))" JTRON_ORACLE_CACHE="$(CURDIR)/.cache/jtron-oracle-v37" JTRON_TARGET_V37_INTEGRATION=1 GOTRON_STORAGE_KEY_REPORT="$(CURDIR)/.cache/contract-signoff/v37-storage-keys.json" GOTRON_HASH_HISTORY_REPORT="$(CURDIR)/.cache/contract-signoff/v37-hash-history.json" GOTRON_REWARD_REPORT="$(CURDIR)/.cache/contract-signoff/v37-rewards.json" GOTRON_COMMON_ADMISSION_REPORT="$(CURDIR)/.cache/contract-signoff/v37-common-admission.json" GOTRON_PERMISSIONS_REPORT="$(CURDIR)/.cache/contract-signoff/v37-permissions.json" GOTRON_TX_INDEX_REPORT="$(CURDIR)/.cache/contract-signoff/v37-transaction-index.json" GOTRON_APPROVAL_FUNDING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-bounded-approval.json" GOTRON_HEADER_REPORT="$(CURDIR)/.cache/contract-signoff/v37-headers.json" GOTRON_METERING_REPORT="$(CURDIR)/.cache/contract-signoff/v37-metering.json" GOTRON_FAULT_REPORT="$(CURDIR)/.cache/contract-signoff/v37-faults.json" go test -run '^TestJavaOracleTargetV37ContractCohort$$' -count=1 ./internal/vmoracle
 
 capture-fault-principal:
 	@python3 -B test/differential/capture_fault_principal.py --fetch $(CAPTURE_ARGS)

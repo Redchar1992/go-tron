@@ -46,7 +46,13 @@ def observe(root, fetch, source, target):
                  res.get("acquired_delegated_frozen_balance_for_energy", 0), own[0].get("amount", 0),
                  res.get("acquired_delegated_frozenV2_balance_for_energy", 0),
                  res.get("delegated_frozen_balance_for_energy", 0), res.get("delegated_frozenV2_balance_for_energy", 0)]
+    # Keep the owner projection of this exact response, not a new tip query.
+    # Only a separately closed update history can carry it back to the target.
+    raw = (calls.path / calls.key(*account)).read_bytes()
+    if who != json.loads(raw) or not isinstance(who.get("owner_permission"), dict):
+        raise ValueError("unbound or missing owner permission")
     return dict(source=source, before=before, after=after, target=check, address=who["address"],
+                accountSHA256=hashlib.sha256(raw).hexdigest(), ownerPermission=who["owner_permission"],
                 kind=who.get("type", "Normal"), created=who["create_time"],
                 lastEnergyMS=res["latest_consume_time_for_energy"], principal=dict(zip(("selfV1", "incomingV1", "selfV2", "incomingV2", "outgoingV1", "outgoingV2"), principal)))
 

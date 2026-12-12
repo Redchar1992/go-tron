@@ -319,7 +319,8 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		b, e := s.raw("properties", []byte(name))
 		// HistoryBlockHashUtil deploy may have skipped an occupied address.
 		// An explicit missing marker means off; an uncaptured point is unknown.
-		if name == "BLOCK_HASH_HISTORY_INSTALLED" && errors.Is(e, db.ErrNotFound) {
+		// A known absent version vote vector means the fork has not passed.
+		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || name == "FORK_VERSION_27") && errors.Is(e, db.ErrNotFound) {
 			return nil, e
 		}
 		if e != nil {
@@ -331,7 +332,20 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 			}
 			return b, nil
 		}
-		if name == "state_flag" || name == "BLOCK_FILLED_SLOTS_INDEX" {
+		switch name {
+		case "FORK_VERSION_27":
+			// Malformed inputs must fault the snapshot, not certify a
+			// reproducible permission rejection from a corrupt source.
+			if len(b) > 1024 {
+				return nil, errors.New("oversized native FORK_VERSION_27")
+			}
+			return b, nil
+		case "ACTIVE_DEFAULT_OPERATIONS":
+			if len(b) != 32 {
+				return nil, errors.New("invalid native ACTIVE_DEFAULT_OPERATIONS")
+			}
+			return b, nil
+		case "state_flag", "BLOCK_FILLED_SLOTS_INDEX", "TOTAL_SIGN_NUM":
 			// DynamicPropertiesStore saves these as a signed Java int, not a long.
 			if len(b) != 4 {
 				return nil, fmt.Errorf("property %s is not a 4-byte int", name)

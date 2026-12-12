@@ -73,6 +73,38 @@ addresses in wire order. Neither side receives the other's expected addresses.
 - These are signing keys, not verified account permissions. Thresholds,
   key weights and allowed operations require actual pre-transaction state.
 
+### Parent transaction permissions
+
+The strict checkpoint path models v37 receiving a block with an empty local pool.
+It checks the entire batch against the same parent **before** the history write,
+transaction index checks or fees. A failure rejects the block, not just the bad
+transaction. A successful settlement records `transactionPermissions`.
+
+- Read `properties/TOTAL_SIGN_NUM` as a signed four-byte integer. Select the
+  duplicate rule from the parent timestamp, maintenance interval and the
+  `FORK_VERSION_27` vote vector. Before VERSION_4_7_1 the identity is the
+  normalized compact signature; after it the identity is the recovered address.
+- Resolve the payer's owner or selected active permission from `account`.
+  Check active operations, every key and the total weight. An implicit owner is
+  not a substitute for an explicit owner. Only a **known absent** payer can use
+  `ACTIVE_DEFAULT_OPERATIONS` for permission 2. An omitted portable read is fatal.
+- `v37-permissions.json` compares Go with the original
+  `TransactionCapsule.validateSignature`. With deliberately address-only accounts,
+  both accept 436/556 and reject 113 active and seven multisigned transactions.
+  This is a negative control, not a judgement about any mainnet transaction.
+  Another 44 vectors exercise weights, operation bits, signature length, key
+  counts and the fork boundary.
+- Three single-signature owner calls have independent, narrower evidence.
+  At indices **110 and 131**, complete signed activation windows rule out a
+  permission update since creation. At **125**, the two later solid responses
+  agree on a one-key owner. Carrying that rule back relies on continuity of the
+  Normal account and completeness of the 114-row confirmed outgoing index
+  through both observations. It contains only asset transfers and contract
+  calls. The principal companion binds both owner projections and source hashes.
+  Both implementations admit all three at a signature limit of one under
+  **both** duplicate rules. No historical limit, votes or whole accounts are
+  inferred. These checks do not change the 53/208 ordered VM count.
+
 ### TIP-2935 system history before transaction zero
 
 The SHA-256-bound history companion adds **7,063** older header projections to
@@ -710,7 +742,7 @@ payer split and measured energy fields that exist for every VM call. Missing pen
 fields remain unverified. Supplying `--contract-post-checkpoint` also compares the
 **union of the Go-observed reads and writes**, including storage and accounts, to separate
 child state. This is not proof about changes outside that set, per-tx storage deltas
-without independent evidence, the global state root, transaction authorization or historical election results beyond the checked rotation.
+without independent evidence, the global state root, mempool policy or historical election results beyond the checked rotation.
 
 - Use an immutable **consolidated LevelDB** directory (full or Lite with both the parent
   body and genesis index retained). The raw latest height, hash and timestamp, block index
@@ -732,13 +764,15 @@ without independent evidence, the global state root, transaction authorization o
 - The offline acceptance control pairs the **real #86495207 header and body** with explicitly
   controlled balances, a different two-transaction child and an independent child database.
   The first payer exhausts the shared free pool; the next VM payer burns the full wire fee.
-  It compares 59 keys, including the active-witness order, parent admission policy,
+  It compares 62 keys, including the active-witness order, parent signature policy,
+  the second payer's active permission,
   PUBLIC_NET_USAGE/TIME, fee stocks, witness permission, transaction inclusion,
   recent rings, the full candidate range, rewards, slots, solid height and
   one synthetic history overwrite (not a full-window native comparison).
   It also checks late rejection rollback, portable replay, independent
   end-state mismatch, and rejection of the actual 556-transaction target against those
-  fabricated balances. Original JVM `Storage` also checks the 76 known USDT slot positions
+  controlled inputs. The target first lacks permission 4 at zero-based index 13,
+  before any fee is charged. Original JVM `Storage` also checks the 76 known USDT slot positions
   and four version/CREATE2 controls. **None of these controls is a raw-state mainnet sign-off.**
   The exact parent and child state sources are still required for that result.
 

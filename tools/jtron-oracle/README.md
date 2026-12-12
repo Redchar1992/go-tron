@@ -15,6 +15,11 @@ Its top-level transaction table is `prepareAndGetTable(false)`, not the constant
 The v37 common-admission report includes all 556 transaction IDs, payers,
 permission IDs and 563 recovered signing addresses in wire order. It compares
 keys via the original transaction decoder, not historical weights or thresholds.
+The separate `v37-permissions.json` report uses the original
+`TransactionCapsule.validateSignature` and `ForkController.pass` with controlled
+stores. It compares 556 default-account decisions, 44 boundary cases and three
+history-backed owner projections under both duplicate rules. None supplies
+a native parent state or counts as additional VM execution.
 The 52 successful holdouts, independently bounded first-op fault and 76 physical
 storage keys have separate reports under `.cache/contract-signoff/v37-{metering,faults,storage-keys}.json`.
 The two metering controls are not holdouts. The storage check verifies key derivation

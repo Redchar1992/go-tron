@@ -257,7 +257,18 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	if e = f.Block.Check(b); e != nil {
 		return nil, e
 	}
-	r := &CheckpointReport{ContractBlockReport: replay.ContractBlockReport{BlockID: f.Block.BlockID, BlockNumber: f.Block.Number, BlockTransactions: len(b.Transactions), RootMatched: true}, NotVerified: []string{"DPoS election history, transaction permission admission and state changes outside the observed Go read/write set"}}
+	r := &CheckpointReport{
+		ContractBlockReport: replay.ContractBlockReport{
+			BlockID: f.Block.BlockID, BlockNumber: f.Block.Number,
+			BlockTransactions: len(b.Transactions), RootMatched: true,
+		},
+		NotVerified: []string{"DPoS election history and state changes outside the observed Go read/write set"},
+	}
+	defer func() {
+		if r.Settlement == nil {
+			r.NotVerified = append(r.NotVerified, "parent transaction permissions")
+		}
+	}()
 	if f.ParentHeader == nil || f.ParentHeader.Number != f.Block.Number-1 {
 		return r, errors.New("checkpoint replay requires the immediate parent")
 	}
@@ -356,6 +367,9 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	}
 	if settlement == nil {
 		return r, errors.New("missing checkpoint block settlement")
+	}
+	if settlement.Permissions == nil || settlement.Permissions.Transactions != len(b.Transactions) {
+		return r, errors.New("incomplete parent transaction permission checks")
 	}
 	r.Settlement = settlement
 	if r.BandwidthAudit != nil && !settlement.matches(policy) {

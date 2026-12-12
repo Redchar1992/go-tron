@@ -20,6 +20,7 @@ final class OracleTypes {
     org.tron.core.db.RewardProbe.Input rewards;
     String method;
     org.tron.core.db.CommonAdmissionProbe.Input commonAdmission;
+    org.tron.core.db.PermissionProbe.Input permissions;
     org.tron.core.db.TransactionIndexProbe.Input txIndex;
     org.tron.core.db.HeaderAdmissionProbe.Input headers;
     BandwidthOracle.Input wire;

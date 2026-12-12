@@ -150,7 +150,7 @@ func storeJSON(t *testing.T, path string, v any) []byte {
 // are CONTROLS: this is not an execution of the actual 556-transaction child.
 func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	p, pb := parentControl(t)
-	a, b, c := signoffAddr(11), signoffAddr(12), signoffAddr(13)
+	a, b, c := checkpointTestKey(t, 11).Address(), signoffAddr(12), signoffAddr(13)
 	word := make([]byte, 32)
 	word[31] = 42
 	transfers := []proto.Message{&core.TransferContract{OwnerAddress: a, ToAddress: b, Amount: 1_000_000}, &core.TriggerSmartContract{OwnerAddress: b, ContractAddress: c}}
@@ -172,10 +172,16 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 			t.Fatal(e)
 		}
 		raw := &core.TransactionRaw{Expiration: p.Timestamp + 60_000, RefBlockBytes: pid[6:8], RefBlockHash: pid[8:16], FeeLimit: 10_000_000, Contract: []*core.Transaction_Contract{{Type: types[i], Parameter: param}}}
+		if i == 1 {
+			raw.Contract[0].PermissionId = 2
+		}
 		rawBytes := enc(t, raw)
 		sum := sha256.Sum256(rawBytes)
 		id := hex.EncodeToString(sum[:])
-		sig := bytes.Repeat([]byte{byte(i + 1)}, 65)
+		sig, e := checkpointTestKey(t, byte(11+i)).Sign(sum[:])
+		if e != nil {
+			t.Fatal(e)
+		}
 		tfx := replay.TxFixture{TxID: id, RawDataHex: hex.EncodeToString(rawBytes), Signatures: []string{hex.EncodeToString(sig)}, Ret: []replay.TxResultFixture{{ContractRet: "SUCCESS"}}}
 		child.Transactions = append(child.Transactions, tfx)
 		n := int64(proto.Size(&core.Transaction{RawData: raw, Signature: [][]byte{sig}}) + 64)
@@ -245,6 +251,9 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	s.add("recent-block", pid[6:8], pid[8:16])
 	s.add("witness_schedule", []byte("active_witnesses"), pb.BlockHeader.RawData.WitnessAddress) // controlled single active producer
 	s.add("properties", []byte("ALLOW_MULTI_SIGN"), n64(1))
+	s.add("properties", []byte("TOTAL_SIGN_NUM"), []byte{0, 0, 0, 5})
+	s.add("properties", []byte("MAINTENANCE_TIME_INTERVAL"), n64(21_600_000))
+	s.add("properties", []byte("FORK_VERSION_27"), bytes.Repeat([]byte{1}, 27))
 	s.add("properties", []byte("state_flag"), []byte{0, 0, 0, 1})
 	s.add("properties", []byte("CONSENSUS_LOGIC_OPTIMIZATION"), n64(1))
 	wit := &core.Account{Address: pb.BlockHeader.RawData.WitnessAddress, WitnessPermission: &core.Permission{Keys: []*core.Key{{Address: signer.Address(), Weight: 1}}}}
@@ -268,7 +277,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	}
 	seedSettlementControl(t, s, pb, wit, declared)
 	historyControl(t, s, false, pid)
-	for _, x := range []*core.Account{{Address: a, Balance: 2_000_000, FreeNetUsage: 80, LatestConsumeFreeTime: p.Timestamp/3000 - 14_400}, {Address: b}, {Address: c, Type: core.AccountType_Contract}} {
+	for _, x := range []*core.Account{{Address: a, Balance: 2_000_000, FreeNetUsage: 80, LatestConsumeFreeTime: p.Timestamp/3000 - 14_400}, {Address: b, ActivePermission: checkpointActiveKey(t)}, {Address: c, Type: core.AccountType_Contract}} {
 		s.add("account", x.Address, enc(t, x))
 	}
 	s.add("contract", c, enc(t, &core.SmartContract{ContractAddress: c, OriginAddress: b, ConsumeUserResourcePercent: 100, OriginEnergyLimit: 1}))
@@ -293,6 +302,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 			t.Fatalf("missing native index accepted or exported: %v", e)
 		}
 	})
+	checkNativePermissionInputs(t, fixture, s, b)
 	checkSettlementRollback(t, p, pb, cb, s)
 	checkScheduleControls(t, fixture, s, declared)
 	checkInclusionPropertyControls(t, fixture, s)
@@ -300,7 +310,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	saveStores(t, parentDir, s)
 	checkHistoryFirstCall(t, p, pb, cb, parentDir, signer)
 	// Separate negative control: allow the authentic target's slot and producer,
-	// but still omit its TAPOS rows. Neither parent state is historical.
+	// but omit real payer permissions and TAPOS. Neither parent state is historical.
 	realParent := maps.Clone(s)
 	realParent["properties"] = maps.Clone(s["properties"])
 	realParent["witness_schedule"] = maps.Clone(s["witness_schedule"])
@@ -342,7 +352,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	s.add("properties", []byte("PUBLIC_NET_USAGE"), n64(75+wireUnits[0]))
 	s.add("properties", []byte("PUBLIC_NET_TIME"), n64(p.Timestamp/3000))
 	s.add("account", a, enc(t, &core.Account{Address: a, Balance: 1_000_000, FreeNetUsage: 40 + wireUnits[0], LatestConsumeFreeTime: p.Timestamp / 3000, LatestOprationTime: p.Timestamp}))
-	s.add("account", b, enc(t, &core.Account{Address: b, Balance: 1_000_000 - 2*wireUnits[1] - 6600, LatestOprationTime: p.Timestamp, AccountResource: &core.Account_AccountResource{LatestConsumeTimeForEnergy: p.Timestamp / 3000}}))
+	s.add("account", b, enc(t, &core.Account{Address: b, ActivePermission: checkpointActiveKey(t), Balance: 1_000_000 - 2*wireUnits[1] - 6600, LatestOprationTime: p.Timestamp, AccountResource: &core.Account_AccountResource{LatestConsumeTimeForEnergy: p.Timestamp / 3000}}))
 	for _, tf := range child.Transactions {
 		key, err := hex.DecodeString(tf.TxID)
 		if err != nil {
@@ -362,6 +372,9 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if r.AcceptedTransactions != 2 || r.BillsMatched != 2 || r.Checked != 1 || r.Matched != 1 || !r.ParentLinked || r.ParentReadKeys == 0 || r.ChildKeysChecked == 0 || r.ChildKeysChecked != r.ChildKeysMatched || len(r.SkippedContractTxIDs) != 0 {
 		t.Fatalf("wrong strict coverage %+v", r)
 	}
+	if q := r.Settlement.Permissions; q == nil || q.Transactions != 2 || q.Signatures != 2 || q.Active != 1 || q.Multisigned != 0 || !q.DuplicateByAddress || q.TotalSignNum != 5 {
+		t.Fatalf("incomplete historical admission counts: %+v", q)
+	}
 	if r.TransactionIndex == nil || r.TransactionIndex.Posted != 2 || r.TransactionIndex.ChildRowsChecked != 3 || r.TransactionIndex.ChildRowsMatched != 3 || r.TransactionIndex.RecentSlot != hex.EncodeToString(n64(child.Number)[6:]) {
 		t.Fatalf("missing confirmed native index checks: %+v", r.TransactionIndex)
 	}
@@ -379,6 +392,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	})
 	checkSettlementControl(t, fixture, r, s)
 	checkChildTxIndexControls(t, fixture, parentDir, s, child)
+	checkPermissionChild(t, fixture, parentDir, s, b)
 	checkIndexRollback(t, p, pb, cb, parentDir, signer)
 	checkIndexReadSets(t, fixture, r.ParentReadSet, child.Transactions[0].TxID, cb.Transactions[0])
 	if r.ParentReadSet == "" || r.ChildReadSet == "" {
@@ -431,6 +445,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if err = json.Unmarshal(pack["points"], &points); err != nil {
 		t.Fatal(err)
 	}
+	checkPermissionReadSet(t, fixture, pack, points, b)
 	checkHistoryPortable(t, fixture, r, s, pack, points)
 	checkRewardReadSet(t, fixture, pack, points)
 	delete(points, "account:"+hex.EncodeToString(b))
@@ -453,8 +468,8 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if realErr == nil || real == nil || real.BlockID == r.BlockID || !real.PreStateAnchorMatched || real.AcceptedTransactions != 0 || real.Checked != 0 {
 		t.Fatalf("missing actual parent state did not fail closed: %+v %v", real, realErr)
 	}
-	if !real.ParentRotationRowMatched || !strings.Contains(realErr.Error(), "TAPOS") {
-		t.Fatalf("real target unexpectedly passed native references: %v", realErr)
+	if !real.ParentRotationRowMatched || !strings.Contains(realErr.Error(), "tx 13: permission: missing permission 4") {
+		t.Fatalf("real target did not stop at first missing non-default permission: %v", realErr)
 	}
 	if !r.NativeHeaderAdmission || real.NativeHeaderAdmission {
 		t.Fatal("native header admission incorrectly reported")

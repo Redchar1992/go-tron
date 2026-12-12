@@ -999,8 +999,15 @@ func (m *Manager) processBlock(b *core.Block) error {
 		}
 	}
 	var history *CheckpointHistoryWrite
+	var permissions *actuator.BlockPermissions
 	if m.checkpointAdmission {
 		var err error
+		// A received block is prevalidated against the parent, before
+		// the history overwrite, transaction index checks or any fee debit.
+		permissions, err = actuator.CheckBlockPermissions(m.state, b.Transactions)
+		if err != nil {
+			return fmt.Errorf("block %d: %w", blk.Number, err)
+		}
 		history, err = m.writeCheckpointHistory(hdr)
 		if err != nil {
 			return fmt.Errorf("block %d TIP-2935: %w", hdr.Number, err)
@@ -1152,6 +1159,7 @@ func (m *Manager) processBlock(b *core.Block) error {
 	}
 	if settlement != nil && m.settlementSink != nil {
 		settlement.HashHistory = history
+		settlement.Permissions = permissions
 		m.settlementSink(settlement)
 	}
 	if m.receiptSink != nil && len(receipts) > 0 {

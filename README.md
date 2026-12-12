@@ -40,6 +40,9 @@ Strict replay checks the producer's turn against the parent's native
 permission, and every signed TAPOS reference against the native `recent-block`
 table. The 27-seat rotation independently inferred from earlier mainnet headers
 is compared with the parent row, never used to replace it.
+For a received block with an empty pool, the strict path checks **all transaction
+signatures against the parent** before any fee, history or inclusion write.
+See [transaction permissions](SCOPE.md#parent-transaction-permissions).
 Before transaction zero the strict path uses the native installation marker to
 gate the [TIP-2935 parent-ID write](SCOPE.md#tip-2935-system-history-before-transaction-zero).
 For this target a separate 8,192-header proof checks the overwritten ID and both
@@ -97,7 +100,9 @@ order. Its 556 signed TAPOS references match 27 historical rows reconstructed fr
 linked and rehashed headers. Both Go and the v37 JVM verify the raw-header signature
 against the declared producer; this alone does not prove its historical permission or
 schedule. Both implementations also recover the same 563 transaction signing keys;
-that does not establish historical account authorization. The block contains **201 successful and 7 out-of-energy VM receipts**; those are
+that does not establish historical account authorization. Three separate owner
+checks (110, 125 and 131) use bounded account histories, **not** native parent rows.
+The block contains **201 successful and 7 out-of-energy VM receipts**; those are
 on-chain outcomes, not 208 local executions. The Manager executes 53 signed calls against one
 evolving state. In addition to indices 1/5/6/54/97/110/125, two callers make
 [29 interleaved transfers](SCOPE.md#two-repeated-callers-29-ordered-transfers)

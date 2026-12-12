@@ -15,7 +15,8 @@ import (
 )
 
 type CheckpointSettlement struct {
-	HashHistory *CheckpointHistoryWrite `json:"hashHistory,omitempty"`
+	Permissions *actuator.BlockPermissions `json:"transactionPermissions"`
+	HashHistory *CheckpointHistoryWrite    `json:"hashHistory,omitempty"`
 	// This checks the parent and Go result against observed producers, not a child snapshot.
 	ProductionWindowsMatched bool                        `json:"productionWindowsMatched,omitempty"`
 	Rewards                  *actuator.CheckpointRewards `json:"rewards"`
