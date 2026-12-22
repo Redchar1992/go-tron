@@ -47,6 +47,9 @@ func checkChildTxIndexControls(t *testing.T, fixture, parent string, good native
 			}
 			dir := t.TempDir()
 			saveStores(t, dir, s)
+			if _, e := CheckpointPreflightFile(fixture, parent, dir, ""); e == nil || !strings.Contains(e.Error(), "transaction-index row") {
+				t.Fatalf("preflight missed bad child index: %v", e)
+			}
 			r, e := CheckpointReplayFile(fixture, parent, dir)
 			if e == nil || r.AcceptedTransactions != 2 || r.ChildKeysChecked != r.ChildKeysMatched+1 || r.TransactionIndex == nil || r.TransactionIndex.ChildRowsChecked != 3 || r.TransactionIndex.ChildRowsMatched != 2 {
 				t.Fatalf("native index mismatch accepted or misreported: %v", e)

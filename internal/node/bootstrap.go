@@ -2,8 +2,9 @@ package node
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-	"sort"
+	"slices"
 
 	"google.golang.org/protobuf/proto"
 
@@ -22,17 +23,9 @@ var chainRootKey = []byte("meta/chain/root")
 // durable state at a later head.
 var chainHeadKey = []byte("meta/chain/head")
 
-// chainBlockPrefix stores every accepted block body by its content id.  Unlike the
-// pre-apply journal below, these entries survive a clean checkpoint so a restart can
-// rebuild the retained canonical ancestry instead of reducing KhaosDB to a single head.
-// Keeping the block bytes separate from state/head lets an unclean restart replay only
-// journal entries above the last durable head.
+// chainBlockPrefix retains accepted block bodies by ID, including those once
+// canonical but later replaced. Retention by itself is not a recovery decision.
 var chainBlockPrefix = []byte("meta/chain/blocks/")
-
-// chainJournalPrefix stores accepted block bytes until their state/head pair reaches a
-// clean durable checkpoint. A crash leaves these entries for startup replay; stale entries
-// at or below the durable head are harmless and are compacted on the next clean stop.
-var chainJournalPrefix = []byte("meta/chain/journal/")
 
 var deterministicProto = proto.MarshalOptions{Deterministic: true}
 
@@ -69,7 +62,7 @@ func loadChainHead(store db.KV) (*core.Block, error) {
 func loadPersistedBlock(store db.KV, key []byte, name string) (*core.Block, error) {
 	encoded, err := store.Get(key)
 	if err != nil {
-		if err == db.ErrNotFound {
+		if errors.Is(err, db.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("node: read %s: %w", name, err)
@@ -112,6 +105,9 @@ func loadStoredBlock(store db.KV, id []byte) (*core.Block, error) {
 	if err := proto.Unmarshal(encoded, b); err != nil {
 		return nil, fmt.Errorf("node: decode stored block %x: %w", id, err)
 	}
+	if b.GetBlockHeader().GetRawData() == nil {
+		return nil, fmt.Errorf("node: stored block %x has no header", id)
+	}
 	if err := validateBlock(b); err != nil {
 		return nil, fmt.Errorf("node: stored block %x: %w", id, err)
 	}
@@ -125,191 +121,153 @@ func loadStoredBlock(store db.KV, id []byte) (*core.Block, error) {
 	return b, nil
 }
 
-// loadCanonicalBlocks follows the persisted head's parent links back to the persisted
-// root.  The boolean reports whether a block-store ancestry was available; old databases
-// created before block retention return false and keep their previous head-only behavior.
-func loadCanonicalBlocks(store db.KV, root, head *core.Block) ([]*core.Block, bool, error) {
-	rootID, err := block.ID(root)
-	if err != nil {
-		return nil, false, err
+// loadCanonicalBlocks follows the committed head's links back to genesis.
+// An explicitly anchored pre-retention checkpoint may lack bodies; that
+// fallback is not available to a checkpoint claiming local coverage.
+func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, bool, error) {
+	root, err := loadStoredBlock(store, base.rootID)
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return nil, false, fmt.Errorf("node: load retained chain root %x: %w", base.rootID, err)
 	}
-	headID, err := block.ID(head)
-	if err != nil {
-		return nil, false, err
+	if root != nil && !proto.Equal(root, base.root) {
+		return nil, false, fmt.Errorf("node: retained chain root %x differs from committed genesis", base.rootID)
 	}
-	if bytes.Equal(rootID, headID) {
+	if bytes.Equal(base.rootID, base.headID) {
 		return nil, true, nil
 	}
-	if _, err := store.Get(storedBlockKey(headID)); err != nil {
-		if err == db.ErrNotFound {
-			return nil, false, nil
-		}
+	have, err := store.Has(storedBlockKey(base.headID))
+	if err != nil {
 		return nil, false, fmt.Errorf("node: inspect persisted head block: %w", err)
 	}
-
-	var reverse []*core.Block
-	current := head
-	currentID := headID
-	for {
-		if bytes.Equal(currentID, rootID) {
-			break
+	if !have {
+		if base.indexed {
+			return nil, false, fmt.Errorf("node: indexed checkpoint is missing retained head %x", base.headID)
 		}
-		reverse = append(reverse, current)
-		parentID := block.ParentHash(current)
-		if len(parentID) != block.HashLen {
-			return nil, true, fmt.Errorf("node: persisted canonical block %x has invalid parent id", currentID)
-		}
-		parent, err := loadStoredBlock(store, parentID)
-		if err != nil {
-			return nil, true, fmt.Errorf("node: load persisted parent %x of %x: %w", parentID, currentID, err)
-		}
-		parentNum := block.Number(parent)
-		currentNum := block.Number(current)
-		if currentNum != parentNum+1 {
-			return nil, true, fmt.Errorf("node: persisted canonical height gap %d -> %d", parentNum, currentNum)
-		}
-		current, currentID = parent, parentID
+		return nil, false, nil
 	}
-
-	chain := make([]*core.Block, len(reverse))
-	for i := range reverse {
-		chain[len(reverse)-1-i] = reverse[i]
+	chain, err := loadStoredSuffix(store, base.rootID, base.headID, func(id []byte, current *core.Block) error {
+		if bytes.Equal(id, base.headID) {
+			if !proto.Equal(current, base.head) {
+				return fmt.Errorf("node: persisted head %x differs from retained body", base.headID)
+			}
+			return nil // its index was checked on the committed head record
+		}
+		if base.indexed {
+			return checkCommittedBlockIndex(store, "ancestor", id, current)
+		}
+		return nil // an explicitly unindexed legacy checkpoint remains read-only
+	})
+	if err != nil {
+		return nil, true, err
 	}
 	return chain, true, nil
 }
 
-func journalKey(id []byte) []byte {
-	key := append([]byte(nil), chainJournalPrefix...)
-	return append(key, id...)
-}
-
-func persistJournalBlock(store db.KV, b *core.Block) error {
-	id, err := block.ID(b)
-	if err != nil {
-		return fmt.Errorf("node: journal block id: %w", err)
+// Follow full IDs, validating retained bodies and decreasing height at
+// every step. Never sort candidate rows or accept an equal-height substitute.
+// If supplied, visit sees each validated body once, from tip towards (but
+// excluding) base, before that body can be handed to the Manager.
+func loadStoredSuffix(store db.KV, base, tip []byte, visit func([]byte, *core.Block) error) ([]*core.Block, error) {
+	baseNum := block.NumberFromID(base)
+	if len(base) != block.HashLen || len(tip) != block.HashLen || baseNum < 0 || block.NumberFromID(tip) <= baseNum {
+		return nil, fmt.Errorf("node: invalid canonical suffix %x -> %x", base, tip)
 	}
-	encoded, err := deterministicProto.Marshal(b)
-	if err != nil {
-		return fmt.Errorf("node: marshal journal block: %w", err)
-	}
-	// Journal and retained block storage intentionally share one durable batch when the
-	// backend supports it. A crash therefore leaves both the replay source and the historical
-	// lookup body visible together, rather than exposing a half-written ancestry entry.
-	mutations := []db.Mutation{
-		{Key: journalKey(id), Value: encoded},
-		{Key: storedBlockKey(id), Value: encoded},
-	}
-	if atomic, ok := store.(db.AtomicKV); ok {
-		return atomic.Apply(mutations)
-	}
-	if err := store.Put(mutations[0].Key, mutations[0].Value); err != nil {
-		return err
-	}
-	return store.Put(mutations[1].Key, mutations[1].Value)
-}
-
-func loadJournalBlocks(store db.KV) ([]*core.Block, error) {
-	pairs, err := store.Scan(chainJournalPrefix)
-	if err != nil {
-		return nil, fmt.Errorf("node: scan block journal: %w", err)
-	}
-	blocks := make([]*core.Block, 0, len(pairs))
-	for _, pair := range pairs {
-		b := new(core.Block)
-		if err := proto.Unmarshal(pair.Value, b); err != nil {
-			return nil, fmt.Errorf("node: decode journal block %x: %w", pair.Key, err)
+	var reverse []*core.Block
+	for id := tip; !bytes.Equal(id, base); {
+		n := block.NumberFromID(id)
+		if n <= baseNum {
+			return nil, fmt.Errorf("node: canonical suffix reaches %x instead of base %x", id, base)
 		}
-		if err := validateBlock(b); err != nil {
-			return nil, fmt.Errorf("node: journal block %x: %w", pair.Key, err)
+		current, err := loadStoredBlock(store, id)
+		if err != nil {
+			return nil, fmt.Errorf("node: load canonical ancestor %x: %w", id, err)
 		}
-		blocks = append(blocks, b)
-	}
-	sort.SliceStable(blocks, func(i, j int) bool {
-		ni, nj := block.Number(blocks[i]), block.Number(blocks[j])
-		if ni != nj {
-			return ni < nj
+		parent := block.ParentHash(current)
+		if len(parent) != block.HashLen || block.NumberFromID(parent) != n-1 {
+			return nil, fmt.Errorf("node: canonical block %x has invalid parent %x", id, parent)
 		}
-		idi, _ := block.ID(blocks[i])
-		idj, _ := block.ID(blocks[j])
-		return bytes.Compare(idi, idj) < 0
-	})
-	return blocks, nil
-}
-
-func journalDeleteMutations(store db.KV) ([]db.Mutation, error) {
-	pairs, err := store.Scan(chainJournalPrefix)
-	if err != nil {
-		return nil, err
+		if visit != nil {
+			if err := visit(id, current); err != nil {
+				return nil, err
+			}
+		}
+		reverse = append(reverse, current)
+		id = parent
 	}
-	deletes := make([]db.Mutation, len(pairs))
-	for i, pair := range pairs {
-		deletes[i] = db.Mutation{Key: append([]byte(nil), pair.Key...), Delete: true}
-	}
-	return deletes, nil
+	slices.Reverse(reverse)
+	return reverse, nil
 }
 
 // bootstrapChain initializes a configured fresh chain or restores the persisted canonical head.
-// It intentionally does not pretend to recover an uncommitted head: Manager's revoking
-// sessions are still memory-only until clean shutdown commits them. The root marker remains
-// the durable genesis identity, while the head marker points at the latest cleanly persisted tip.
+// Journal recovery, if needed, subsequently executes the accepted suffix above this checkpoint.
 func (n *Node) bootstrapChain() error {
-	root, err := loadChainRoot(n.committed)
+	base, err := loadCommittedBoundary(n.committed)
 	if err != nil {
 		return err
 	}
-	if root != nil {
+	if base != nil {
 		if n.cfg.Genesis != nil {
 			expected, err := n.cfg.Genesis.Block()
 			if err != nil {
 				return fmt.Errorf("node: build configured genesis for verification: %w", err)
 			}
-			gotID, err := block.ID(root)
-			if err != nil {
-				return err
-			}
 			wantID, err := block.ID(expected)
 			if err != nil {
 				return err
 			}
-			if !bytes.Equal(gotID, wantID) {
-				return fmt.Errorf("node: configured genesis does not match persisted chain root (got %x want %x)", gotID, wantID)
+			if !bytes.Equal(base.rootID, wantID) {
+				return fmt.Errorf("node: configured genesis does not match persisted chain root (got %x want %x)", base.rootID, wantID)
 			}
 		}
-		head, err := loadChainHead(n.committed)
+		canonical, available, err := loadCanonicalBlocks(n.committed, base)
 		if err != nil {
 			return err
 		}
-		if head == nil {
-			head = root // backward-compatible with databases created before head persistence
+		start := base.root
+		if !available {
+			// Legacy head-only restore does not grant transaction-index coverage.
+			start = base.head
 		}
-		canonical, available, err := loadCanonicalBlocks(n.committed, root, head)
-		if err != nil {
-			return err
+		if err := n.manager.restoreCommitted(start, canonical); err != nil {
+			return fmt.Errorf("node: restore committed chain: %w", err)
 		}
-		if available {
-			if err := n.manager.Start(root); err != nil {
-				return fmt.Errorf("node: restore chain root: %w", err)
-			}
-			if err := n.manager.RestoreCanonical(canonical); err != nil {
-				return fmt.Errorf("node: restore canonical ancestry: %w", err)
-			}
-		} else if err := n.manager.Start(head); err != nil {
-			// Databases written before retained block storage only have a durable head. Keep
-			// that compatibility path so the next accepted block still links correctly.
-			return fmt.Errorf("node: restore chain head: %w", err)
+		if block.Number(base.head) != 0 && !base.indexed {
+			n.log.Warn("node: legacy committed head has no local transaction-index coverage; ordinary execution is unavailable")
 		}
-		n.log.Info("node: restored durable head", "number", block.Number(head), "id", fmt.Sprintf("%x", mustBlockID(head)))
+		n.log.Info("node: restored durable head", "number", block.Number(base.head), "id", fmt.Sprintf("%x", base.headID))
 		return nil
+	}
+
+	// No root is different from an empty store. Check the known small
+	// keys before enumerating the exceptional rootless store.
+	for _, key := range [][]byte{canonicalJournalKey, []byte(localTxIndexTip)} {
+		has, err := n.committed.Has(key)
+		if err != nil {
+			return fmt.Errorf("node: inspect recovery key %q: %w", key, err)
+		}
+		if has {
+			return fmt.Errorf("node: recovery key %q exists without a chain root", key)
+		}
+	}
+	rows, err := n.committed.Scan(nil)
+	if err != nil {
+		return fmt.Errorf("node: verify rootless store is empty: %w", err)
+	}
+	if len(rows) != 0 {
+		return errors.New("node: persisted data exists without a chain root; refusing genesis initialization")
 	}
 
 	if n.cfg.Genesis == nil {
 		n.log.Warn("node: no genesis configured; chain manager awaits bootstrap")
 		return nil
 	}
+	if n.cfg.Genesis.Number != 0 {
+		return fmt.Errorf("node: genesis must have height 0, got %d", n.cfg.Genesis.Number)
+	}
 	if err := n.manager.InitGenesis(n.cfg.Genesis); err != nil {
 		return fmt.Errorf("node: initialize genesis: %w", err)
 	}
-	root = n.manager.Head().Block
+	root := n.manager.Head().Block
 	if err := persistChainRoot(n.committed, root); err != nil {
 		return fmt.Errorf("node: persist chain root: %w", err)
 	}

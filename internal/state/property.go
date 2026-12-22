@@ -34,6 +34,10 @@ var (
 	propFreeNetLimit                = []byte("FREE_NET_LIMIT")
 	propTransactionFee              = []byte("TRANSACTION_FEE")
 	propCreateAccountFee            = []byte("CREATE_ACCOUNT_FEE")
+	propUpdateAccountPermissionFee  = []byte("UPDATE_ACCOUNT_PERMISSION_FEE")
+	propMultiSignFee                = []byte("MULTI_SIGN_FEE")
+	propMemoFee                     = []byte("MEMO_FEE")
+	propTotalSignNum                = []byte("TOTAL_SIGN_NUM")
 	propUnfreezeDelayDays           = []byte("UNFREEZE_DELAY_DAYS")
 	propAllowNewReward              = []byte("ALLOW_NEW_REWARD")
 	propAllowDelegateResource       = []byte("ALLOW_DELEGATE_RESOURCE")
@@ -85,6 +89,20 @@ const DefaultTransactionFee int64 = 10
 // DefaultCreateAccountFee is the fixed bandwidth burn for an uncovered activation.
 // It is distinct from CREATE_NEW_ACCOUNT_FEE_IN_SYSTEM_CONTRACT.
 const DefaultCreateAccountFee int64 = 100_000
+
+// DefaultUpdateAccountPermissionFee is java-tron's permission-layout update fee.
+const DefaultUpdateAccountPermissionFee int64 = 100_000_000
+
+// DefaultMultiSignFee is charged once when a transaction carries more than one
+// signature (not once per additional signature), matching Manager.consumeMultiSignFee.
+const DefaultMultiSignFee int64 = 1_000_000
+
+// DefaultMemoFee is the unconfigured local/genesis value, not a historical fee rate.
+const DefaultMemoFee int64 = 0
+
+// DefaultTotalSignNum bounds the number of permission keys and signatures accepted by
+// a transaction at genesis. java-tron seeds this dynamic property to five.
+const DefaultTotalSignNum int64 = 5
 
 // PutInt64 stores v under key as an 8-byte big-endian value (java-tron ByteArray.fromLong).
 func (s *PropertyStore) PutInt64(key []byte, v int64) error {
@@ -197,6 +215,42 @@ func (s *PropertyStore) TransactionFee() (int64, error) {
 // CreateAccountFee returns CREATE_ACCOUNT_FEE, the native account-creation charge.
 func (s *PropertyStore) CreateAccountFee() (int64, error) {
 	return s.getOr(propCreateAccountFee, DefaultCreateAccountFee)
+}
+
+// UpdateAccountPermissionFee returns UPDATE_ACCOUNT_PERMISSION_FEE.
+func (s *PropertyStore) UpdateAccountPermissionFee() (int64, error) {
+	return s.getOr(propUpdateAccountPermissionFee, DefaultUpdateAccountPermissionFee)
+}
+
+// MultiSignFee returns MULTI_SIGN_FEE, charged once for a transaction with multiple
+// signatures.
+func (s *PropertyStore) MultiSignFee() (int64, error) {
+	return s.getOr(propMultiSignFee, DefaultMultiSignFee)
+}
+
+// MemoFee returns the per-transaction surcharge for non-empty raw_data.data.
+// Strict checkpoint replay requires the native parent property; its absence
+// (or absence from a portable read set) never means the zero genesis default.
+func (s *PropertyStore) MemoFee(strict bool) (int64, error) {
+	v, present, err := s.GetInt64(propMemoFee)
+	if err != nil {
+		return 0, err
+	}
+	if !present {
+		if strict {
+			return 0, fmt.Errorf("checkpoint: missing %s", propMemoFee)
+		}
+		return DefaultMemoFee, nil
+	}
+	if v < 0 {
+		return 0, fmt.Errorf("negative %s: %d", propMemoFee, v)
+	}
+	return v, nil
+}
+
+// TotalSignNum returns TOTAL_SIGN_NUM, the protocol-wide key/signature bound.
+func (s *PropertyStore) TotalSignNum() (int64, error) {
+	return s.getOr(propTotalSignNum, DefaultTotalSignNum)
 }
 
 // SupportDR reports getAllowDelegateResource() == 1 — V1 resource delegation (proposal #15)
@@ -405,6 +459,10 @@ func (s *PropertyStore) SeedGenesisDefaults() error {
 		{propCancelAllUnfreezeV2, 0},
 		{propTransactionFee, DefaultTransactionFee},
 		{propCreateAccountFee, DefaultCreateAccountFee},
+		{propUpdateAccountPermissionFee, DefaultUpdateAccountPermissionFee},
+		{propMultiSignFee, DefaultMultiSignFee},
+		{propMemoFee, DefaultMemoFee},
+		{propTotalSignNum, DefaultTotalSignNum},
 		{propUnfreezeDelayDays, 0},
 		{propAllowNewReward, 0},
 		{propAllowDelegateResource, 0},

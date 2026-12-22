@@ -88,7 +88,61 @@ capture-holder-ledger:
 capture-archive-prestate:
 	@python3 test/differential/capture_archive_prestate.py
 
-contract-signoff:
+.PHONY: snapshot-manifest capture-snapshot-manifest test-snapshot-manifest test-checkpoint-scan test-checkpoint-capture test-java-trace
+
+# Only capture-snapshot-manifest contacts the official mirrors (metadata only).
+# SNAPSHOT_DIR must be new for capture and point to a saved run for replay.
+snapshot-manifest:
+	@python3 -B test/differential/capture_snapshot_manifest.py
+
+capture-snapshot-manifest:
+	@python3 -B test/differential/capture_snapshot_manifest.py --fetch
+
+test-snapshot-manifest:
+	@python3 -B -m unittest discover -s test/differential -p 'test_snapshot_capture.py'
+
+# Archived wire evidence and a temporary LevelDB handoff. No network or JVM.
+test-checkpoint-scan:
+	@GOPROXY=off go test -mod=readonly -p 1 -count=1 -timeout 60s -v \
+		-run '^Test(CheckpointScan|MainnetContractBlockTarget)' ./internal/replay ./tools/checkpoint-capture
+
+# Stand-in process and small private LevelDBs only. No FullNode or P2P.
+test-checkpoint-capture:
+	@GOPROXY=off GOTRON_BUNDLE_PYTHON=1 go test -mod=readonly -p 1 -count=1 -timeout 60s ./tools/checkpoint-capture
+	@GOPROXY=off go test -mod=readonly -p 1 -count=1 -timeout 30s -run '^TestCheckpointBundle' ./internal/replay
+
+# JDK-only wire and lifecycle controls. No Gradle or java-tron checkout.
+test-java-trace:
+	@GOTRON_TRACE_JDK=1 go test -mod=readonly -p 1 -count=1 -timeout 60s ./tools/jtron-oracle/trace
+
+.PHONY: contract-checkpoint-target contract-checkpoint-preflight contract-signoff-strict test-checkpoint-gate test-checkpoint-diff
+
+# Candidate only: never generate or adopt a new pin during strict replay.
+contract-checkpoint-target:
+	@GOPROXY=off go run -mod=readonly -p 1 ./cmd/gotron --contract-describe-target \
+		--contract-replay="$${CHECKPOINT_FIXTURE-test/differential/testdata/contract_block.json}"
+
+# PARENT, CHILD and (for strict replay) OUT are passed through the environment.
+# Never substitute control artifacts when an operator input is absent.
+contract-checkpoint-preflight:
+	@python3 -B test/differential/check_checkpoint_inputs.py
+
+contract-signoff-strict:
+	@python3 -B test/differential/check_contract_signoff.py
+
+test-checkpoint-gate:
+	@python3 -B -m unittest discover -s test/differential -p 'test_checkpoint_*.py'
+
+# Run the actual verifier and gotron on synthetic cold databases. Require
+# matching read-set replay, rejection before execution and a one-key post-state failure.
+test-checkpoint-diff: test-checkpoint-gate
+	@GOPROXY=off GOTRON_BUNDLE_PYTHON=1 GOTRON_BUNDLE_GATE=1 go test -mod=readonly -p 1 -count=1 -timeout 180s -v \
+		-run '^TestBundle(Rebuild|StrictExecution|StrictChildMismatch)$$' ./tools/checkpoint-capture
+	@GOPROXY=off go test -mod=readonly -p 1 -count=1 -timeout 100s \
+		-run '^Test(VM(TransactionStoragePreimages|RevertRollsBack)|MainnetContractBlock(AssetSponsorCheckpoint|CheckpointStrictPath))$$' \
+		./internal/actuator ./internal/node
+
+contract-signoff: test-checkpoint-gate
 	@python3 -B -m unittest discover -s test/differential -p 'test_*capture.py'
 	@GOTRON_CHECKPOINT_CONTROL_REPORT="$(CHECKPOINT_CONTROL_REPORT)" go test ./test/differential ./internal/actuator ./internal/tvm ./internal/checkpoint ./internal/consensus ./internal/node ./internal/replay ./internal/state ./internal/vmoracle -run '^TestMainnetContractBlock' -count=1 -v
 

@@ -64,6 +64,234 @@ A missing key in a portable set is an error, not a zero. Current/head data canno
 in for a parent simply because its block index still contains the old header. See
 [scope and evidence limits](SCOPE.md#strict-native-checkpoint-replay).
 
+### Checking a mainnet #86495208 handoff
+
+The opt-in gate requires **both** the exact parent and an independently produced
+java-tron child. Each input may be an immutable LevelDB directory or a complete
+portable read set. Use a **new** output directory outside both sources, with an
+existing parent. Go dependencies must be cached; the gate builds with `GOPROXY=off`.
+
+```sh
+export PARENT=/snapshots/86495207/database CHILD=/snapshots/86495208/database
+export OUT=/tmp/gotron-86495208-first-run
+make contract-checkpoint-preflight
+# Set JAVA_TRON_REVISION and CHECKPOINT_EXPORTER_REVISION from the operator's
+# records before sign-off. Strict replay includes its own preflight.
+make contract-signoff-strict
+```
+
+- `PREFLIGHT_OK` checks necessary inputs, **not execution**. The native
+  `--contract-preflight` mode checks the tips, producer, permissions, TAPOS,
+  transaction index and ring, fee counter inputs and full witness scans. For
+  LevelDB, the digest covers only the rows probed, not the entire backup.
+- The strict target accepts no saved report. After preflight it writes
+  `target.json`, `preflight.json`, `report.json`, `stderr.log` and `verdict.json` in `OUT`,
+  checks the fresh replay and reopens both exports under `inputs/`. Missing
+  inputs or outstanding evidence produce `BLOCKED`; invalid inputs, replay
+  errors or mismatches produce `FAIL`. Both are nonzero. Read the JSON status
+  on stdout, not Make's generic error code. A rejected preflight creates no OUT.
+- **Current evidence still blocks whole-block acceptance**: 74 VM write sets
+  are unknown and seven failed calls lack both total and penalty measurements.
+  Even matching counts cannot clear these 88 field gaps. A future machine
+  `PASS` does not authenticate the operator, verify untouched state or replace a
+  second independent replay. `make contract-signoff` remains an offline regression
+  suite, including the gate's negative controls, not a whole-block result.
+
+### Pinning a different mainnet checkpoint target
+
+With no target, fixture or bundle overrides, the gate uses the
+[immutable #86495208 manifest](test/differential/testdata/contract_block.target.json).
+It still requires that block's historical header, rotation, production, hash
+history, resource clocks, permission counts and fee deltas. A new target
+cannot change the old verdict. To reproduce the archived manifest offline
+without opening any state or running transactions:
+
+```sh
+( set -o pipefail; timeout -k 3 180 make contract-checkpoint-target |
+    cmp - test/differential/testdata/contract_block.target.json )
+```
+
+For another target, **before Go execution**, predeclare the scan interval
+and take its first eligible solid block above the source tip. The
+[fixed rule](internal/replay/checkpoint_target.go) requires at least 556
+transactions and 208 VM transactions; TRX, TRC10, delegation, undelegation,
+trigger, multisignature, VM success and VM failure must all be represented.
+Use the [offline selector](tools/checkpoint-capture/README.md#offline-interval-scan)
+to rebuild `scan.json` from signed block capsules and ordered raw HTTP
+receipts. It requires separate registration and solid-anchor pins and
+checks the full interval even after finding a match. `CANDIDATE` is for
+Java capture, not sign-off. Retain both scan files, the original interval
+and the independently approved `report.json` pin for capture **and** handoff.
+`timeout -k 3 100 make test-checkpoint-scan` runs the archive, synthetic
+selection, capture preflight and [read-only handoff review](tools/checkpoint-capture/README.md#receiver-side-scan-review)
+controls without network access.
+
+Keep the independent scan record. A new mainnet contract fixture needs the
+immediate parent header, signed child, complete ordered body, pinned receipt
+archive and storage commitment (`null` is unknown, `{}` is known empty).
+Include a `checkpointSelection` object with `sourceHeight`, `fromHeight`,
+`throughHeight`, `solidThrough`, `firstEligibleID` and `scanSHA256`.
+The interval is inclusive and must already be solid. The digest binds the
+declared scan; it does **not** prove finality or independently repeat it.
+
+For a traced native pair, use the [offline bundle procedure](tools/checkpoint-capture/README.md#reproducible-fixture-bundle)
+to build and verify the fixture twice. It already produces `block.json`
+and `target.json`. For sealed bundles, [use the bundled gate below](#strict-bundle-comparison)
+instead of the following standalone commands. Never regenerate a target
+inside the bundle.
+
+```sh
+# Registration only. Use a fresh private path and retain the exact output bytes.
+export CHECKPOINT_FIXTURE=/private/case/block.json
+( set -C; timeout -k 3 180 make contract-checkpoint-target > /private/case/target.json )
+# After independent review, use the previously trusted pin, not a hash
+# computed from the received file at verification time. Set PARENT/CHILD/OUT as above.
+export CHECKPOINT_TARGET=/private/case/target.json
+export CHECKPOINT_TARGET_SHA256="$TRUSTED_TARGET_SHA256"
+timeout -k 5 380 make contract-checkpoint-preflight
+timeout -k 5 1200 make contract-signoff-strict
+```
+
+The three overrides are all-or-none (Python flags: `--fixture`, `--target`,
+`--target-sha256`). The [gate](test/differential/checkpoint_target.py)
+checks the external SHA-256, fixture and receipt bindings. Preflight, replay
+and reopening both exports pass **the same pin** to gotron. Each invocation
+reconstructs the target from the bytes it actually uses, including the
+Merkle root, block and parent IDs, full ordered txIDs, transaction types,
+signature and outcome counts, and the recent-transaction ring digest.
+Diagnostic scope never reduces the denominator. A mismatch fails, with
+no automatic target replacement.
+
+Standalone registration checks the wire format, not parent permissions
+or trace provenance. A standalone `mainnet-v1` result cannot earn `PASS`.
+
+### Strict bundle comparison
+
+Use independent **bundle.json** and **target.json** pins for the same
+predeclared target. The gate derives both paths from `CHECKPOINT_BUNDLE`.
+If `CHECKPOINT_FIXTURE` or `CHECKPOINT_TARGET` is also set, it must name
+the corresponding file in that directory. A recipe-bound fixture cannot
+fall back to the standalone gate.
+
+```sh
+# On an isolated host with cached Go dependencies and Python 3.9+.
+export CHECKPOINT_BUNDLE=/private/case-a
+export CHECKPOINT_BUNDLE_SHA256="$TRUSTED_BUNDLE_SHA256"
+export CHECKPOINT_TARGET_SHA256="$TRUSTED_TARGET_SHA256"
+# Review the original selection as well as the sealed bundle:
+export CHECKPOINT_SCAN_DIR=/received/scan-a
+export CHECKPOINT_SCAN_ARCHIVE=/received/interval
+export CHECKPOINT_SCAN_REPORT_SHA256="$TRUSTED_SCAN_REPORT_SHA256"
+export PARENT=/received/frozen/parent CHILD=/received/frozen/child
+export OUT=/private/strict-001  # new, outside all inputs
+# Supply JAVA_TRON_REVISION and CHECKPOINT_EXPORTER_REVISION from operator records.
+timeout -k 5 47000 make contract-signoff-strict
+```
+
+1. The [input gate](test/differential/checkpoint_bundle.py) builds the
+   verifier and runs `-verify-bundle` against both cold LevelDB trees
+   **before** preflight. With the three scan inputs above, the same process
+   rescans the full archive and binds the selection to the observed native
+   child and exact HTTP bytes. Expect `bundle.scan.status=SCAN_VERIFIED` in
+   preflight and verdict evidence. Omitting **all three** keeps the older
+   bundle-only check, without a scan proof. Partial inputs or a missing
+   requested proof cannot silently downgrade. Budget for both the rescan
+   and a full checksum pass (12 h combined limit).
+   Keep the host and inputs immutable throughout. Directory identity
+   checks between processes are not a substitute for a cold mount.
+2. On successful preflight, `OUT/bundle.json` and `preflight.json` bind
+   the target, verified inputs and executables. `report.json` contains
+   Go observations from applied receipts. [`diff.json`](test/differential/checkpoint_diff.py)
+   compares signed positions, outcomes, return data, logs, before/after
+   storage words, energy split, bandwidth, payers and fees. It preserves
+   HTTP omissions even when Java measured those values. A rejected block
+   gets no credit for a prefix. A block-level failure has no invented txID.
+3. After a clean first comparison, the same binary runs again in
+   `OUT/repeat/` using **only the newly exported parent/child read sets**
+   as state. The gate reopens both pairs, compares the ordered per-tx
+   results and key-set digest, and requires identical reports apart from
+   read-set directories. `verdict.json` records the first difference,
+   denominators, hashes and `repeatMatched`. Review `stderr.log` on failure.
+
+**Evidence boundary:** Differences or failed execution yield `FAIL`.
+Even matching synthetic controls and repeat reports cannot authenticate
+the actual source, selection or finality. New targets remain `BLOCKED`
+pending independent real capture and review; the original archive is unchanged.
+
+Run `GOMAXPROCS=2 GOMEMLIMIT=512MiB timeout -k 5 235 make test-checkpoint-diff`
+offline. The [signed synthetic block](tools/checkpoint-capture/bundle_control_test.go)
+uses real LevelDB stores and Go execution, but **simulated** Java and HTTP
+evidence. The [controls](tools/checkpoint-capture/bundle_execution_test.go)
+require all 556 bills, 208 VM calls, settlement and the observed child keys
+to match on both native and read-set runs (`BLOCKED`, exit 2). Omitting the
+fee-pool property must reject the block before any transaction is credited.
+Changing only the native receiver balance by 1 SUN must fail after all
+receipts match. Neither failure may start the repeat.
+
+### Finding a mainnet snapshot for an independent Java replay
+
+If the historical parent is unavailable, prepare a **separate** recent mainnet
+case. Do not reuse its state for #86495208. An older backup can seed a forward
+replay of the original case only if its actual state tip is at or before #86495207.
+
+```sh
+# Offline controls:
+make test-snapshot-manifest
+# Opt in to metadata requests; use a new directory for each observation.
+export SNAPSHOT_DIR="$PWD/.cache/snapshot-manifests/mainnet-example"
+make capture-snapshot-manifest
+# Rebuild and compare against the recorded manifest, without network access.
+make snapshot-manifest
+```
+
+The [inventory tool](test/differential/capture_snapshot_manifest.py) checks
+the [documented mainnet LevelDB mirrors](https://developers.tron.network/docs/main-net-database-snapshots)
+only. It inspects at most two recent dated directories per mirror, preferring
+Lite. It reads directory listings and checksum files, uses **HEAD only** for
+archives, and never downloads a database or starts a node. If `SNAPSHOT_DIR`
+is omitted, capture creates a new local directory and prints its path.
+
+`capture.json` records the observations; `manifest.json` binds them by SHA-256
+and lists candidate URLs, compressed sizes, expected MD5s and per-source errors.
+Only `CANDIDATES` exits successfully. `PARTIAL` retains usable entries plus
+errors; `BLOCKED` means missing observations or no candidates; `FAIL` includes
+replay mismatches. Public HTTP and a same-mirror checksum cannot establish
+authenticity. Verify provenance and the actual archive separately before use.
+Neither a backup date nor a historical block index proves the stored state
+height. The existing strict gate stays pinned to its original block.
+
+### Stopping and freezing a Java replay
+
+Use the [checkpoint capture runbook](tools/checkpoint-capture/README.md)
+on a **dedicated offline copy**, never a running node's data directory.
+`make test-checkpoint-capture` runs offline controls. To read the native
+state tip without starting Java or writing files:
+
+```sh
+go run ./tools/checkpoint-capture -inspect -source /snapshots/cold/database
+```
+
+The tool defaults to a dry run. For a new target, [capture preflight](tools/checkpoint-capture/README.md#capture-preflight)
+requires `-verify-scan`, `-scan-archive` and `-scan-report-sha256` on
+both dry run and execution. It rejects a wrong source or target before any
+copy or JVM launch. `SCAN_PRECHECKED` is not the receiver's `SCAN_VERIFIED`.
+Only explicit `-execute` on isolated Linux x86-64 can launch Java.
+`FROZEN` records two sealed databases and their
+physical checksums. The [offline handoff](tools/checkpoint-capture/README.md#offline-handoff)
+checks an independently pinned manifest, both signatures, replay stores,
+witnesses, permissions, TAPOS and transaction indices. `HANDOFF_OK` and
+`PROBES_OK` are **input checks**, not execution or block acceptance.
+
+For an opt-in [Java transaction trace](tools/jtron-oracle/trace/README.md),
+pin the instrumented build before running H. Both dry run and execution
+reject a trace revision that cannot cover H's signed header version before
+starting Java. Freeze and handoff recheck the native version and compare
+the sidecar against the ordered block and reported storage
+endpoints. `make test-java-trace` runs the offline JDK/Go wire controls;
+set `GOTRON_TRACE_V37_ROOT` to the absolute path of the [clean v37 checkout](tools/jtron-oracle/trace/README.md#verify-the-v37-source)
+to check the pinned patch as well. Neither check builds or runs a FullNode.
+Probe verification cannot substitute for a trace.
+
 ## What this is (and isn't)
 
 - **Is:** a second TRON node implementation whose north star is *bit-for-bit consensus equivalence* with java-tron — same DPoS, same TVM execution & energy metering, same state roots — verified by differential replay against mainnet.
@@ -205,6 +433,10 @@ go test ./internal/actuator -run 'Test(TransferAsset|AccountCreate|AccountUpdate
 ```
 
 ## Incremental slice: bounded peer sync and read API
+
+For Nile, use the [offline network identity check](configs/nile.md):
+`go run ./cmd/gotron --check-network -c configs/nile.example.json`.
+The profile does not start a node or enable live sync.
 
 Full-node mode now binds a real TCP listener and can exchange an ancestor-first block batch
 with configured `net.peers`. The length-framed `GTS1` protocol validates version, frame size,

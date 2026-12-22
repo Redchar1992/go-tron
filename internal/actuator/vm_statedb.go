@@ -2,6 +2,7 @@ package actuator
 
 import (
 	"encoding/hex"
+	"sort"
 
 	"github.com/holiman/uint256"
 
@@ -254,12 +255,22 @@ func (s *vmStateDB) SetStorage(addr []byte, key [32]byte, value [32]byte) {
 	a.exists = true
 }
 
-// StorageWrites returns the net storage delta from the successful top-level execution.
+// StorageChange records the first observed and final committed words in a
+// single transaction. A second transaction can change the same slot again.
+type StorageChange struct {
+	Address string `json:"address"`
+	Slot    string `json:"slot"`
+	Before  string `json:"before"`
+	After   string `json:"after"`
+}
+
+// storageDelta returns the net storage delta from the successful top-level execution.
 // The returned keys are lowercase hex (21-byte address, 32-byte slot and value), matching
 // the vmoracle wire schema.  Reverted frames disappear when RevertToSnapshot restores the
 // dirty layer, so this method cannot report writes that did not survive the transaction.
-func (s *vmStateDB) StorageWrites() map[string]map[string]string {
+func (s *vmStateDB) storageDelta() (map[string]map[string]string, []StorageChange) {
 	out := make(map[string]map[string]string)
+	changes := make([]StorageChange, 0)
 	for addr, a := range s.dirty {
 		for slot := range a.dirtySlot {
 			before := a.originalStorage[slot]
@@ -267,15 +278,24 @@ func (s *vmStateDB) StorageWrites() map[string]map[string]string {
 			if before == after {
 				continue
 			}
-			if out[hex.EncodeToString([]byte(addr))] == nil {
-				out[hex.EncodeToString([]byte(addr))] = make(map[string]string)
+			address, key := hex.EncodeToString([]byte(addr)), hex.EncodeToString(slot[:])
+			if out[address] == nil {
+				out[address] = make(map[string]string)
 			}
 			// Deleting a slot is represented as the all-zero word, which is how the
 			// chain's storage trie observes a cleared value.
-			out[hex.EncodeToString([]byte(addr))][hex.EncodeToString(slot[:])] = hex.EncodeToString(after[:])
+			value := hex.EncodeToString(after[:])
+			out[address][key] = value
+			changes = append(changes, StorageChange{address, key, hex.EncodeToString(before[:]), value})
 		}
 	}
-	return out
+	sort.Slice(changes, func(i, j int) bool {
+		if changes[i].Address != changes[j].Address {
+			return changes[i].Address < changes[j].Address
+		}
+		return changes[i].Slot < changes[j].Slot
+	})
+	return out, changes
 }
 
 // Snapshot clones the dirty layer and returns its index (matches MemStateDB semantics).

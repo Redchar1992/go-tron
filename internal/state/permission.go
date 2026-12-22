@@ -42,15 +42,16 @@ func (s *PropertyStore) DuplicateSignaturesByAddress() (bool, error) {
 	return len(votes) > 0 && bytes.Count(votes, []byte{1})*100 >= len(votes)*80, nil
 }
 
-// DefaultActiveOperations is needed only for permission 2 of an absent
-// account. It must not fill gaps in an existing account's active permissions.
+// DefaultActiveOperations supplies permission 2 at native creation with multisign
+// enabled, or for the absent-account authorization fallback. It must not fill
+// gaps in an existing account's active permissions.
 func (s *PropertyStore) DefaultActiveOperations() ([]byte, error) {
 	v, err := s.db.Get(nsKey(propertyPrefix, []byte("ACTIVE_DEFAULT_OPERATIONS")))
 	if err != nil {
 		return nil, fmt.Errorf("ACTIVE_DEFAULT_OPERATIONS: %w", err)
 	}
 	if len(v) != 32 {
-		return nil, fmt.Errorf("invalid default operations length %d", len(v))
+		return nil, fmt.Errorf("ACTIVE_DEFAULT_OPERATIONS: invalid default operations length %d", len(v))
 	}
 	return v, nil
 }

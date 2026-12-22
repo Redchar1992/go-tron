@@ -1,6 +1,9 @@
 package node
 
 import (
+	"bytes"
+	"fmt"
+
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"google.golang.org/protobuf/proto"
@@ -24,6 +27,11 @@ func (m *Manager) planExistingBandwidth(tx *core.Transaction, size int, payer *c
 			return bandwidth.Charge{}, nil, err
 		}
 		if a != nil {
+			// A sponsored name transfer writes both issuance capsules. The
+			// ID and issuer alone do not distinguish two names of one issuer.
+			if a.Mirror != nil && !bytes.Equal(a.Issue.Name, a.Mirror.Name) {
+				return bandwidth.Charge{}, nil, fmt.Errorf("bandwidth: V2 mirror %s name mismatch", a.Issue.Id)
+			}
 			return bandwidth.Charge{Size: size, NetUsed: int64(size)}, a, nil
 		}
 	}

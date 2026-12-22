@@ -54,6 +54,17 @@ type StorageCoverage struct {
 // selected diagnostics. The compact JSON array uses sorted map keys and no
 // omitempty: changing {} to null would otherwise silently disable a check.
 func (f *ContractBlockFixture) checkpointStorage(vm map[string]Receipt) (*StorageCoverage, error) {
+	cov, err := f.deriveCheckpointStorage(vm)
+	if err != nil {
+		return nil, err
+	}
+	if cov.SHA256 != f.CheckpointStorageSHA256 {
+		return nil, fmt.Errorf("checkpoint storage commitment mismatch: have %s, want %s", cov.SHA256, f.CheckpointStorageSHA256)
+	}
+	return cov, nil
+}
+
+func (f *ContractBlockFixture) deriveCheckpointStorage(vm map[string]Receipt) (*StorageCoverage, error) {
 	type obligation struct {
 		ID     string                       `json:"txID"`
 		Writes map[string]map[string]string `json:"writes"`
@@ -87,8 +98,5 @@ func (f *ContractBlockFixture) checkpointStorage(vm map[string]Receipt) (*Storag
 		return nil, err
 	}
 	cov.SHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
-	if cov.SHA256 != f.CheckpointStorageSHA256 {
-		return nil, fmt.Errorf("checkpoint storage commitment mismatch: have %s, want %s", cov.SHA256, f.CheckpointStorageSHA256)
-	}
 	return &cov, nil
 }

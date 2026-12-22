@@ -52,6 +52,8 @@ type Shadow struct {
 
 // Config is the root node configuration.
 type Config struct {
+	Network string   `json:"network,omitempty"`
+	ChainID string   `json:"chainId,omitempty"`
 	Net     Net      `json:"net"`
 	HTTP    Endpoint `json:"http"`
 	GRPC    Endpoint `json:"grpc"`
@@ -89,6 +91,9 @@ func Load(path string) (*Config, error) {
 	}
 	if err := json.Unmarshal(b, cfg); err != nil {
 		return nil, fmt.Errorf("parse config %q: %w", path, err)
+	}
+	if _, err := cfg.NetworkIdentity(); err != nil {
+		return nil, fmt.Errorf("config %q: %w", path, err)
 	}
 	return cfg, nil
 }

@@ -109,9 +109,9 @@ func TestLoadState(t *testing.T) {
 	}
 }
 
-// mainnetFixture is the canonical TRON mainnet block-0, captured from TronGrid
-// (getblockbynum num=0) into testdata/mainnet_genesis.json.
-type mainnetFixture struct {
+// blockZeroFixture is the projection of TronGrid getblockbynum(num=0),
+// independent of the operator's Base58 genesis configuration.
+type blockZeroFixture struct {
 	BlockID    string `json:"blockID"`
 	TxTrieRoot string `json:"txTrieRoot"`
 	ParentHash string `json:"parentHash"`
@@ -132,7 +132,7 @@ func TestMainnetGenesisHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var f mainnetFixture
+	var f blockZeroFixture
 	if err := json.Unmarshal(raw, &f); err != nil {
 		t.Fatal(err)
 	}
@@ -181,5 +181,48 @@ func TestMainnetGenesisHash(t *testing.T) {
 	}
 	if got := hex.EncodeToString(id); got != f.BlockID {
 		t.Fatalf("genesis block id mismatch:\n got  %s\n want %s", got, f.BlockID)
+	}
+}
+
+func TestNileGenesisFromNetworkConfig(t *testing.T) {
+	var network struct {
+		Genesis Config `json:"genesis"`
+	}
+	var captured blockZeroFixture
+	for file, dst := range map[string]any{
+		"../../configs/nile.example.json": &network,
+		"testdata/nile.json":              &captured,
+	} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := network.Genesis
+	if len(g.Assets) != len(captured.Txs) || len(captured.Txs) != 3 {
+		t.Fatalf("genesis allocations: config %d, captured %d", len(g.Assets), len(captured.Txs))
+	}
+	for i, x := range captured.Txs {
+		a, err := address.FromBase58(g.Assets[i].Address)
+		if err != nil || a.Hex() != x.To || g.Assets[i].Balance != x.Amount {
+			t.Fatalf("allocation %d differs from Nile block 0: %+v, %v", i, g.Assets[i], err)
+		}
+	}
+	h, err := g.HeaderRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Number != captured.Number || h.Timestamp != captured.Timestamp ||
+		hex.EncodeToString(h.ParentHash) != captured.ParentHash ||
+		hex.EncodeToString(h.WitnessAddress) != captured.WitnessHex ||
+		hex.EncodeToString(h.TxTrieRoot) != captured.TxTrieRoot {
+		t.Fatalf("Nile raw header differs from block 0: %v", h)
+	}
+	id, err := BlockID(h)
+	if err != nil || hex.EncodeToString(id) != captured.BlockID {
+		t.Fatalf("Nile ID = %x, want %s: %v", id, captured.BlockID, err)
 	}
 }

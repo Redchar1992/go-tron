@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -46,6 +47,23 @@ func NewDatabase(base KV) *Database {
 	return &Database{base: base}
 }
 
+// IsCheckpointView identifies a native comparison overlay without probing
+// any keys. Even a failed speculative lookup would change its read set.
+func (d *Database) IsCheckpointView() bool {
+	_, ok := d.base.(interface{ CheckpointView() })
+	return ok
+}
+
+// BaseMaterialized reports whether a split-store reader incorporated the
+// complete external range into a logical read. A local KV containing just
+// the primary row cannot attest to an external range, even if its scan is empty.
+func (d *Database) BaseMaterialized(prefix []byte) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	source, ok := d.base.(interface{ Materialized([]byte) bool })
+	return ok && source.Materialized(prefix)
+}
+
 // Depth reports the number of open (uncommitted) sessions.
 func (d *Database) Depth() int {
 	d.mu.RLock()
@@ -59,6 +77,39 @@ func (d *Database) BuildSession() int {
 	defer d.mu.Unlock()
 	d.sessions = append(d.sessions, newSession())
 	return len(d.sessions)
+}
+
+// ReplaceSessions tries a competing branch above the common prefix. The
+// single chain writer must hold its lock and only mutate NEW sessions inside
+// apply. Keep the original overlays intact until the entire branch succeeds:
+// replaying them after failure could itself fail or deliver receipts twice.
+func (d *Database) ReplaceSessions(drop int, apply func() error) error {
+	d.mu.Lock()
+	old := d.sessions
+	if drop < 0 || drop > len(old) {
+		d.mu.Unlock()
+		return fmt.Errorf("db: cannot replace %d of %d sessions", drop, len(old))
+	}
+	if drop != 0 {
+		base := len(old) - drop
+		// Bound capacity so BuildSession cannot overwrite the suspended tail.
+		d.sessions = old[:base:base]
+	}
+	d.mu.Unlock()
+	accepted := false
+	defer func() {
+		if !accepted {
+			d.mu.Lock()
+			if drop == 0 {
+				clear(d.sessions[len(old):])
+			}
+			d.sessions = old
+			d.mu.Unlock()
+		}
+	}()
+	err := apply()
+	accepted = err == nil
+	return err
 }
 
 // Get reads top-down through open sessions, then the base store.

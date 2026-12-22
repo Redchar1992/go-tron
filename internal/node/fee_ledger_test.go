@@ -102,9 +102,9 @@ func TestManagerNativeFeeLedgerCreationAndRevoke(t *testing.T) {
 			rows := controlFeeProps(73, 41, 29)
 			rows["CREATE_NEW_ACCOUNT_FEE_IN_SYSTEM_CONTRACT"] = tc.surcharge
 			putFeeProps(t, p, rows)
-			b := mkBlock(t, 1, gid, 1000, transfer(t, addrA, addrC, 100))
+			b := mkBlock(t, 1, gid, 1000, timedTransfer(t, addrA, addrC, 100))
 			if tc.reject {
-				b = mkBlock(t, 1, gid, 1000, transfer(t, addrA, addrC, 100), transfer(t, addrA, addrC, 9000000))
+				b = mkBlock(t, 1, gid, 1000, timedTransfer(t, addrA, addrC, 100), timedTransfer(t, addrA, addrC, 9000000))
 			}
 			err := m.PushBlock(b)
 			if tc.reject {
@@ -148,7 +148,7 @@ func TestManagerNativeFeeLedgerVMResult(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tx := &core.Transaction{RawData: &core.TransactionRaw{FeeLimit: tc.limit, Contract: []*core.Transaction_Contract{{Type: core.Transaction_Contract_TriggerSmartContract, Parameter: param}}}}
+		tx := &core.Transaction{RawData: &core.TransactionRaw{Expiration: shortFixtureExpirationMS, FeeLimit: tc.limit, Contract: []*core.Transaction_Contract{{Type: core.Transaction_Contract_TriggerSmartContract, Parameter: param}}}}
 		var rs []*actuator.Receipt
 		m.SetReceiptSink(func(_ int64, receipts []*actuator.Receipt) { rs = receipts })
 		if err = m.PushBlock(mkBlock(t, 1, gid, 1000, tx)); err != nil {

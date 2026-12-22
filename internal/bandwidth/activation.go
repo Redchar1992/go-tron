@@ -4,8 +4,20 @@ import (
 	"fmt"
 	"math"
 
+	"google.golang.org/protobuf/proto"
+
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
+
+// ActivationTransactionSize is the v37 size predicate, not billable bandwidth.
+// Ret is omitted and exactly 65 bytes per signature are discounted. Signature
+// field framing and bytes beyond 65 are still counted. Admission owns signature
+// validation; do not remove or rewrite raw data, signatures or ret here.
+func ActivationTransactionSize(tx *core.Transaction) int64 {
+	view := &core.Transaction{RawData: tx.GetRawData(), Signature: tx.GetSignature()}
+	view.ProtoReflect().SetUnknown(tx.ProtoReflect().GetUnknown())
+	return int64(proto.Size(view)) - 65*int64(len(view.Signature))
+}
 
 // ActivationCharge reserves the weighted wire bytes from stake or burns the
 // fixed fee. Free bandwidth cannot subsidize creation. Size stays unweighted.

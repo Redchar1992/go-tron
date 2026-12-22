@@ -29,5 +29,17 @@ jobs:
       - name: build
         run: go build ./...
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - name: test
+        env:
+          GOTRON_TRACE_JDK: '1'
+          GOTRON_BUNDLE_PYTHON: '1'
+          GOTRON_BUNDLE_GATE: '1'
         run: go test ./...
+
+      - name: Offline checkpoint gate controls
+        run: timeout 90 make test-checkpoint-gate test-snapshot-manifest

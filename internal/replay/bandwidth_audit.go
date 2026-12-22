@@ -1,14 +1,9 @@
 package replay
 
 import (
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -121,38 +116,10 @@ type wireEvidence struct {
 
 func readWireEvidence(path, digest string) (*wireEvidence, error) {
 	var v wireEvidence
-	if err := readBoundEvidence(path, ".bandwidth.json.gz", digest, &v); err != nil {
+	if err := readBoundEvidence(path, bandwidthCompanionSuffix, digest, &v); err != nil {
 		return nil, err
 	}
 	return &v, nil
-}
-
-func readBoundEvidence(path, suffix, digest string, dst any) error {
-	dir, e := os.OpenRoot(filepath.Dir(path))
-	if e != nil {
-		return e
-	}
-	defer dir.Close()
-	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)) + suffix
-	file, e := dir.Open(name)
-	if e != nil {
-		return e
-	}
-	defer file.Close()
-	z, e := gzip.NewReader(file)
-	if e != nil {
-		return e
-	}
-	defer z.Close()
-	const limit = 4 << 20
-	data, e := io.ReadAll(io.LimitReader(z, limit+1))
-	if e != nil {
-		return e
-	}
-	if len(data) > limit || fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
-		return fmt.Errorf("%s: excessive evidence or incorrect SHA-256", name)
-	}
-	return json.Unmarshal(data, dst)
 }
 
 // The catalog brackets the historical height with contiguous IDs. Apply only

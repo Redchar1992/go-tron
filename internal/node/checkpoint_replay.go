@@ -25,6 +25,10 @@ import (
 // Child comparison covers the actual read/write set and the required fee stocks,
 // not all untouched chain state.
 type CheckpointReport struct {
+	TargetSHA256             string                      `json:"targetSHA256,omitempty"`
+	RecipeSHA256             string                      `json:"recipeSHA256,omitempty"`
+	Transactions             []CheckpointTransaction     `json:"transactions,omitempty"`
+	RejectedIndex            *int                        `json:"rejectedIndex,omitempty"`
 	EnergyActivity           *replay.EnergyActivityAudit `json:"energyActivity,omitempty"`
 	EnergyParent             *ParentEnergyComparison     `json:"energyParent,omitempty"`
 	Settlement               *CheckpointSettlement       `json:"settlement,omitempty"`
@@ -43,6 +47,8 @@ type CheckpointReport struct {
 	BillsChecked         int      `json:"billsChecked"`
 	BillsMatched         int      `json:"billsMatched"`
 	ParentReadKeys       int      `json:"parentReadKeys"`
+	ChildKeysRequired    int      `json:"childKeysRequired,omitempty"`
+	ChildKeysSHA256      string   `json:"childKeysSHA256,omitempty"`
 	ChildKeysChecked     int      `json:"childKeysChecked"`
 	ChildKeysMatched     int      `json:"childKeysMatched"`
 	NotVerified          []string `json:"notVerified"`
@@ -139,13 +145,28 @@ type TransactionIndexReport struct {
 }
 
 func requireIndexWrites(o *checkpointOverlay, b *core.Block) (*TransactionIndexReport, map[string]bool, error) {
+	return checkIndexRows(b, func(k []byte) ([]byte, error) {
+		m, ok := o.writes[string(k)]
+		if !ok || m.Delete {
+			return nil, fmt.Errorf("missing transaction-index write %x", k)
+		}
+		return m.Value, nil
+	})
+}
+
+// Use the same signed IDs and ring encoding to probe an independent native
+// child and to check the actual Go writes. Never use one as the other's input.
+func checkIndexRows(b *core.Block, get func([]byte) ([]byte, error)) (*TransactionIndexReport, map[string]bool, error) {
 	n := block.Number(b)
 	ids := make([][]byte, 0, len(b.Transactions))
 	required := map[string]bool{}
 	check := func(k, v []byte) error {
-		m, ok := o.writes[string(k)]
-		if !ok || m.Delete || !bytes.Equal(m.Value, v) || required[string(k)] {
-			return fmt.Errorf("missing, duplicate or wrong transaction-index write %x", k)
+		got, err := get(k)
+		if err != nil {
+			return fmt.Errorf("transaction-index row %x: %w", k, err)
+		}
+		if !bytes.Equal(got, v) || required[string(k)] {
+			return fmt.Errorf("duplicate or wrong transaction-index row %x", k)
 		}
 		required[string(k)] = true
 		return nil
@@ -195,11 +216,21 @@ func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *ch
 	for k := range parent.writes {
 		keys[k] = true
 	}
+	// Fix the denominator before any child read can fail or be skipped.
+	report.ChildKeysRequired = len(keys)
 	order := make([]string, 0, len(keys))
 	for k := range keys {
 		order = append(order, k)
 	}
 	sort.Strings(order)
+	// Commit to the actual union, including missing keys. Counts alone
+	// cannot detect a different execution path of the same size.
+	h := sha256.New()
+	for _, key := range order {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(key))))
+		h.Write([]byte(key))
+	}
+	report.ChildKeysSHA256 = hex.EncodeToString(h.Sum(nil))
 	for _, key := range order {
 		k := []byte(key)
 		m, written := parent.writes[key]
@@ -247,19 +278,62 @@ func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *ch
 func CheckpointReplayFile(path, parentPath, childPath string) (*CheckpointReport, error) {
 	return CheckpointReplayExport(path, parentPath, childPath, "")
 }
-func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*CheckpointReport, error) {
+func loadCheckpointTarget(path, pin string) (*replay.ContractBlockFixture, *core.Block, error) {
+	if pin != "" {
+		return replay.LoadPinnedCheckpoint(path, pin)
+	}
 	f, e := replay.LoadContractBlock(path)
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	b, e := f.SignedBlock()
 	if e != nil {
+		return nil, nil, e
+	}
+	return f, b, f.Block.Check(b)
+}
+
+func checkpointParent(f *replay.ContractBlockFixture, b *core.Block) (*core.Block, error) {
+	if f.ParentHeader == nil || f.ParentHeader.Number != f.Block.Number-1 {
+		return nil, errors.New("checkpoint replay requires the immediate parent")
+	}
+	h, e := f.ParentHeader.CapturedHeader()
+	if e != nil {
 		return nil, e
 	}
-	if e = f.Block.Check(b); e != nil {
+	root := &core.Block{BlockHeader: h}
+	id, e := block.ID(root)
+	if e != nil || hex.EncodeToString(id) != f.ParentHeader.BlockID || !bytes.Equal(id, block.ParentHash(b)) {
+		return nil, errors.New("checkpoint parent does not link to signed target")
+	}
+	return root, nil
+}
+
+func checkParentRotation(store db.KV, rotation *replay.WitnessRotation) error {
+	row, err := store.Get([]byte(activeScheduleKey))
+	if err != nil {
+		return fmt.Errorf("independent parent active_witnesses: %w", err)
+	}
+	if hex.EncodeToString(row) != rotation.RawHex {
+		return errors.New("native parent active_witnesses disagrees with held-out historical rotation")
+	}
+	return nil
+}
+
+func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*CheckpointReport, error) {
+	return CheckpointReplayWithTarget(path, parentPath, childPath, exportDir, "")
+}
+
+// CheckpointReplayWithTarget rechecks a nonempty pin before opening state.
+// An empty pin retains the diagnostic (non-gate) API.
+func CheckpointReplayWithTarget(path, parentPath, childPath, exportDir, pin string) (*CheckpointReport, error) {
+	f, b, e := loadCheckpointTarget(path, pin)
+	if e != nil {
 		return nil, e
 	}
 	r := &CheckpointReport{
+		TargetSHA256: pin,
+		RecipeSHA256: f.CheckpointRecipeSHA256,
 		ContractBlockReport: replay.ContractBlockReport{
 			BlockID: f.Block.BlockID, BlockNumber: f.Block.Number,
 			BlockTransactions: len(b.Transactions), RootMatched: true,
@@ -271,17 +345,9 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 			r.NotVerified = append(r.NotVerified, "parent transaction permissions")
 		}
 	}()
-	if f.ParentHeader == nil || f.ParentHeader.Number != f.Block.Number-1 {
-		return r, errors.New("checkpoint replay requires the immediate parent")
-	}
-	h, e := f.ParentHeader.CapturedHeader()
+	root, e := checkpointParent(f, b)
 	if e != nil {
 		return r, e
-	}
-	root := &core.Block{BlockHeader: h}
-	id, e := block.ID(root)
-	if e != nil || hex.EncodeToString(id) != f.ParentHeader.BlockID || !bytes.Equal(id, block.ParentHash(b)) {
-		return r, errors.New("checkpoint parent does not link to signed target")
 	}
 	r.ParentID = f.ParentHeader.BlockID
 	r.HeaderAdmission, e = f.AuditHeaderAdmission(b)
@@ -330,12 +396,8 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	}
 	overlay := &checkpointOverlay{Snapshot: p, read: map[string]bool{}, writes: map[string]db.Mutation{}}
 	if a := r.HeaderAdmission; a != nil && a.Rotation != nil {
-		row, err := overlay.Get([]byte(activeScheduleKey))
-		if err != nil {
-			return r, fmt.Errorf("independent parent active_witnesses: %w", err)
-		}
-		if hex.EncodeToString(row) != a.Rotation.RawHex {
-			return r, errors.New("native parent active_witnesses disagrees with held-out historical rotation")
+		if err := checkParentRotation(overlay, a.Rotation); err != nil {
+			return r, err
 		}
 		r.ParentRotationRowMatched = true
 	}
@@ -353,7 +415,12 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 	// No leniency, synthetic funding, state provider, ID filter or target-derived input.
 	var settlement *CheckpointSettlement
 	m.settlementSink = func(s *CheckpointSettlement) { settlement = s }
+	position := -1
+	m.checkpointTx = &position
 	e = m.PushBlock(b)
+	if e != nil && position >= 0 {
+		r.RejectedIndex = &position
+	}
 	r.ParentReadKeys = len(overlay.read)
 	if err := p.Fault(); err != nil {
 		return r, err
@@ -419,14 +486,13 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 		if hex.EncodeToString(fee.TxID) != w.ID {
 			return r, fmt.Errorf("out-of-order fee receipt at %d", i)
 		}
-		energyBurn := int64(0)
+		var got *actuator.Receipt
 		if want, ok := vm[w.ID]; ok {
 			if vi >= len(execs) || execs[vi] == nil || hex.EncodeToString(execs[vi].TxID) != w.ID {
 				return r, fmt.Errorf("out-of-order VM receipt at %d", i)
 			}
-			got := execs[vi]
+			got = execs[vi]
 			vi++
-			energyBurn = got.Energy.EnergyFee
 			n := len(r.Divergences)
 			r.ContractTxs++
 			r.Checked++
@@ -451,12 +517,17 @@ func CheckpointReplayExport(path, parentPath, childPath, exportDir string) (*Che
 				r.Matched++
 			}
 		}
+		row, err := checkpointTransaction(i, fee, got)
+		if err != nil {
+			return r, err
+		}
+		r.Transactions = append(r.Transactions, row)
 		n := len(r.Divergences)
 		r.BillsChecked++
 		for _, v := range []struct {
 			field     string
 			got, want int64
-		}{{"netUsage", fee.NetUsage + fee.FreeNetUsage, w.NetUsage}, {"netFee", fee.NetFee, w.NetFee}, {"totalFee", fee.Fee + energyBurn, w.Fee}} {
+		}{{"netUsage", row.NetUsage, w.NetUsage}, {"netFee", row.NetFee, w.NetFee}, {"totalFee", row.TotalFee, w.Fee}} {
 			if v.got != v.want {
 				addDivergence(&r.ContractBlockReport, w.ID, v.field, fmt.Sprint(v.got), fmt.Sprint(v.want))
 			}

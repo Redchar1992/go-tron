@@ -298,7 +298,8 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 		path := t.TempDir()
 		saveStores(t, path, cut)
 		r, e := CheckpointReplayExport(fixture, path, "", t.TempDir())
-		if e == nil || !strings.Contains(e.Error(), `required java-tron store "trans"`) || r.ParentReadSet != "" || r.AcceptedTransactions != 0 {
+		if e == nil || !strings.Contains(e.Error(), `required java-tron store "trans"`) || r.ParentReadSet != "" || r.AcceptedTransactions != 0 ||
+			r.RejectedIndex == nil || *r.RejectedIndex != 0 || len(r.Transactions) != 0 {
 			t.Fatalf("missing native index accepted or exported: %v", e)
 		}
 	})
@@ -372,6 +373,18 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if r.AcceptedTransactions != 2 || r.BillsMatched != 2 || r.Checked != 1 || r.Matched != 1 || !r.ParentLinked || r.ParentReadKeys == 0 || r.ChildKeysChecked == 0 || r.ChildKeysChecked != r.ChildKeysMatched || len(r.SkippedContractTxIDs) != 0 {
 		t.Fatalf("wrong strict coverage %+v", r)
 	}
+	if len(r.Transactions) != 2 || r.RejectedIndex != nil || len(r.ChildKeysSHA256) != 64 {
+		t.Fatalf("missing per-transaction or key evidence: %+v", r)
+	}
+	native, call := r.Transactions[0], r.Transactions[1]
+	if native.ID != child.Transactions[0].TxID || native.State != "NATIVE" || native.NetUsage != wireUnits[0] ||
+		native.NetPayer != hex.EncodeToString(a) || call.Index != 1 || call.ID != child.Transactions[1].TxID ||
+		call.State != "COMMIT" || call.Origin != hex.EncodeToString(b) || call.Owner != call.Origin ||
+		call.Return != hex.EncodeToString(word) || call.ContractAddress != hex.EncodeToString(c) ||
+		call.EnergyTotal != 66 || call.EnergyFee != 6600 || call.TotalFee != 6600+2*wireUnits[1] ||
+		call.Writes == nil || len(call.Writes) != 0 || call.Logs == nil {
+		t.Fatalf("wrong Go execution observations: %+v", r.Transactions)
+	}
 	if q := r.Settlement.Permissions; q == nil || q.Transactions != 2 || q.Signatures != 2 || q.Active != 1 || q.Multisigned != 0 || !q.DuplicateByAddress || q.TotalSignNum != 5 {
 		t.Fatalf("incomplete historical admission counts: %+v", q)
 	}
@@ -398,6 +411,59 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if r.ParentReadSet == "" || r.ChildReadSet == "" {
 		t.Fatal("missing portable disk reads")
 	}
+	t.Run("preflight verifies native and portable inputs without executing or exporting", func(t *testing.T) {
+		if r.ChildKeysRequired != r.ChildKeysChecked {
+			t.Fatalf("checked %d of %d required child keys", r.ChildKeysChecked, r.ChildKeysRequired)
+		}
+		out := filepath.Join(t.TempDir(), "unused")
+		for _, pair := range []struct{ parent, child, format string }{
+			{parentDir, childDir, "leveldb"}, {r.ParentReadSet, r.ChildReadSet, "readset"},
+		} {
+			probe, err := CheckpointPreflightFile(fixture, pair.parent, pair.child, out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if probe.Network != "mainnet" || probe.GenesisID != checkpoint.MainnetGenesis ||
+				probe.Parent.Tip.ID != p.BlockID || probe.Child.Tip.ID != child.BlockID ||
+				!reflect.DeepEqual(probe.Permissions, r.Settlement.Permissions) ||
+				probe.RecentSHA256 != r.TransactionIndex.RecentSHA256 ||
+				!reflect.DeepEqual(probe.EvidenceGaps, []string{child.Transactions[1].TxID + ":storage"}) {
+				t.Fatalf("wrong input inventory: %+v", probe)
+			}
+			for _, inv := range []*checkpoint.Inventory{probe.Parent, probe.Child} {
+				if inv.Format != pair.format || inv.Points == 0 || inv.Witnesses == 0 || len(inv.ObservedSHA256) != 64 {
+					t.Fatalf("incomplete inventory: %+v", inv)
+				}
+				if pair.format == "readset" && inv.ReadSetSHA256 != inv.ObservedSHA256 {
+					t.Fatalf("export digest changed: %+v", inv)
+				}
+			}
+		}
+		if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("probe created output: %v", err)
+		}
+	})
+	t.Run("preflight rejects wrong sources and output aliases", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(childDir, alias); err != nil {
+			t.Fatal(err)
+		}
+		badName := filepath.Join(t.TempDir(), strings.Repeat("0", 64)+".readset.json.gz")
+		if err := os.Link(r.ChildReadSet, badName); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct{ parent, child, out, want string }{
+			{parentDir, "", "", "requires both"},
+			{childDir, parentDir, "", "wrong/missing"},
+			{r.ParentReadSet, r.ParentReadSet, "", "foreign checkpoint"},
+			{r.ParentReadSet, badName, "", "digest-mismatched"},
+			{parentDir, childDir, filepath.Join(alias, "new"), "outside immutable checkpoint"},
+		} {
+			if _, err := CheckpointPreflightFile(fixture, tc.parent, tc.child, tc.out); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		}
+	})
 	wantFees := []NativeFeeComparison{
 		{Property: "BURN_TRX_AMOUNT", ParentSun: 73, GoChildSun: 73 + 2*wireUnits[1] + 6600, NativeChildSun: 73 + 2*wireUnits[1] + 6600},
 		{Property: "TOTAL_CREATE_ACCOUNT_COST", ParentSun: 29, GoChildSun: 29, NativeChildSun: 29},
@@ -422,7 +488,8 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if err != nil || standalone.ParentReadKeys != r.ParentReadKeys || standalone.ChildKeysMatched != r.ChildKeysMatched || standalone.BillsMatched != 2 || standalone.Matched != 1 {
 		t.Fatalf("portable replay differs: %+v %v", standalone, err)
 	}
-	if !reflect.DeepEqual(standalone.Settlement, r.Settlement) || !reflect.DeepEqual(standalone.NativeFeeCounters, wantFees) {
+	if !reflect.DeepEqual(standalone.Settlement, r.Settlement) || !reflect.DeepEqual(standalone.NativeFeeCounters, wantFees) ||
+		!reflect.DeepEqual(standalone.Transactions, r.Transactions) || standalone.ChildKeysSHA256 != r.ChildKeysSHA256 {
 		t.Fatal("portable fee and reward evidence did not round trip")
 	}
 	// The file still has the correct parent and a valid content digest but one
@@ -448,6 +515,15 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	checkPermissionReadSet(t, fixture, pack, points, b)
 	checkHistoryPortable(t, fixture, r, s, pack, points)
 	checkRewardReadSet(t, fixture, pack, points)
+	t.Run("preflight rejects a rehashed wrong genesis", func(t *testing.T) {
+		foreign := maps.Clone(points)
+		foreign["block-index:0000000000000000"], _ = json.Marshal(bytes.Repeat([]byte{1}, 32))
+		input := maps.Clone(pack)
+		input["points"], _ = json.Marshal(foreign)
+		if _, err := CheckpointPreflightFile(fixture, writeControlReadSet(t, input), r.ChildReadSet, ""); err == nil || !strings.Contains(err.Error(), "block-index") {
+			t.Fatalf("accepted wrong network: %v", err)
+		}
+	})
 	delete(points, "account:"+hex.EncodeToString(b))
 	pack["points"], _ = json.Marshal(points)
 	bad := writeControlReadSet(t, pack)
@@ -477,6 +553,38 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	if real.ParentReadSet == "" || !strings.Contains(real.ReadSetScope, "rejected") {
 		t.Fatal("rejected path lost its input prefix")
 	}
+	t.Run("preflight reports both rejected prefix and wrong child", func(t *testing.T) {
+		const base = "../../test/differential/testdata/contract_block"
+		raw, err := os.ReadFile(base + ".target.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pin := fmt.Sprintf("%x", sha256.Sum256(raw))
+		inputs, err := CheckpointPreflightWithTarget(base+".json", real.ParentReadSet, r.ChildReadSet, "", pin)
+		if err == nil || !strings.Contains(err.Error(), "tx 13: permission: missing permission 4") || !strings.Contains(err.Error(), "child:") {
+			t.Fatalf("wrong input diagnosis: %v", err)
+		}
+		if inputs.TargetSHA256 != pin || inputs.Parent != nil || inputs.Child != nil || inputs.Permissions != nil ||
+			inputs.ReceiptOracle.Storage.Unknown != 74 || len(inputs.EvidenceGaps) != 74+7+7 {
+			t.Fatalf("incorrect preflight evidence: %+v", inputs)
+		}
+	})
+	t.Run("target substitution fails before probing or exporting", func(t *testing.T) {
+		const path = "../../test/differential/testdata/contract_block.json"
+		badPin := strings.Repeat("0", 64)
+		out := filepath.Join(t.TempDir(), "unused")
+		probe, err := CheckpointPreflightWithTarget(path, parentDir, childDir, out, badPin)
+		if probe != nil || err == nil || !strings.Contains(err.Error(), "target SHA-256 mismatch") {
+			t.Fatalf("wrong preflight binding: %v", err)
+		}
+		report, err := CheckpointReplayWithTarget(path, parentDir, childDir, out, badPin)
+		if report != nil || err == nil || !strings.Contains(err.Error(), "target SHA-256 mismatch") {
+			t.Fatalf("wrong replay binding: %v", err)
+		}
+		if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("wrong target created output: %v", err)
+		}
+	})
 	again, againErr := CheckpointReplayFile("../../test/differential/testdata/contract_block.json", real.ParentReadSet, "")
 	if againErr == nil || againErr.Error() != realErr.Error() || again.AcceptedTransactions != 0 {
 		t.Fatalf("cannot reproduce exact rejection %v / %v", realErr, againErr)

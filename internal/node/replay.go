@@ -98,10 +98,9 @@ func setFrozenV2Energy(a *core.Account, amount int64) {
 // diagnostic entrypoint (`gotron --replay <fixture>`) that exercises the M2/M2.5 pipeline
 // end-to-end without networking. Returns the number of blocks replayed.
 //
-// Replay-provisioning is enabled so a fixture that starts mid-chain can still apply its
-// TransferContract/TransferAsset transactions (balances and historical resource windows are
-// not the property under test here; roots are). See Manager.EnableReplayProvisioning, which
-// explicitly disables live fee charging for this diagnostic path.
+// Provisioning supplies TRX for transfers and disables live fee charging.
+// It cannot infer TRC10 issuance or token balances from transaction bytes.
+// A fixture lacking those prerequisites cannot certify TRC10 execution.
 func ReplayFile(path string, log *slog.Logger) (int, error) {
 	f, err := replay.Load(path)
 	if err != nil {

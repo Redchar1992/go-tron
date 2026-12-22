@@ -4,107 +4,139 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"math"
 
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/state"
 )
 
-// transferAssetActuator handles the high-frequency TRC10 transfer path. AssetV2 is
-// preferred when the owner has a matching entry; the legacy Asset map remains supported
-// for pre-ALLOW_SAME_TOKEN_NAME state.
 type transferAssetActuator struct{}
 
-func (transferAssetActuator) unpack(ctx *Context) (*core.TransferAssetContract, error) {
+// The selected issue determines the ID even in name mode. AssetV2[id] is
+// then an output mirror, not a second source of funds (AccountCapsule v37).
+type transferAssetPlan struct {
+	tc                      *core.TransferAssetContract
+	issue                   *core.AssetIssueContract
+	byID                    bool
+	owner, receiver         *core.Account
+	debitAfter, creditAfter int64
+}
+
+func (p *transferAssetPlan) balance(st *state.State, a *core.Account) (int64, error) {
+	if a == nil {
+		return 0, nil
+	}
+	if !p.byID {
+		return a.Asset[string(p.issue.Name)], nil
+	}
+	n, present := a.AssetV2[p.issue.Id]
+	if !present && a.AssetOptimized {
+		// Native snapshots resolve split balances before returning the account.
+		// An unbound optimized capsule alone does not establish a zero balance.
+		if err := st.RequireAssetCoverage(a.Address); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}
+
+func (p *transferAssetPlan) store(a *core.Account, n int64) {
+	if !p.byID {
+		if a.Asset == nil {
+			a.Asset = make(map[string]int64)
+		}
+		a.Asset[string(p.issue.Name)] = n
+	}
+	if a.AssetV2 == nil {
+		a.AssetV2 = make(map[string]int64)
+	}
+	a.AssetV2[p.issue.Id] = n
+}
+
+func unpackAssetTransfer(c *core.Transaction_Contract) (*core.TransferAssetContract, error) {
 	tc := new(core.TransferAssetContract)
-	if err := ctx.Contract.GetParameter().UnmarshalTo(tc); err != nil {
+	if err := c.GetParameter().UnmarshalTo(tc); err != nil {
 		return nil, fmt.Errorf("unpack TransferAssetContract: %w", err)
 	}
-	return tc, nil
+	return tc, validateTransferAddresses(c.GetType(), tc.OwnerAddress, tc.ToAddress)
 }
 
-func (a transferAssetActuator) Validate(ctx *Context) error {
-	tc, err := a.unpack(ctx)
+// Resolve against the current revoking session, including any issuer sponsorship
+// or earlier transfer in this block. Do not cache a plan across executions.
+func planAssetTransfer(ctx *Context) (*transferAssetPlan, error) {
+	tc, err := unpackAssetTransfer(ctx.Contract)
+	if err != nil {
+		return nil, err
+	}
+	if len(tc.AssetName) == 0 {
+		return nil, errors.New("actuator: TransferAssetContract missing asset")
+	}
+	if tc.Amount <= 0 {
+		return nil, fmt.Errorf("actuator: asset transfer amount must be positive, got %d", tc.Amount)
+	}
+	if bytes.Equal(tc.OwnerAddress, tc.ToAddress) {
+		return nil, errors.New("actuator: cannot transfer asset to self")
+	}
+	owner, err := ctx.State.Accounts.Get(tc.OwnerAddress)
+	if err != nil {
+		return nil, fmt.Errorf("actuator: asset owner account missing: %w", err)
+	}
+	if !bytes.Equal(owner.Address, tc.OwnerAddress) {
+		return nil, errors.New("actuator: asset owner account address mismatch")
+	}
+	issue, byID, err := ctx.State.TransferIssue(tc.AssetName)
+	if err != nil {
+		return nil, err
+	}
+	p := &transferAssetPlan{tc: tc, issue: issue, byID: byID, owner: owner}
+	balance, err := p.balance(ctx.State, owner)
+	if err != nil {
+		return nil, err
+	}
+	if balance < tc.Amount {
+		return nil, fmt.Errorf("actuator: insufficient asset %q: %d < %d", tc.AssetName, balance, tc.Amount)
+	}
+	p.debitAfter = balance - tc.Amount
+	p.receiver, err = nativeTransferRecipient(ctx.State, tc.ToAddress)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateNativeTransferRecipient(ctx.State, p.receiver, false); err != nil {
+		return nil, err
+	}
+	current, err := p.balance(ctx.State, p.receiver)
+	if err != nil {
+		return nil, err
+	}
+	if current < 0 {
+		return nil, fmt.Errorf("actuator: negative recipient asset %q balance %d", tc.AssetName, current)
+	}
+	p.creditAfter, err = nativeTransferCredit("asset", current, tc.Amount)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (transferAssetActuator) Validate(ctx *Context) error {
+	_, err := planAssetTransfer(ctx)
+	return err
+}
+
+func (transferAssetActuator) Execute(ctx *Context) error {
+	p, err := planAssetTransfer(ctx)
 	if err != nil {
 		return err
 	}
-	if len(tc.GetAssetName()) == 0 || len(tc.GetOwnerAddress()) == 0 || len(tc.GetToAddress()) == 0 {
-		return errors.New("actuator: TransferAssetContract missing asset or address")
-	}
-	if tc.GetAmount() <= 0 {
-		return fmt.Errorf("actuator: asset transfer amount must be positive, got %d", tc.GetAmount())
-	}
-	if bytes.Equal(tc.GetOwnerAddress(), tc.GetToAddress()) {
-		return errors.New("actuator: cannot transfer asset to self")
-	}
-	owner, err := ctx.State.Accounts.Get(tc.GetOwnerAddress())
-	if err != nil {
-		return fmt.Errorf("actuator: asset owner account missing: %w", err)
-	}
-	_, balance, ok := findAsset(owner, string(tc.GetAssetName()))
-	if !ok || balance < tc.GetAmount() {
-		return fmt.Errorf("actuator: insufficient asset %q", tc.GetAssetName())
-	}
-	return nil
-}
-
-func (a transferAssetActuator) Execute(ctx *Context) error {
-	tc, err := a.unpack(ctx)
-	if err != nil {
-		return err
-	}
-	owner, err := ctx.State.Accounts.Get(tc.GetOwnerAddress())
-	if err != nil {
-		return err
-	}
-	key := string(tc.GetAssetName())
-	mapKind, ownerBalance, ok := findAsset(owner, key)
-	if !ok || ownerBalance < tc.GetAmount() {
-		return fmt.Errorf("actuator: insufficient asset %q", tc.GetAssetName())
-	}
-	if ownerBalance-tc.GetAmount() < 0 {
-		return errors.New("actuator: asset balance underflow")
-	}
-	setAsset(owner, mapKind, key, ownerBalance-tc.GetAmount())
-
-	receiver, err := ctx.State.Accounts.Get(tc.GetToAddress())
-	if err != nil {
-		receiver = &core.Account{Address: append([]byte(nil), tc.GetToAddress()...), Type: core.AccountType_Normal}
-	}
-	_, receiverBalance, _ := findAsset(receiver, key)
-	if receiverBalance > math.MaxInt64-tc.GetAmount() {
-		return errors.New("actuator: asset balance overflow")
-	}
-	setAsset(receiver, mapKind, key, receiverBalance+tc.GetAmount())
-	if err := ctx.State.Accounts.Put(owner); err != nil {
-		return err
-	}
-	return ctx.State.Accounts.Put(receiver)
-}
-
-// findAsset returns the map carrying key ("v2" or "v1"), its balance, and presence.
-func findAsset(a *core.Account, key string) (string, int64, bool) {
-	if a == nil {
-		return "", 0, false
-	}
-	if v, ok := a.GetAssetV2()[key]; ok {
-		return "v2", v, true
-	}
-	if v, ok := a.GetAsset()[key]; ok {
-		return "v1", v, true
-	}
-	return "", 0, false
-}
-
-func setAsset(a *core.Account, kind, key string, value int64) {
-	if kind == "v2" {
-		if a.AssetV2 == nil {
-			a.AssetV2 = make(map[string]int64)
+	if p.receiver == nil {
+		p.receiver, err = newNativeAccount(ctx, p.tc.ToAddress, core.AccountType_Normal)
+		if err != nil {
+			return err
 		}
-		a.AssetV2[key] = value
-		return
 	}
-	if a.Asset == nil {
-		a.Asset = make(map[string]int64)
+	p.store(p.owner, p.debitAfter)
+	p.store(p.receiver, p.creditAfter)
+	if err := ctx.State.Accounts.Put(p.owner); err != nil {
+		return err
 	}
-	a.Asset[key] = value
+	return ctx.State.Accounts.Put(p.receiver)
 }

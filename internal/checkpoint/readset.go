@@ -115,21 +115,58 @@ func (s *Snapshot) assetRows(addr []byte) ([]rawRow, error) {
 	return rows, nil
 }
 
+// Inventory describes a verified source, not a proof of its provenance. For
+// LevelDB the digest covers just the rows read by the probe, never the full DB.
+type Inventory struct {
+	Tip            Anchor `json:"stateTip"`
+	Format         string `json:"format"`
+	Points         int    `json:"points"`
+	Witnesses      int    `json:"witnesses"`
+	ObservedSHA256 string `json:"observedSHA256"`
+	ReadSetSHA256  string `json:"readSetSHA256,omitempty"`
+}
+
+func (s *Snapshot) Inventory() (*Inventory, error) {
+	if !s.witnessesScanned {
+		return nil, errors.New("inventory requires a complete witness scan")
+	}
+	raw, err := s.verifiedBytes()
+	if err != nil {
+		return nil, err
+	}
+	i := &Inventory{Tip: s.anchor, Format: "leveldb", Points: len(s.data.Points),
+		Witnesses: s.data.WitnessRange.Count, ObservedSHA256: fmt.Sprintf("%x", sha256.Sum256(raw))}
+	if s.portable {
+		i.Format = "readset"
+		// openReadSet already checked the digest of the uncompressed input.
+		i.ReadSetSHA256 = strings.TrimSuffix(filepath.Base(s.path), readSetSuffix)
+	}
+	return i, nil
+}
+
+func (s *Snapshot) verifiedBytes() ([]byte, error) {
+	if e := s.Verify(); e != nil {
+		return nil, e
+	}
+	raw, e := json.Marshal(s.data)
+	if e != nil {
+		return nil, e
+	}
+	if len(raw) > readSetLimit {
+		return nil, errors.New("checkpoint read set exceeds portable limit")
+	}
+	return raw, nil
+}
+
 // Export writes only the observed native reads. Publish a fully closed file
 // atomically without replacing an existing artifact with the same name.
 func (s *Snapshot) Export(dir string) (string, error) {
 	if e := ValidateExport(dir, s.path); e != nil {
 		return "", e
 	}
-	if e := s.Verify(); e != nil {
-		return "", e
-	}
-	raw, e := json.Marshal(s.data)
+	raw, e := s.verifiedBytes()
 	if e != nil {
 		return "", e
-	}
-	if len(raw) > readSetLimit {
-		return "", errors.New("checkpoint read set exceeds portable limit")
 	}
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return "", e

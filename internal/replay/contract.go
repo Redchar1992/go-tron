@@ -16,9 +16,11 @@ import (
 // parent-anchored account and resource snapshots. A passing comparison is not proof that
 // all state reads in a partial fixture came from the historical chain.
 type ContractBlockFixture struct {
-	EnergyActivitySHA256     string `json:"energyActivitySHA256,omitempty"`    // Optional signed activity reference; never seeds accounts.
-	CheckpointStorageSHA256  string `json:"checkpointStorageSHA256,omitempty"` // optional pin for all VM storage annotations, outside Scope
-	HashHistorySHA256        string `json:"hashHistorySHA256,omitempty"`
+	Selection                *CheckpointSelection `json:"checkpointSelection,omitempty"`
+	CheckpointRecipeSHA256   string               `json:"checkpointRecipeSHA256,omitempty"`  // provenance binding, not a verified handoff
+	EnergyActivitySHA256     string               `json:"energyActivitySHA256,omitempty"`    // Optional signed activity reference; never seeds accounts.
+	CheckpointStorageSHA256  string               `json:"checkpointStorageSHA256,omitempty"` // optional pin for all VM storage annotations, outside Scope
+	HashHistorySHA256        string               `json:"hashHistorySHA256,omitempty"`
 	hashHistory              *hashHistoryEvidence
 	HeaderEvidenceSHA256     string `json:"headerEvidenceSHA256,omitempty"`
 	WitnessSignature         string `json:"witnessSignature,omitempty"` // standalone checkpoints without the two-source companion
@@ -121,6 +123,10 @@ func LoadContractBlock(path string) (*ContractBlockFixture, error) {
 	if err != nil {
 		return nil, err
 	}
+	return loadContractBlock(path, raw)
+}
+
+func loadContractBlock(path string, raw []byte) (*ContractBlockFixture, error) {
 	var f ContractBlockFixture
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, fmt.Errorf("replay: parse contract block %s: %w", path, err)
@@ -137,59 +143,8 @@ func LoadContractBlock(path string) (*ContractBlockFixture, error) {
 	if f.Receipts == nil {
 		f.Receipts = map[string]Receipt{}
 	}
-	if f.HashHistorySHA256 != "" {
-		if f.HeaderEvidenceSHA256 == "" || f.BandwidthEvidenceSHA256 == "" {
-			return nil, fmt.Errorf("history window requires both signed ancestry and policy")
-		}
-		f.hashHistory = new(hashHistoryEvidence)
-		if err := readBoundEvidence(path, ".hash-history.json.gz", f.HashHistorySHA256, f.hashHistory); err != nil {
-			return nil, err
-		}
-	}
-	if f.HeaderEvidenceSHA256 != "" {
-		f.headers = new(headerEvidence)
-		if err := readBoundEvidence(path, ".headers.json.gz", f.HeaderEvidenceSHA256, f.headers); err != nil {
-			return nil, err
-		}
-	}
-	if f.ReceiptArchiveSHA256 != "" {
-		if err := validateBulkOverlays(raw); err != nil {
-			return nil, err
-		}
-		f.blockInfos, err = loadReceiptArchive(path, f.ReceiptArchiveSHA256)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if f.BandwidthEvidenceSHA256 != "" {
-		if len(f.blockInfos) == 0 {
-			return nil, fmt.Errorf("replay: bandwidth evidence requires the raw receipt archive")
-		}
-		f.wire, err = readWireEvidence(path, f.BandwidthEvidenceSHA256)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if f.AssetBandwidthSHA256 != "" {
-		if f.wire == nil {
-			return nil, fmt.Errorf("replay: asset evidence requires bound fee policy and receipt archive")
-		}
-		f.assetEvidence = new(assetHistory)
-		if err = readBoundEvidence(path, ".assets.json.gz", f.AssetBandwidthSHA256, f.assetEvidence); err != nil {
-			return nil, err
-		}
-	}
-	if f.DelegationEvidenceSHA256 != "" {
-		f.delegations = new(recallHistory)
-		if err := readBoundEvidence(path, ".delegation.json.gz", f.DelegationEvidenceSHA256, f.delegations); err != nil {
-			return nil, err
-		}
-	}
-	if f.FaultPrincipalSHA256 != "" {
-		f.principal = new(principalHistory)
-		if err := readBoundEvidence(path, ".principal.json.gz", f.FaultPrincipalSHA256, f.principal); err != nil {
-			return nil, err
-		}
+	if err := f.loadContractCompanions(path, raw); err != nil {
+		return nil, err
 	}
 	return &f, nil
 }

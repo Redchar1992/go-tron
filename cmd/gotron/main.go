@@ -16,6 +16,7 @@ import (
 
 	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/node"
+	"github.com/Redchar1992/go-tron/internal/replay"
 	"github.com/Redchar1992/go-tron/internal/version"
 )
 
@@ -23,23 +24,74 @@ func main() {
 	var (
 		showVersion   = flag.Bool("version", false, "print version and exit")
 		configPath    = flag.String("c", "", "path to config file (JSON; defaults used if empty)")
+		checkNetwork  = flag.Bool("check-network", false, "verify a named network profile from -c offline and exit")
+		peerHello     string
 		witness       = flag.Bool("witness", false, "run as a Super Representative (block producer)")
 		solidity      = flag.Bool("solidity", false, "run as a solidity (confirmed-state) node")
 		p2pDisable    = flag.Bool("p2p-disable", false, "disable P2P networking (isolated API/diagnostics)")
 		replayPath    = flag.String("replay", "", "differential-replay a captured-block fixture and exit (diagnostic)")
 		contractPath  = flag.String("contract-replay", "", "replay a contract fixture offline and print a scoped JSON report, including skipped transactions and storage reads")
+		describe      = flag.Bool("contract-describe-target", false, "derive a candidate target manifest from --contract-replay without opening state or executing")
+		targetSHA     string
 		checkpointDir = flag.String("contract-checkpoint", "", "replay every transaction against a consolidated, immutable java-tron LevelDB database or content-addressed read set at the exact parent (offline)")
+		preflight     = flag.Bool("contract-preflight", false, "probe both native checkpoint inputs without executing or exporting (offline)")
 		readSetDir    = flag.String("contract-export-readset", "", "write content-addressed portable read sets to a separate output directory; requires --contract-checkpoint")
 		postDir       = flag.String("contract-post-checkpoint", "", "compare the observed read/write set to a separate immutable database at the target; requires --contract-checkpoint")
 		logLevel      = flag.String("log-level", "info", "log level: debug|info|warn|error")
 	)
+	flag.Func("peer-hello", "with --check-network, inspect a saved P2P_HELLO (type byte + protobuf)", func(value string) error {
+		if value == "" || peerHello != "" {
+			return fmt.Errorf("expected one nonempty P2P_HELLO file path")
+		}
+		peerHello = value
+		return nil
+	})
+	flag.Func("contract-target-sha256", "trusted manifest SHA-256 for both checkpoint inputs", func(value string) error {
+		if targetSHA != "" || len(value) != 64 {
+			return fmt.Errorf("expected exactly one nonempty SHA-256 pin")
+		}
+		targetSHA = value
+		return nil
+	})
 	flag.Parse()
+
+	if *checkNetwork || peerHello != "" {
+		if err := checkNetworkFlags(flag.CommandLine, *checkNetwork, *configPath); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if err := checkNetworkFile(*configPath, peerHello, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if *showVersion {
 		fmt.Println("gotron", version.String())
 		return
 	}
 
+	if *describe {
+		if *contractPath == "" || *preflight || *checkpointDir != "" || *postDir != "" || *readSetDir != "" ||
+			targetSHA != "" || *replayPath != "" || *witness || *solidity {
+			fmt.Fprintln(os.Stderr, "--contract-describe-target requires only --contract-replay")
+			os.Exit(2)
+		}
+		raw, err := replay.DescribeCheckpointTarget(*contractPath)
+		if err == nil {
+			_, err = os.Stdout.Write(raw)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if (*preflight || targetSHA != "") && (*contractPath == "" || *checkpointDir == "" || *postDir == "") {
+		fmt.Fprintln(os.Stderr, "preflight or target pin requires --contract-replay, --contract-checkpoint and --contract-post-checkpoint")
+		os.Exit(2)
+	}
 	if (*checkpointDir != "" && *contractPath == "") || ((*postDir != "" || *readSetDir != "") && *checkpointDir == "") {
 		fmt.Fprintln(os.Stderr, "--contract-checkpoint requires --contract-replay; --contract-post-checkpoint requires both")
 		os.Exit(2)
@@ -50,16 +102,10 @@ func main() {
 			os.Exit(2)
 		}
 		if *checkpointDir != "" {
-			report, err := node.CheckpointReplayExport(*contractPath, *checkpointDir, *postDir, *readSetDir)
-			if report != nil {
-				if e := json.NewEncoder(os.Stdout).Encode(report); e != nil {
-					fmt.Fprintln(os.Stderr, e)
-					os.Exit(1)
-				}
-			}
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
+			if *preflight {
+				printCheckpoint(node.CheckpointPreflightWithTarget(*contractPath, *checkpointDir, *postDir, *readSetDir, targetSHA))
+			} else {
+				printCheckpoint(node.CheckpointReplayWithTarget(*contractPath, *checkpointDir, *postDir, *readSetDir, targetSHA))
 			}
 			return // Receipt agreement, not a proof of the global state or DPoS.
 		}
@@ -126,6 +172,19 @@ func main() {
 	log.Info("shutdown signal received")
 	if err := n.Stop(); err != nil {
 		log.Error("node stop failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+func printCheckpoint[T any](report *T, err error) {
+	if report != nil {
+		if e := json.NewEncoder(os.Stdout).Encode(report); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }

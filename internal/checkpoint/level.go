@@ -209,7 +209,7 @@ func (s *tables) close() error {
 	}
 	return errors.Join(e, s.root.Close())
 }
-func (s *tables) consolidated() error {
+func (s *tables) rejectV2() error {
 	entries, e := fs.ReadDir(s.root.FS(), "checkpoint")
 	if e != nil && !errors.Is(e, fs.ErrNotExist) {
 		return e
@@ -217,7 +217,15 @@ func (s *tables) consolidated() error {
 	if len(entries) != 0 {
 		return fmt.Errorf("unmerged java-tron v2 checkpoint: use a consolidated offline snapshot")
 	}
-	if _, e = s.root.Stat("tmp"); errors.Is(e, fs.ErrNotExist) {
+	return nil
+}
+
+func (s *tables) consolidated() error {
+	if e := s.rejectV2(); e != nil {
+		return e
+	}
+	_, e := s.root.Stat("tmp")
+	if errors.Is(e, fs.ErrNotExist) {
 		return nil
 	}
 	if e != nil {

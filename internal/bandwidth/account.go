@@ -63,11 +63,15 @@ func (c Charge) TotalFee() int64 { return c.NetFee }
 type Receipt struct {
 	TxID               []byte
 	Owner              []byte
+	NetPayer           []byte // issuer for sponsored TRC10 bandwidth; otherwise Owner
 	Size               int
 	FreeNetUsage       int64
 	NetUsage           int64
 	NetFee             int64
 	AccountCreationFee int64
+	ContractFee        int64
+	MultiSignFee       int64
+	MemoFee            int64 // flat surcharge paid by Owner, never the bandwidth sponsor
 	Fee                int64
 }
 

@@ -142,7 +142,7 @@ func TestNodeRecoversJournaledBlockAfterUncleanClose(t *testing.T) {
 		t.Fatalf("PushBlock: %v", err)
 	}
 	// Deliberately close only the committed engine: the revoking session and clean head
-	// marker are not flushed, while the pre-apply journal entry is durable.
+	// marker are not flushed, while the accepted suffix and decision are durable.
 	if err := n.committed.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestNodePersistsAppliedHeadAndStateAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := append([]byte(nil), n.Manager().Head().ID...)
-	b := mkBlock(t, 1, parent, 2234, transfer(t, addrA, addrB, 100))
+	b := mkBlock(t, 1, parent, 2234, timedTransfer(t, addrA, addrB, 100))
 	if err := n.Manager().PushBlock(b); err != nil {
 		t.Fatalf("PushBlock: %v", err)
 	}

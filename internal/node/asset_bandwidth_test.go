@@ -118,7 +118,8 @@ func TestMainnetContractBlockAssetSponsorCheckpoint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(bills) != 1 || bills[0].NetUsage != n || bills[0].FreeNetUsage != 0 || bills[0].Fee != 0 || bills[0].NetFee != 0 {
+			if len(bills) != 1 || bills[0].NetUsage != n || bills[0].FreeNetUsage != 0 || bills[0].Fee != 0 || bills[0].NetFee != 0 ||
+				!bytes.Equal(bills[0].NetPayer, issuer) || !bytes.Equal(bills[0].Owner, op.OwnerAddress) {
 				t.Fatalf("sponsor bill: %+v", bills)
 			}
 			if err = m.db.CommitAllAtomic(nil); err != nil {

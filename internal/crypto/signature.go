@@ -67,21 +67,33 @@ func (s *BlockSigner) Sign(digest []byte) ([]byte, error) {
 // VerifyBlockSignature recovers the secp256k1 public key and checks that its TRON
 // address is the witness address carried by the block header.
 func VerifyBlockSignature(digest, signature, witness []byte) bool {
-	if len(digest) != 32 || len(signature) != 65 || len(witness) != 21 {
-		return false
+	address, err := RecoverAddress(digest, signature)
+	return err == nil && bytes.Equal(address, witness)
+}
+
+// RecoverAddress recovers the 21-byte TRON address that signed digest. Transaction
+// signatures and witness signatures use the same compact secp256k1 wire format:
+// [r || s || recovery-id]. Keeping recovery in this package avoids the transaction
+// admission path having to duplicate the low-level signature canonicalization.
+func RecoverAddress(digest, signature []byte) ([]byte, error) {
+	if len(digest) != 32 {
+		return nil, ErrSignatureHash
+	}
+	if len(signature) != 65 {
+		return nil, ErrSignatureLength
 	}
 	recovery := signature[64]
 	if recovery > 3 {
-		return false
+		return nil, errors.New("crypto: invalid signature recovery id")
 	}
 	compact := make([]byte, 65)
 	compact[0] = 27 + recovery
 	copy(compact[1:], signature[:64])
 	pub, _, err := ecdsa.RecoverCompact(compact, digest)
 	if err != nil {
-		return false
+		return nil, fmt.Errorf("crypto: recover signature: %w", err)
 	}
-	return bytes.Equal(publicKeyAddress(pub.SerializeUncompressed()), witness)
+	return publicKeyAddress(pub.SerializeUncompressed()), nil
 }
 
 func publicKeyAddress(uncompressed []byte) []byte {

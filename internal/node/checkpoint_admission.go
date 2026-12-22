@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 
+	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/crypto"
@@ -39,6 +40,21 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 	}
 	if err := consensus.VerifyWitnessSignature(h, key, crypto.VerifyWitnessKey); err != nil {
 		return err
+	}
+	return m.checkCheckpointTransferAddresses(b)
+}
+
+// The checkpoint probes and block path both inspect payer permissions
+// before execution. Reject malformed transfer bytes before a parent lookup
+// can turn an invalid endpoint into a missing read-set requirement.
+func (m *Manager) checkCheckpointTransferAddresses(b *core.Block) error {
+	for i, tx := range b.GetTransactions() {
+		if _, err := actuator.NativeTransferTarget(tx); err != nil {
+			if m.checkpointTx != nil {
+				*m.checkpointTx = i
+			}
+			return fmt.Errorf("block %d tx %d: %w", block.Number(b), i, err)
+		}
 	}
 	return nil
 }

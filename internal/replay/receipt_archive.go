@@ -1,16 +1,11 @@
 package replay
 
 import (
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
 
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
@@ -45,43 +40,6 @@ type blockInfo struct {
 	ContractResult  []string      `json:"contractResult"`
 	ContractAddress string        `json:"contract_address"`
 	Logs            []ReceiptLog  `json:"log"`
-}
-
-// The companion name is derived, not a URL or arbitrary path from a fixture.
-// Check the digest of the raw HTTP JSON, not gzip timestamps or headers.
-func loadReceiptArchive(path, digest string) ([]blockInfo, error) {
-	if len(digest) != 64 {
-		return nil, fmt.Errorf("replay: invalid receipt archive SHA-256")
-	}
-	dir, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)) + ".receipts.json.gz"
-	f, err := dir.Open(name)
-	if err != nil {
-		return nil, fmt.Errorf("replay: open receipt archive: %w", err)
-	}
-	defer f.Close()
-	z, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, err
-	}
-	defer z.Close()
-	const limit = 32 << 20
-	b, err := io.ReadAll(io.LimitReader(z, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > limit || fmt.Sprintf("%x", sha256.Sum256(b)) != digest {
-		return nil, fmt.Errorf("replay: oversized receipt archive or SHA-256 mismatch")
-	}
-	var entries []blockInfo
-	if err := json.Unmarshal(b, &entries); err != nil {
-		return nil, fmt.Errorf("replay: decode receipt archive: %w", err)
-	}
-	return entries, nil
 }
 
 // Check wire-field presence before JSON defaults erase the distinction between

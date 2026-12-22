@@ -19,6 +19,13 @@ const (
 // genesis blackhole account or pool distribution; never certify them as burns.
 type feeLedger struct{ props *state.PropertyStore }
 
+func addNonnegativeFee(total, amount int64) (int64, bool) {
+	if total < 0 || amount < 0 || amount > math.MaxInt64-total {
+		return 0, false
+	}
+	return total + amount, true
+}
+
 func openFeeLedger(p *state.PropertyStore, strict bool) (*feeLedger, error) {
 	read := func(key string) (int64, bool, error) {
 		v, ok, err := p.GetInt64([]byte(key))
@@ -67,10 +74,11 @@ func (l *feeLedger) add(key string, delta int64) error {
 	if err != nil {
 		return err
 	}
-	if delta < 0 || v < 0 || delta > math.MaxInt64-v {
+	next, ok := addNonnegativeFee(v, delta)
+	if !ok {
 		return fmt.Errorf("invalid fee posting %s: %d + %d", key, v, delta)
 	}
-	return l.props.PutInt64([]byte(key), v+delta)
+	return l.props.PutInt64([]byte(key), next)
 }
 
 func (l *feeLedger) wire(r bandwidth.Receipt, creates bool) error {

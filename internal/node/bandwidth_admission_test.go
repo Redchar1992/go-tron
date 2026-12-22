@@ -32,7 +32,7 @@ func TestManagerChargesBandwidthBeforeVMAdmission(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	tx := &core.Transaction{RawData: &core.TransactionRaw{FeeLimit: 10_000_000, Contract: []*core.Transaction_Contract{{Type: core.Transaction_Contract_TriggerSmartContract, Parameter: p}}}}
+	tx := &core.Transaction{RawData: &core.TransactionRaw{Expiration: shortFixtureExpirationMS, FeeLimit: 10_000_000, Contract: []*core.Transaction_Contract{{Type: core.Transaction_Contract_TriggerSmartContract, Parameter: p}}}}
 	size, e := bandwidth.BillableSize(tx, true)
 	if e != nil {
 		t.Fatal(e)
@@ -69,7 +69,7 @@ func TestManagerChargesActivationSurchargeWithStakedBandwidth(t *testing.T) {
 	if e := st.Accounts.Put(&core.Account{Address: addrA, Balance: 1_000_123, Frozen: []*core.Account_Frozen{{FrozenBalance: 1_000_000}}}); e != nil {
 		t.Fatal(e)
 	}
-	tx := transfer(t, addrA, addrC, 123)
+	tx := timedTransfer(t, addrA, addrC, 123)
 	var fees []bandwidth.Receipt
 	m.SetFeeReceiptSink(func(_ int64, r []bandwidth.Receipt) { fees = r })
 	if e := m.PushBlock(mkBlock(t, 1, gid, 3000, tx)); e != nil {

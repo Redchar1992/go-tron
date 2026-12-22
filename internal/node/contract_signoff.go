@@ -18,7 +18,7 @@ import (
 // VM receipt fields are compared to the on-chain transaction-info oracle, and deferred fields
 // are reported explicitly instead of being treated as a pass.
 func SignoffContractBlockFile(path string) (*replay.ContractBlockReport, error) {
-	f, err := replay.LoadContractBlock(path)
+	f, err := replay.LoadScopedContractBlock(path)
 	if err != nil {
 		return nil, err
 	}

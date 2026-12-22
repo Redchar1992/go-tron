@@ -86,6 +86,13 @@ func (k *KhaosDB) StartWithID(root *core.Block, id []byte) error {
 // The head advances only when the new block's number is strictly greater (first-seen
 // wins ties) — the TRON longest-chain fork rule.
 func (k *KhaosDB) Push(b *core.Block) (*KBlock, error) {
+	return k.PushWithApply(b, nil)
+}
+
+// PushWithApply lets the chain writer apply a prospective head while the
+// previous fork window is still intact. A rejected tip must not prune it.
+// Duplicate blocks and shorter branches never call apply.
+func (k *KhaosDB) PushWithApply(b *core.Block, apply func(node, previous *KBlock) error) (*KBlock, error) {
 	id, err := block.ID(b)
 	if err != nil {
 		return nil, err
@@ -107,10 +114,54 @@ func (k *KhaosDB) Push(b *core.Block) (*KBlock, error) {
 	}
 	k.blocks[key(id)] = node
 	if k.head == nil || node.Num > k.head.Num {
+		previous := k.head
 		k.head = node
+		if apply != nil {
+			if err := apply(node, previous); err != nil {
+				k.RejectTip(node.ID, previous)
+				return nil, err
+			}
+		}
 		k.prune()
 	}
 	return node, nil
+}
+
+// ReplaySuffix attaches a previously selected, contiguous canonical suffix.
+// The caller supplies the choice, not a bag of blocks for fork selection.
+// Keep the old window until replay of the entire suffix has succeeded.
+func (k *KhaosDB) ReplaySuffix(blocks []*core.Block, apply func([]*KBlock) error) error {
+	if len(blocks) == 0 || k.head == nil {
+		return ErrUnlinked
+	}
+	previous, parent := k.head, k.head
+	nodes := make([]*KBlock, 0, len(blocks))
+	for _, b := range blocks {
+		id, err := block.ID(b)
+		if err != nil {
+			return err
+		}
+		n := block.Number(b)
+		pid := block.ParentHash(b)
+		if n <= parent.Num || n-1 != parent.Num || !bytes.Equal(pid, parent.ID) || k.Contains(id) {
+			return ErrUnlinked
+		}
+		parent = &KBlock{Block: b, ID: id, ParentID: pid, Num: n, Parent: parent}
+		nodes = append(nodes, parent)
+	}
+	for _, n := range nodes {
+		k.blocks[key(n.ID)] = n
+	}
+	k.head = parent
+	if err := apply(nodes); err != nil {
+		for _, n := range nodes {
+			delete(k.blocks, key(n.ID))
+		}
+		k.head = previous
+		return err
+	}
+	k.prune()
+	return nil
 }
 
 // Head returns the current chain tip.

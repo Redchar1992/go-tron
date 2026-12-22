@@ -1,5 +1,9 @@
 # jtron-oracle
 
+For per-transaction evidence **during an actual FullNode block session**,
+see the separate [opt-in trace overlay and verifier](trace/README.md).
+The in-memory oracle below does not generate that evidence.
+
 `jtron-oracle` is the java-tron half of go-tron's differential TVM harness. It executes a
 fully specified in-memory world through java-tron's real `Program` and `VM`, then emits the
 same normalized `Execution` JSON as `internal/vmoracle`.

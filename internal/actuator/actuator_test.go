@@ -1,6 +1,8 @@
 package actuator
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/types/known/anypb"
@@ -52,9 +54,32 @@ func accountUpdateTx(t *testing.T, owner, name []byte) *core.Transaction {
 	}}
 }
 
-func TestTransferApplyAndRollback(t *testing.T) {
+func transferTestAddress(last byte) []byte {
+	a := make([]byte, 21)
+	a[0], a[20] = 0x41, last
+	return a
+}
+
+// Retain the old miniature wire forms as negative controls. In particular
+// a short owner must not make the insufficient-funds test pass accidentally.
+func TestTransferRejectsShortFixtures(t *testing.T) {
+	st := state.New(db.NewDatabase(db.NewMemKV()))
 	owner := []byte{0x41, 1, 2, 3}
-	to := []byte{0x41, 9, 9, 9}
+	for _, tc := range []struct {
+		tx   *core.Transaction
+		want string
+	}{
+		{transferTx(t, owner, []byte{0x41, 9, 9, 9}, 300), "TransferContract invalid owner address: want 21 bytes, got 4"},
+		{transferTx(t, transferTestAddress(1), []byte{0x41, 5}, 500), "TransferContract invalid to address: want 21 bytes, got 2"},
+	} {
+		if _, err := Apply(st, tc.tx, BlockContext{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("want %q; got %v", tc.want, err)
+		}
+	}
+}
+
+func TestTransferApplyAndRollback(t *testing.T) {
+	owner, to := transferTestAddress(1), transferTestAddress(9)
 	d := db.NewDatabase(db.NewMemKV())
 	st := state.New(d)
 	if err := st.Accounts.Put(&core.Account{Address: owner, Balance: 1000}); err != nil {
@@ -97,11 +122,13 @@ func TestTransferApplyAndRollback(t *testing.T) {
 }
 
 func TestTransferInsufficientBalance(t *testing.T) {
-	owner := []byte{0x41, 1, 2, 3}
+	owner := transferTestAddress(1)
 	st := state.New(db.NewDatabase(db.NewMemKV()))
-	st.Accounts.Put(&core.Account{Address: owner, Balance: 100})
-	if _, err := Apply(st, transferTx(t, owner, []byte{0x41, 5}, 500), BlockContext{}); err == nil {
-		t.Fatal("expected insufficient-balance error")
+	if err := st.Accounts.Put(&core.Account{Address: owner, Balance: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(st, transferTx(t, owner, transferTestAddress(5), 500), BlockContext{}); !errors.Is(err, ErrInsufficientBalance) {
+		t.Fatalf("expected insufficient-balance error, got %v", err)
 	}
 }
 
@@ -119,8 +146,9 @@ func TestAccountCreateApplyAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.GetCreateTime() != 1234 || created.GetLatestOprationTime() != 1234 {
-		t.Fatalf("created account timestamps = %d/%d, want 1234", created.GetCreateTime(), created.GetLatestOprationTime())
+	// This unseeded local store has the initial clock, not the incoming 1234.
+	if created.GetCreateTime() != 0 || created.GetLatestOprationTime() != 0 {
+		t.Fatalf("created account timestamps = %d/%d, want 0/0", created.GetCreateTime(), created.GetLatestOprationTime())
 	}
 	if _, err := Apply(st, accountCreateTx(t, owner, account), BlockContext{Timestamp: 1235}); err == nil {
 		t.Fatal("duplicate account creation unexpectedly accepted")

@@ -3,8 +3,8 @@
 //
 // The block pipeline targets *root* equivalence (block id + txTrieRoot), while this package
 // implements the high-frequency native transfer paths (TRX and TRC10) plus Stake/Vote and
-// VM actuators. Manager applies the transaction-wide bandwidth/account-creation fee after
-// the actuator succeeds, inside the same revoking session. Unregistered contract types are
+// VM actuators. Manager applies transaction-wide fees before actuator execution,
+// inside the same revoking session. Unregistered contract types are
 // accepted as no-ops only by explicitly lenient diagnostic replay; strict node processing
 // rejects them rather than silently claiming consensus coverage.
 //
@@ -62,21 +62,22 @@ type Actuator interface {
 // registry maps a ContractType to its actuator. Types absent from the registry are
 // treated as no-ops (see package doc).
 var registry = map[core.Transaction_Contract_ContractType]Actuator{
-	core.Transaction_Contract_AccountCreateContract:          accountCreateActuator{},
-	core.Transaction_Contract_AccountUpdateContract:          accountUpdateActuator{},
-	core.Transaction_Contract_TransferContract:               transferActuator{},
-	core.Transaction_Contract_TransferAssetContract:          transferAssetActuator{},
-	core.Transaction_Contract_CreateSmartContract:            vmActuator{create: true},
-	core.Transaction_Contract_TriggerSmartContract:           vmActuator{create: false},
-	core.Transaction_Contract_FreezeBalanceContract:          freezeBalanceActuator{},
-	core.Transaction_Contract_UnfreezeBalanceContract:        unfreezeBalanceActuator{},
-	core.Transaction_Contract_FreezeBalanceV2Contract:        freezeBalanceV2Actuator{},
-	core.Transaction_Contract_UnfreezeBalanceV2Contract:      unfreezeBalanceV2Actuator{},
-	core.Transaction_Contract_WithdrawExpireUnfreezeContract: withdrawExpireUnfreezeActuator{},
-	core.Transaction_Contract_DelegateResourceContract:       delegateResourceActuator{},
-	core.Transaction_Contract_UnDelegateResourceContract:     unDelegateResourceActuator{},
-	core.Transaction_Contract_VoteWitnessContract:            voteWitnessActuator{},
-	core.Transaction_Contract_WithdrawBalanceContract:        withdrawBalanceActuator{},
+	core.Transaction_Contract_AccountCreateContract:           accountCreateActuator{},
+	core.Transaction_Contract_AccountUpdateContract:           accountUpdateActuator{},
+	core.Transaction_Contract_AccountPermissionUpdateContract: accountPermissionUpdateActuator{},
+	core.Transaction_Contract_TransferContract:                transferActuator{},
+	core.Transaction_Contract_TransferAssetContract:           transferAssetActuator{},
+	core.Transaction_Contract_CreateSmartContract:             vmActuator{create: true},
+	core.Transaction_Contract_TriggerSmartContract:            vmActuator{create: false},
+	core.Transaction_Contract_FreezeBalanceContract:           freezeBalanceActuator{},
+	core.Transaction_Contract_UnfreezeBalanceContract:         unfreezeBalanceActuator{},
+	core.Transaction_Contract_FreezeBalanceV2Contract:         freezeBalanceV2Actuator{},
+	core.Transaction_Contract_UnfreezeBalanceV2Contract:       unfreezeBalanceV2Actuator{},
+	core.Transaction_Contract_WithdrawExpireUnfreezeContract:  withdrawExpireUnfreezeActuator{},
+	core.Transaction_Contract_DelegateResourceContract:        delegateResourceActuator{},
+	core.Transaction_Contract_UnDelegateResourceContract:      unDelegateResourceActuator{},
+	core.Transaction_Contract_VoteWitnessContract:             voteWitnessActuator{},
+	core.Transaction_Contract_WithdrawBalanceContract:         withdrawBalanceActuator{},
 }
 
 // ApplyResult is the outcome of applying one transaction: the count of unhandled
@@ -116,6 +117,12 @@ func TransactionOwner(tx *core.Transaction) ([]byte, error) {
 		owner = v.GetOwnerAddress()
 	case core.Transaction_Contract_AccountUpdateContract:
 		v := new(core.AccountUpdateContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_AccountPermissionUpdateContract:
+		v := new(core.AccountPermissionUpdateContract)
 		if err := c.GetParameter().UnmarshalTo(v); err != nil {
 			return nil, err
 		}
@@ -237,16 +244,16 @@ func Apply(st *state.State, tx *core.Transaction, blk BlockContext) (ApplyResult
 // once.
 type transferActuator struct{}
 
-func (transferActuator) unpack(ctx *Context) (*core.TransferContract, error) {
+func unpackTransfer(c *core.Transaction_Contract) (*core.TransferContract, error) {
 	tc := new(core.TransferContract)
-	if err := ctx.Contract.GetParameter().UnmarshalTo(tc); err != nil {
+	if err := c.GetParameter().UnmarshalTo(tc); err != nil {
 		return nil, fmt.Errorf("unpack TransferContract: %w", err)
 	}
-	return tc, nil
+	return tc, validateTransferAddresses(c.GetType(), tc.OwnerAddress, tc.ToAddress)
 }
 
-func (a transferActuator) Validate(ctx *Context) error {
-	tc, err := a.unpack(ctx)
+func (transferActuator) Validate(ctx *Context) error {
+	tc, err := unpackTransfer(ctx.Contract)
 	if err != nil {
 		return err
 	}
@@ -260,14 +267,22 @@ func (a transferActuator) Validate(ctx *Context) error {
 	if err != nil {
 		return fmt.Errorf("actuator: owner account missing: %w", err)
 	}
+	to, err := nativeTransferRecipient(ctx.State, tc.GetToAddress())
+	if err != nil {
+		return err
+	}
+	if err := validateNativeTransferRecipient(ctx.State, to, true); err != nil {
+		return err
+	}
 	if owner.GetBalance() < tc.GetAmount() {
 		return ErrInsufficientBalance
 	}
-	return nil
+	_, err = nativeTransferCredit("TRX", to.GetBalance(), tc.GetAmount())
+	return err
 }
 
-func (a transferActuator) Execute(ctx *Context) error {
-	tc, err := a.unpack(ctx)
+func (transferActuator) Execute(ctx *Context) error {
+	tc, err := unpackTransfer(ctx.Contract)
 	if err != nil {
 		return err
 	}
@@ -275,14 +290,25 @@ func (a transferActuator) Execute(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	to, err := ctx.State.Accounts.Get(tc.GetToAddress())
+	to, err := nativeTransferRecipient(ctx.State, tc.GetToAddress())
 	if err != nil {
-		// Recipient does not exist yet: create a default Normal account (java-tron
-		// createDefaultAccount). The create-account fee is deferred to a later milestone.
-		to = &core.Account{Address: tc.GetToAddress(), Type: core.AccountType_Normal}
+		return err
+	}
+	if to == nil {
+		to, err = newNativeAccount(ctx, tc.GetToAddress(), core.AccountType_Normal)
+		if err != nil {
+			return err
+		}
+	}
+	balance, err := nativeTransferCredit("TRX", to.GetBalance(), tc.GetAmount())
+	if err != nil {
+		return err
+	}
+	if owner.GetBalance() < tc.GetAmount() {
+		return ErrInsufficientBalance
 	}
 	owner.Balance -= tc.GetAmount()
-	to.Balance += tc.GetAmount()
+	to.Balance = balance
 	if err := ctx.State.Accounts.Put(owner); err != nil {
 		return err
 	}

@@ -44,6 +44,7 @@ func TestManagerBandwidthKeepsRecentRawStake(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx := transfer(t, addrA, addrB, 10)
+	tx.RawData.Expiration = wireParentMS + shortFixtureExpirationMS
 	n, err := bandwidth.Size(tx)
 	if err != nil {
 		t.Fatal(err)
@@ -70,12 +71,14 @@ func TestManagerSharesAndRevokesPublicBandwidth(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := transfer(t, s.Address(), addrB, 1)
+	first.RawData.Expiration = wireParentMS + shortFixtureExpirationMS
 	sig, err := s.Sign(actuator.TxID(first))
 	if err != nil {
 		t.Fatal(err)
 	}
 	first.Signature = [][]byte{sig}
 	next := transfer(t, addrA, addrB, 2)
+	next.RawData.Expiration = wireParentMS + shortFixtureExpirationMS
 	size, err := bandwidth.Size(first)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +113,9 @@ func TestManagerSharesAndRevokesPublicBandwidth(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(150, old, 80, old) // mempool admission cannot spend the global pool
-	if err := m.PushBlock(mkBlock(t, 2, parent, wireParentMS+3000, first, transfer(t, addrA, addrB, 0))); err == nil {
+	zero := transfer(t, addrA, addrB, 0)
+	zero.RawData.Expiration = wireParentMS + shortFixtureExpirationMS
+	if err := m.PushBlock(mkBlock(t, 2, parent, wireParentMS+3000, first, zero)); err == nil {
 		t.Fatal("accepted invalid second transfer")
 	}
 	check(150, old, 80, old) // block rollback must restore both the account and the shared quota

@@ -6,9 +6,12 @@ import (
 
 	"google.golang.org/protobuf/types/known/anypb"
 
+	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
+	gotroncrypto "github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/state"
 )
 
 func feeManager(t *testing.T, balance int64) (*Manager, []byte) {
@@ -32,7 +35,7 @@ func TestManagerChargesBandwidthAfterFreeAllowance(t *testing.T) {
 			got = rs[0]
 		}
 	})
-	tx := transfer(t, addrA, addrB, 100)
+	tx := timedTransfer(t, addrA, addrB, 100)
 	tx.RawData.Data = bytes.Repeat([]byte{0x7f}, 6_000)
 	size, err := bandwidth.Size(tx)
 	if err != nil {
@@ -63,7 +66,7 @@ func TestManagerChargesAccountCreationFee(t *testing.T) {
 			got = rs[0]
 		}
 	})
-	b := mkBlock(t, 1, gid, 1000, transfer(t, addrA, addrC, 100))
+	b := mkBlock(t, 1, gid, 1000, timedTransfer(t, addrA, addrC, 100))
 	if err := m.PushBlock(b); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +99,7 @@ func TestManagerChargesAccountCreateContractFee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx := &core.Transaction{RawData: &core.TransactionRaw{Contract: []*core.Transaction_Contract{{
+	tx := &core.Transaction{RawData: &core.TransactionRaw{Expiration: shortFixtureExpirationMS, Contract: []*core.Transaction_Contract{{
 		Type: core.Transaction_Contract_AccountCreateContract, Parameter: param,
 	}}}}
 	if err := m.PushBlock(mkBlock(t, 1, gid, 1000, tx)); err != nil {
@@ -109,7 +112,8 @@ func TestManagerChargesAccountCreateContractFee(t *testing.T) {
 		t.Fatalf("creator balance = %d, want 900000", gotBal)
 	}
 	created, err := m.State().Accounts.Get(addrC)
-	if err != nil || created.GetCreateTime() != 1000 {
+	// feeManager starts at genesis (time 0); the child timestamp is not yet visible.
+	if err != nil || created.GetCreateTime() != 0 || created.GetLatestOprationTime() != 0 {
 		t.Fatalf("created account = %+v, err=%v", created, err)
 	}
 }
@@ -127,9 +131,14 @@ func TestManagerProcessesHighFrequencyTRC10Transfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx := &core.Transaction{RawData: &core.TransactionRaw{Contract: []*core.Transaction_Contract{{
+	tx := &core.Transaction{RawData: &core.TransactionRaw{Expiration: shortFixtureExpirationMS, Contract: []*core.Transaction_Contract{{
 		Type: core.Transaction_Contract_TransferAssetContract, Parameter: p,
 	}}}}
+	requireMissingTRC10Issue(t, m, gid, tx)
+	putMemoTestProperty(t, m.state.Properties, "ALLOW_SAME_TOKEN_NAME", 1)
+	if err := m.state.AssetIssues.Put(&core.AssetIssueContract{Id: "1002000", Name: []byte("X"), OwnerAddress: addrB}, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.PushBlock(mkBlock(t, 1, gid, 1000, tx)); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +180,7 @@ func TestManagerFallsBackToFullFreeBandwidth(t *testing.T) {
 	}
 	var got bandwidth.Receipt
 	m.SetFeeReceiptSink(func(_ int64, rs []bandwidth.Receipt) { got = rs[0] })
-	if err := m.PushBlock(mkBlock(t, 1, gid, 1000, transfer(t, addrA, addrB, 100))); err != nil {
+	if err := m.PushBlock(mkBlock(t, 1, gid, 1000, timedTransfer(t, addrA, addrB, 100))); err != nil {
 		t.Fatal(err)
 	}
 	if got.NetUsage != 0 || got.NetFee != 0 || got.FreeNetUsage != int64(got.Size) {
@@ -184,7 +193,7 @@ func TestManagerRejectsInsufficientBandwidthFeeWithoutStateChange(t *testing.T) 
 	if err := m.State().Accounts.Put(&core.Account{Address: addrB}); err != nil {
 		t.Fatal(err)
 	}
-	tx := transfer(t, addrA, addrB, 100)
+	tx := timedTransfer(t, addrA, addrB, 100)
 	tx.RawData.Data = bytes.Repeat([]byte{0x01}, 6_000)
 	if err := m.PushBlock(mkBlock(t, 1, gid, 1000, tx)); err == nil {
 		t.Fatal("insufficient fee unexpectedly accepted")
@@ -198,5 +207,54 @@ func TestFeeManagerStartsEnabled(t *testing.T) {
 	m := NewManager(db.NewDatabase(db.NewMemKV()), 0)
 	if !m.feeAccounting {
 		t.Fatal("new Manager has fee accounting disabled")
+	}
+}
+
+func TestManagerChargesMultiSignFeeOnce(t *testing.T) {
+	m, gid := feeManager(t, 3_000_000)
+	first, err := gotroncrypto.NewBlockSignerHex("0000000000000000000000000000000000000000000000000000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := gotroncrypto.NewBlockSignerHex("0000000000000000000000000000000000000000000000000000000000000002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.State().Accounts.Put(&core.Account{
+		Address: first.Address(), Balance: 3_000_000,
+		OwnerPermission: &core.Permission{Type: core.Permission_Owner, Threshold: 2, Keys: []*core.Key{
+			{Address: first.Address(), Weight: 1}, {Address: second.Address(), Weight: 1},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.State().Accounts.Put(&core.Account{Address: addrB}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := anypb.New(&core.TransferContract{OwnerAddress: first.Address(), ToAddress: addrB, Amount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := &core.Transaction{RawData: &core.TransactionRaw{Expiration: shortFixtureExpirationMS, Contract: []*core.Transaction_Contract{{
+		Type: core.Transaction_Contract_TransferContract, Parameter: p,
+	}}}}
+	id := actuator.TxID(tx)
+	for _, signer := range []*gotroncrypto.BlockSigner{first, second} {
+		sig, err := signer.Sign(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx.Signature = append(tx.Signature, sig)
+	}
+	var got bandwidth.Receipt
+	m.SetFeeReceiptSink(func(_ int64, receipts []bandwidth.Receipt) { got = receipts[0] })
+	if err := m.PushBlock(mkBlock(t, 1, gid, 1000, tx)); err != nil {
+		t.Fatalf("multi-sign transfer: %v", err)
+	}
+	if got.MultiSignFee != state.DefaultMultiSignFee || got.Fee != state.DefaultMultiSignFee {
+		t.Fatalf("multi-sign receipt = %+v, want one %d-sun surcharge", got, state.DefaultMultiSignFee)
+	}
+	if balance := bal(t, m, first.Address()); balance != 3_000_000-1-state.DefaultMultiSignFee {
+		t.Fatalf("multi-sign payer balance = %d, want %d", balance, 3_000_000-1-state.DefaultMultiSignFee)
 	}
 }

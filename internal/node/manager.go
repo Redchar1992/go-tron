@@ -36,7 +36,6 @@ import (
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/consensus"
-	gotroncrypto "github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/genesis"
 	"github.com/Redchar1992/go-tron/internal/khaos"
@@ -64,6 +63,7 @@ type Manager struct {
 	receiptSink    func(blockNum int64, receipts []*actuator.Receipt)
 	feeSink        func(blockNum int64, receipts []bandwidth.Receipt)
 	settlementSink func(*CheckpointSettlement)
+	checkpointTx   *int // optional rejection position, -1 outside the included transaction loop
 	stateProvider  actuator.StateProvider
 	// replayFilter narrows execution for a mid-chain differential fixture to the transactions
 	// whose historical pre-state was captured. Block roots are still checked over the complete
@@ -79,7 +79,7 @@ type Manager struct {
 	txMu                sync.Mutex
 	pending             map[string]*core.Transaction
 	transactionSink     func(*core.Transaction)
-	journalSink         func(*core.Block) error
+	journalSink         func(previousID []byte, accepted []*core.Block) error
 	historicalBlock     func([]byte) (*core.Block, error)
 }
 
@@ -107,8 +107,8 @@ func (m *Manager) SetReceiptSink(fn func(blockNum int64, receipts []*actuator.Re
 	m.receiptSink = fn
 }
 
-// SetFeeReceiptSink registers a callback for native bandwidth/account-creation receipts.
-// The callback runs only after the transaction's actuator and fee debit both succeed.
+// SetFeeReceiptSink registers a callback for applied bandwidth and native fee receipts.
+// No receipts from a rejected block or a transaction pre-execution are published here.
 func (m *Manager) SetFeeReceiptSink(fn func(blockNum int64, receipts []bandwidth.Receipt)) {
 	m.feeSink = fn
 }
@@ -155,10 +155,13 @@ func (m *Manager) SetConsensusRules(r *consensus.Rules) {
 // blocks through ObserveShadow.
 func (m *Manager) SetShadowMonitor(s *consensus.Shadow) { m.shadow = s }
 
-// SetBlockJournalSink installs the durable pre-apply journal used by Node crash recovery.
-// The sink is called after root validation but before a block enters KhaosDB; returning an
-// error rejects the block without mutating chain state.
-func (m *Manager) SetBlockJournalSink(fn func(*core.Block) error) { m.journalSink = fn }
+// SetBlockJournalSink installs the durable acceptance boundary for Node crash recovery.
+// The ancestor-first suffix has executed in revocable sessions, but changing the
+// visible head, removing pending transactions and publishing receipts depend on
+// this single write succeeding. A mere candidate or same-block replay never calls it.
+func (m *Manager) SetBlockJournalSink(fn func(previousID []byte, accepted []*core.Block) error) {
+	m.journalSink = fn
+}
 
 // SetHistoricalBlockReader attaches the durable canonical block lookup used after Khaos
 // prunes older ancestry. The reader must return db.ErrNotFound for an unknown id; it is kept
@@ -248,6 +251,8 @@ func (m *Manager) refreshConsensusScheduleUnsafe() {
 // verification (block id + txTrieRoot) is unaffected. Replay provisioning also disables
 // live fee charging because a fixture without historical resource windows cannot prove a
 // balance/fee result; the dedicated bandwidth oracle remains independent and state-free.
+// TRC10 is never provisioned: a signed key alone proves neither issuance nor
+// the applicable balance. Any selected TRC10 execution needs its actual inputs.
 func (m *Manager) EnableReplayProvisioning() {
 	m.lenient = true
 	m.DisableFeeAccounting()
@@ -390,8 +395,8 @@ func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
 		return nil, err
 	}
 	txID := actuator.TxID(tx)
-	if !gotroncrypto.VerifyBlockSignature(txID, tx.GetSignature()[0], owner) {
-		return nil, errors.New("manager: invalid transaction signature")
+	if err := actuator.ValidateTransactionSignatures(m.state, tx); err != nil {
+		return nil, fmt.Errorf("manager: invalid transaction signature: %w", err)
 	}
 	m.txMu.Lock()
 	if _, exists := m.pending[string(txID)]; exists {
@@ -404,34 +409,17 @@ func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
 	}
 	m.txMu.Unlock()
 
-	m.db.BuildSession()
-	defer m.db.Revoke()
-	if m.feeAccounting {
-		plan, err := m.planTransactionFee(tx)
-		if err != nil {
-			return nil, fmt.Errorf("manager: transaction fee plan: %w", err)
-		}
-		if plan != nil {
-			if _, err := m.chargeTransactionFee(plan); err != nil {
-				return nil, fmt.Errorf("manager: transaction fee charge: %w", err)
-			}
-		}
-	}
 	hdr := head.Block.GetBlockHeader().GetRawData()
-	res, err := actuator.Apply(m.state, tx, actuator.BlockContext{
+	if err := m.preExecuteTransaction(tx, actuator.BlockContext{
 		Number:    head.Num + 1,
 		Timestamp: hdr.GetTimestamp(),
 		Witness:   hdr.GetWitnessAddress(),
 		Version:   hdr.GetVersion(),
 		Provider:  m.stateProvider,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("manager: transaction validation: %w", err)
+	}); err != nil {
+		return nil, err
 	}
-	if res.Unhandled > 0 && !m.lenient {
-		return nil, fmt.Errorf("manager: transaction contains %d unsupported contract(s)", res.Unhandled)
-	}
-	// The defer above revokes the dry-run state. Re-lock only after all expensive validation
+	// The dry-run session has already been revoked. Re-lock only after all expensive validation
 	// so duplicate submissions do not hold the pool mutex while executing TVM.
 	m.txMu.Lock()
 	m.pending[string(txID)] = proto.Clone(tx).(*core.Transaction)
@@ -441,6 +429,46 @@ func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
 		go m.transactionSink(queued)
 	}
 	return append([]byte(nil), txID...), nil
+}
+
+// Run only after submission validation and under the chain lock. The same fee
+// debit/ledger checks as block execution run here without publishing state or receipts.
+func (m *Manager) preExecuteTransaction(tx *core.Transaction, blk actuator.BlockContext) error {
+	// A simulation may reject a known inclusion, but never reserves the ID.
+	if m.usesLocalTxIndex() {
+		if err := m.requireLocalTxIndex(m.headUnsafe()); err != nil {
+			return err
+		}
+		if err := m.state.RequireUnseenTransaction(actuator.TxID(tx)); err != nil {
+			return err
+		}
+	}
+	m.db.BuildSession()
+	defer m.db.Revoke()
+	var ledger *feeLedger
+	if m.feeAccounting {
+		var err error
+		ledger, err = openFeeLedger(m.state.Properties, m.checkpointAdmission)
+		if err != nil {
+			return fmt.Errorf("manager: transaction fee ledger: %w", err)
+		}
+		if _, err := m.applyTransactionFeeFor(tx, ledger, bandwidth.ResultPending); err != nil {
+			return fmt.Errorf("manager: transaction %w", err)
+		}
+	}
+	res, err := actuator.Apply(m.state, tx, blk)
+	if err != nil {
+		return fmt.Errorf("manager: transaction validation: %w", err)
+	}
+	if res.Unhandled > 0 && !m.lenient {
+		return fmt.Errorf("manager: transaction contains %d unsupported contract(s)", res.Unhandled)
+	}
+	for _, vm := range res.Receipts {
+		if err := ledger.energy(vm.Energy.EnergyFee); err != nil {
+			return fmt.Errorf("manager: transaction energy fee ledger: %w", err)
+		}
+	}
+	return nil
 }
 
 // PendingTransactions returns a deterministic tx-id-sorted snapshot for block production.
@@ -696,6 +724,18 @@ func (m *Manager) RestoreCanonical(blocks []*core.Block) error {
 	return m.restoreCanonicalUnsafe(blocks)
 }
 
+// restoreCommitted initializes only the fork tree, not any dynamic property.
+// The durable ledger already contains the checkpoint's clock and maintenance
+// state; seeding either from genesis would change the input to journal replay.
+func (m *Manager) restoreCommitted(root *core.Block, blocks []*core.Block) error {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
+	if err := m.khaos.Start(root); err != nil {
+		return err
+	}
+	return m.restoreCanonicalUnsafe(blocks)
+}
+
 func (m *Manager) restoreCanonicalUnsafe(blocks []*core.Block) error {
 	for i, b := range blocks {
 		if b == nil {
@@ -906,57 +946,53 @@ func (m *Manager) pushBlockUnsafe(b *core.Block) error {
 	if oldHead == nil {
 		return errors.New("manager: PushBlock before InitGenesis")
 	}
-	if m.journalSink != nil {
-		if err := m.journalSink(b); err != nil {
-			return fmt.Errorf("manager: journal block: %w", err)
-		}
-	}
-
-	if m.consensusRules != nil {
-		parent := m.khaos.Get(block.ParentHash(b))
-		if parent == nil || parent.Block == nil {
-			// Let KhaosDB return its canonical ErrUnlinked below; this keeps the
-			// network sync path's error classification stable.
-		} else if err := m.consensusRules.ValidateChild(parent.Block, b, time.Now()); err != nil {
-			return err
-		}
-	}
-
-	node, err := m.khaos.Push(b)
-	if err != nil {
-		return err // ErrUnlinked: parent unknown
-	}
-
-	// Not the new head: a shorter side branch. Stored in khaos, state untouched.
-	if !bytes.Equal(m.headUnsafe().ID, node.ID) {
-		return nil
-	}
-
-	// New head. Either it extends the currently-applied tip (linear) or it overtook a
-	// different branch (fork switch).
-	if bytes.Equal(node.ParentID, oldHead.ID) {
-		return m.applyOnTop(node, oldHead)
-	}
-	return m.switchFork(node, oldHead)
-}
-
-// applyOnTop opens a session and applies the block on top of the current state. On
-// failure the session is revoked so committed state is untouched.
-func (m *Manager) applyOnTop(node, oldHead *khaos.KBlock) error {
-	m.db.BuildSession()
-	if err := m.processBlock(node.Block); err != nil {
-		m.db.Revoke()
-		m.khaos.RejectTip(node.ID, oldHead)
+	if err := m.validateChild(m.khaos.Get(block.ParentHash(b)), b); err != nil {
 		return err
 	}
-	m.applied = append(m.applied, appliedRef{id: node.ID, num: node.Num})
-	m.removePending(node.Block.GetTransactions())
-	return nil
+
+	_, err = m.khaos.PushWithApply(b, func(node, previous *khaos.KBlock) error {
+		if bytes.Equal(node.ParentID, previous.ID) {
+			return m.applyCanonicalSuffix(previous.ID, []*khaos.KBlock{node}, 0, false)
+		}
+		return m.switchFork(node, previous)
+	})
+	return err
+}
+
+func (m *Manager) validateChild(parent *khaos.KBlock, b *core.Block) error {
+	// Let Khaos report ErrUnlinked when the parent is not retained.
+	if m.consensusRules == nil || parent == nil || parent.Block == nil {
+		return nil
+	}
+	return m.consensusRules.ValidateChild(parent.Block, b, time.Now())
 }
 
 // processBlock applies every transaction in a block to state via the actuator registry.
 // It runs inside an already-open revoking session opened by the caller.
 func (m *Manager) processBlock(b *core.Block) error {
+	return m.processBlockTo(b, m.publishBlock)
+}
+
+type blockDelivery struct {
+	number     int64
+	settlement *CheckpointSettlement
+	receipts   []*actuator.Receipt
+	fees       []bandwidth.Receipt
+}
+
+func (m *Manager) publishBlock(out blockDelivery) {
+	if out.settlement != nil && m.settlementSink != nil {
+		m.settlementSink(out.settlement)
+	}
+	if m.receiptSink != nil && len(out.receipts) > 0 {
+		m.receiptSink(out.number, out.receipts)
+	}
+	if m.feeSink != nil && len(out.fees) > 0 {
+		m.feeSink(out.number, out.fees)
+	}
+}
+
+func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) error {
 	if m.checkpointAdmission {
 		if err := m.checkCheckpointAdmission(b); err != nil {
 			return err
@@ -980,8 +1016,26 @@ func (m *Manager) processBlock(b *core.Block) error {
 			return fmt.Errorf("manager: block %d fee ledger: %w", blk.Number, err)
 		}
 	}
-	// This path has an authoritative native duplicate index, unlike a partially
-	// provisioned diagnostic or a live database not backfilled with native IDs.
+	// Native checkpoints use their own observed trans rows and recent ring.
+	// The local path can use point lookups only with contiguous coverage.
+	localIndex := m.usesLocalTxIndex()
+	var localExpiry localBlockExpiration
+	if localIndex {
+		parent := m.khaos.Get(block.ParentHash(b))
+		if err := m.requireLocalTxIndex(parent); err != nil {
+			return fmt.Errorf("block %d: %w", blk.Number, err)
+		}
+		if blk.Number != parent.Num+1 {
+			return fmt.Errorf("block %d: local transaction index gap after %d", blk.Number, parent.Num)
+		}
+		if len(b.GetTransactions()) != 0 {
+			var err error
+			localExpiry, err = m.localBlockExpirationAt(parent)
+			if err != nil {
+				return fmt.Errorf("block %d tx 0: local inclusion window: %w", blk.Number, err)
+			}
+		}
+	}
 	var indexedIDs [][]byte
 	var inclusion block.InclusionPolicy
 	// Native validBlock bypasses the schedule only for the first child of genesis.
@@ -1017,6 +1071,9 @@ func (m *Manager) processBlock(b *core.Block) error {
 		if m.replayFilter != nil && !m.replayFilter(tx) {
 			continue
 		}
+		if m.checkpointTx != nil {
+			*m.checkpointTx = i
+		}
 		if m.lenient {
 			if err := m.provisionReplay(tx); err != nil {
 				return fmt.Errorf("manager: block %d tx %d provision: %w", block.Number(b), i, err)
@@ -1033,27 +1090,26 @@ func (m *Manager) processBlock(b *core.Block) error {
 			if err := inclusion.CheckCommon(tx); err != nil {
 				return fmt.Errorf("block %d tx %d: %w", blk.Number, i, err)
 			}
+		} else if localIndex {
+			if err := localExpiry.check(tx); err != nil {
+				return fmt.Errorf("block %d tx %d: %w", blk.Number, i, err)
+			}
+		}
+		if m.checkpointAdmission || localIndex {
 			indexedID = actuator.TxID(tx)
 			if err := m.state.RequireUnseenTransaction(indexedID); err != nil {
 				return fmt.Errorf("block %d tx %d: %w", blk.Number, i, err)
 			}
 		}
 		if m.feeAccounting {
-			plan, err := m.planTransactionFee(tx)
+			// Bandwidth and transaction surcharges precede VM admission. The
+			// block session rolls back the debit on any later rejection.
+			charge, err := m.applyTransactionFee(tx, ledger)
 			if err != nil {
-				return fmt.Errorf("manager: block %d tx %d fee plan: %w", block.Number(b), i, err)
+				return fmt.Errorf("manager: block %d tx %d %w", blk.Number, i, err)
 			}
-			// Bandwidth and native surcharges precede VM admission. The enclosing
-			// block session rolls back the debit if subsequent validation fails.
-			if plan != nil {
-				charge, err := m.chargeTransactionFee(plan)
-				if err != nil {
-					return fmt.Errorf("manager: block %d tx %d fee charge: %w", block.Number(b), i, err)
-				}
-				if err := ledger.wire(charge, plan.creates); err != nil {
-					return fmt.Errorf("manager: block %d tx %d wire fee ledger: %w", blk.Number, i, err)
-				}
-				feeReceipts = append(feeReceipts, charge)
+			if charge != nil {
+				feeReceipts = append(feeReceipts, *charge)
 			}
 		}
 		res, err := actuator.Apply(m.state, tx, blk)
@@ -1069,15 +1125,20 @@ func (m *Manager) processBlock(b *core.Block) error {
 				return fmt.Errorf("manager: block %d tx %d energy fee ledger: %w", blk.Number, i, err)
 			}
 		}
-		if m.checkpointAdmission {
+		if indexedID != nil {
 			// Native processTransaction posts even an included OUT_OF_ENERGY
 			// receipt. An actual rejection above, or a later block failure, does not commit it.
 			if err := m.state.IndexTransaction(blk.Number, indexedID); err != nil {
-				return err
+				return fmt.Errorf("block %d tx %d index %x: %w", blk.Number, i, indexedID, err)
 			}
-			indexedIDs = append(indexedIDs, indexedID)
+			if m.checkpointAdmission {
+				indexedIDs = append(indexedIDs, indexedID)
+			}
 		}
 		receipts = append(receipts, res.Receipts...)
+	}
+	if m.checkpointTx != nil {
+		*m.checkpointTx = -1
 	}
 	// Native post-genesis blocks settle against the actual candidate set,
 	// inside the same revocable session as all transaction and index writes.
@@ -1118,9 +1179,10 @@ func (m *Manager) processBlock(b *core.Block) error {
 		}
 	}
 
-	if m.checkpointAdmission {
+	if m.checkpointAdmission || localIndex {
 		// Native MaintenanceManager.applyBlock publishes the flag for the NEXT
-		// block even on a normal slot; the consumed parent flag must not leak.
+		// block, including normal slots (zero). Local execution needs this
+		// parent evidence too, even if optimization was off in this block.
 		var flag int64
 		if maintenanceDue {
 			flag = 1
@@ -1128,6 +1190,8 @@ func (m *Manager) processBlock(b *core.Block) error {
 		if err := m.state.Properties.PutInt64([]byte("state_flag"), flag); err != nil {
 			return err
 		}
+	}
+	if m.checkpointAdmission {
 		if settlement != nil {
 			raw, e := m.db.Get([]byte(activeScheduleKey))
 			if e != nil {
@@ -1157,33 +1221,49 @@ func (m *Manager) processBlock(b *core.Block) error {
 	if err := m.state.Properties.SaveLatestBlockHeaderTimestamp(hdr.GetTimestamp()); err != nil {
 		return fmt.Errorf("manager: block %d header timestamp: %w", block.Number(b), err)
 	}
-	if settlement != nil && m.settlementSink != nil {
+	if localIndex {
+		id, err := block.ID(b)
+		if err != nil {
+			return err
+		}
+		if err := m.db.Put([]byte(localTxIndexTip), id); err != nil {
+			return fmt.Errorf("block %d transaction index coverage: %w", blk.Number, err)
+		}
+	}
+	if settlement != nil {
 		settlement.HashHistory = history
 		settlement.Permissions = permissions
-		m.settlementSink(settlement)
 	}
-	if m.receiptSink != nil && len(receipts) > 0 {
-		m.receiptSink(blk.Number, receipts)
-	}
-	if m.feeSink != nil && len(feeReceipts) > 0 {
-		m.feeSink(blk.Number, feeReceipts)
-	}
+	deliver(blockDelivery{number: blk.Number, settlement: settlement, receipts: receipts, fees: feeReceipts})
 	return nil
 }
 
 type transactionFeePlan struct {
-	txID       []byte
-	owner      []byte
-	charge     bandwidth.Charge
-	accountFee int64
-	now        int64
-	params     bandwidth.Params
+	txID         []byte
+	owner        []byte
+	charge       bandwidth.Charge
+	accountFee   int64
+	contractFee  int64
+	multiSignFee int64
+	memoFee      int64
+	now          int64
+	params       bandwidth.Params
 
 	assetCharge *bandwidth.AssetCharge
 	creates     bool // classification is independent of the system creation surcharge
 }
 
-func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan, error) {
+func (m *Manager) planTransactionFee(tx *core.Transaction, resultContext bandwidth.ResultContext) (*transactionFeePlan, error) {
+	hasMemo := len(tx.GetRawData().GetData()) > 0
+	if hasMemo && len(tx.GetRawData().GetContract()) != 1 {
+		return nil, errors.New("memo fee requires exactly one contract")
+	}
+	// Reject malformed native endpoints before treating their bytes as
+	// checkpoint keys or deciding between activation and sponsorship.
+	target, err := actuator.NativeTransferTarget(tx)
+	if err != nil {
+		return nil, err
+	}
 	owner, err := actuator.TransactionOwner(tx)
 	if err != nil {
 		return nil, err
@@ -1192,6 +1272,10 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 		// Unregistered contracts are intentionally fee-invisible in lenient replay mode;
 		// strict Apply will reject them before a block can become canonical.
 		return nil, nil
+	}
+	billingTx, err := bandwidth.ResultBudgetView(tx, resultContext)
+	if err != nil {
+		return nil, err
 	}
 	acct, err := m.state.Accounts.Get(owner)
 	if err != nil {
@@ -1207,7 +1291,7 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 	if err != nil {
 		return nil, err
 	}
-	size, err := bandwidth.BillableSize(tx, enabled == 1)
+	size, err := bandwidth.BillableSize(billingTx, enabled == 1)
 	if err != nil {
 		return nil, fmt.Errorf("serialize transaction: %w", err)
 	}
@@ -1252,8 +1336,10 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 		now:    now,
 		params: params,
 	}
-	creates := accountCreateTarget(tx) != nil
-	if target := transferTarget(tx); len(target) > 0 {
+	// AccountCreate always takes the activation fee branch. The actuator
+	// separately validates the target, including whether it already exists.
+	creates := tx.GetRawData().GetContract()[0].GetType() == core.Transaction_Contract_AccountCreateContract
+	if target != nil {
 		has, err := m.state.Accounts.Has(target)
 		if err != nil {
 			return nil, err
@@ -1267,6 +1353,9 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 			return nil, err
 		}
 	} else {
+		if err := m.checkActivationTxSize(tx, resultContext); err != nil {
+			return nil, err
+		}
 		rate, err := m.state.Properties.CreateAccountBandwidthRate()
 		if err != nil {
 			return nil, err
@@ -1284,7 +1373,95 @@ func (m *Manager) planTransactionFee(tx *core.Transaction) (*transactionFeePlan,
 			return nil, err
 		}
 	}
+	if isAccountPermissionUpdate(tx) {
+		plan.contractFee, err = m.state.Properties.UpdateAccountPermissionFee()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(tx.GetSignature()) > 1 {
+		plan.multiSignFee, err = m.state.Properties.MultiSignFee()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if hasMemo {
+		plan.memoFee, err = m.state.Properties.MemoFee(m.checkpointAdmission)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return plan, nil
+}
+
+func (m *Manager) checkActivationTxSize(tx *core.Transaction, resultContext bandwidth.ResultContext) error {
+	props := m.state.Properties
+	if resultContext == bandwidth.ResultInBlock {
+		// Pending execution always checks the bound. Historical blocks
+		// without optimization must not read or apply the limit at all.
+		opt, present, err := props.GetInt64([]byte("CONSENSUS_LOGIC_OPTIMIZATION"))
+		if err != nil {
+			return err
+		}
+		if m.checkpointAdmission {
+			if !present {
+				return errors.New("checkpoint: missing CONSENSUS_LOGIC_OPTIMIZATION")
+			}
+			if opt != 0 && opt != 1 {
+				return fmt.Errorf("invalid CONSENSUS_LOGIC_OPTIMIZATION %d", opt)
+			}
+		}
+		if opt != 1 {
+			return nil
+		}
+	}
+	limit, err := props.MaxCreateAccountTxSize(m.checkpointAdmission)
+	if err != nil {
+		return err
+	}
+	if n := bandwidth.ActivationTransactionSize(tx); n > limit {
+		return fmt.Errorf("new account transaction size %d exceeds MAX_CREATE_ACCOUNT_TX_SIZE %d", n, limit)
+	}
+	return nil
+}
+
+func (m *Manager) applyTransactionFee(tx *core.Transaction, ledger *feeLedger) (*bandwidth.Receipt, error) {
+	// Native checkpoint admission already performed the optimized count
+	// check before TAPOS/Common. Apply the same count rule in the ordinary
+	// fee-enabled Manager when that parent switch is configured.
+	if !m.checkpointAdmission && len(tx.GetRet()) > 1 {
+		opt, _, err := m.state.Properties.GetInt64([]byte("CONSENSUS_LOGIC_OPTIMIZATION"))
+		if err != nil {
+			return nil, fmt.Errorf("fee plan: %w", err)
+		}
+		if opt == 1 {
+			if err := (block.InclusionPolicy{Optimized: true}).CheckCounts(tx); err != nil {
+				return nil, fmt.Errorf("fee plan: %w", err)
+			}
+		}
+	}
+	return m.applyTransactionFeeFor(tx, ledger, bandwidth.ResultInBlock)
+}
+
+func (m *Manager) applyTransactionFeeFor(tx *core.Transaction, ledger *feeLedger, resultContext bandwidth.ResultContext) (*bandwidth.Receipt, error) {
+	plan, err := m.planTransactionFee(tx, resultContext)
+	if err != nil {
+		return nil, fmt.Errorf("fee plan: %w", err)
+	}
+	if plan == nil {
+		return nil, nil
+	}
+	if plan.memoFee > 0 && ledger == nil {
+		return nil, errors.New("unsupported memo fee disposition: requires optimized burn and no fee pool")
+	}
+	charge, err := m.chargeTransactionFee(plan)
+	if err != nil {
+		return nil, fmt.Errorf("fee charge: %w", err)
+	}
+	if err := ledger.wire(charge, plan.creates); err != nil {
+		return nil, fmt.Errorf("wire fee ledger: %w", err)
+	}
+	return &charge, nil
 }
 
 func (m *Manager) chargeTransactionFee(plan *transactionFeePlan) (bandwidth.Receipt, error) {
@@ -1292,70 +1469,62 @@ func (m *Manager) chargeTransactionFee(plan *transactionFeePlan) (bandwidth.Rece
 	if err != nil {
 		return bandwidth.Receipt{}, fmt.Errorf("fee payer %x: %w", plan.owner, err)
 	}
-	fee := plan.charge.NetFee + plan.accountFee
-	if acct.GetBalance() < fee {
-		return bandwidth.Receipt{}, fmt.Errorf("fee payer %x balance %d < fee %d", plan.owner, acct.GetBalance(), fee)
+	// For a supported single contract, native ordering is bandwidth, multisig,
+	// then memo, before the actuator. A sponsored bandwidth plan changes only
+	// the net payer, not the owner paying transaction surcharges.
+	components := [...]struct {
+		name string
+		sun  int64
+	}{
+		{"bandwidth", plan.charge.NetFee}, {"multi-sign", plan.multiSignFee}, {"memo", plan.memoFee},
+		{"account creation", plan.accountFee}, {"contract", plan.contractFee},
 	}
-	acct.Balance -= fee
+	fee, remaining := int64(0), acct.GetBalance()
+	for _, c := range components {
+		next, ok := addNonnegativeFee(fee, c.sun)
+		if !ok {
+			return bandwidth.Receipt{}, fmt.Errorf("fee payer %x invalid %s fee sum: %d + %d", plan.owner, c.name, fee, c.sun)
+		}
+		if c.sun != 0 && remaining < c.sun {
+			return bandwidth.Receipt{}, fmt.Errorf("fee payer %x balance %d < %s fee %d", plan.owner, remaining, c.name, c.sun)
+		}
+		fee, remaining = next, remaining-c.sun
+	}
+	if remaining < 0 {
+		return bandwidth.Receipt{}, fmt.Errorf("fee payer %x negative balance %d", plan.owner, remaining)
+	}
+	acct.Balance = remaining
 	if err := m.applyBandwidthPlan(plan, acct); err != nil {
 		return bandwidth.Receipt{}, err
 	}
 	if err := m.state.Accounts.Put(acct); err != nil {
 		return bandwidth.Receipt{}, err
 	}
+	netPayer := plan.owner
+	if a := plan.assetCharge; a != nil && a.Issuer != nil {
+		netPayer = a.Issuer.Address
+	}
 	return bandwidth.Receipt{
 		TxID:               append([]byte(nil), plan.txID...),
 		Owner:              append([]byte(nil), plan.owner...),
+		NetPayer:           bytes.Clone(netPayer),
 		Size:               plan.charge.Size,
 		FreeNetUsage:       plan.charge.FreeNetUsed,
 		NetUsage:           plan.charge.NetUsed,
 		NetFee:             plan.charge.NetFee,
 		AccountCreationFee: plan.accountFee,
+		ContractFee:        plan.contractFee,
+		MultiSignFee:       plan.multiSignFee,
+		MemoFee:            plan.memoFee,
 		Fee:                fee,
 	}, nil
 }
 
-// transferTarget returns the recipient for native TRX/TRC10 transfers. Account creation
-// fees apply only when these high-frequency transfer paths materialize a new account.
-func transferTarget(tx *core.Transaction) []byte {
+func isAccountPermissionUpdate(tx *core.Transaction) bool {
 	if tx == nil || tx.GetRawData() == nil || len(tx.GetRawData().GetContract()) == 0 {
-		return nil
+		return false
 	}
-	c := tx.GetRawData().GetContract()[0]
-	if c == nil || c.GetParameter() == nil {
-		return nil
-	}
-	switch c.GetType() {
-	case core.Transaction_Contract_TransferContract:
-		v := new(core.TransferContract)
-		if c.GetParameter().UnmarshalTo(v) == nil {
-			return v.GetToAddress()
-		}
-	case core.Transaction_Contract_TransferAssetContract:
-		v := new(core.TransferAssetContract)
-		if c.GetParameter().UnmarshalTo(v) == nil {
-			return v.GetToAddress()
-		}
-	}
-	return nil
-}
-
-// accountCreateTarget returns the address materialized by AccountCreateContract. Its fee is
-// charged for every valid account-create transaction, unlike a transfer where the fee applies
-// only when the recipient is absent.
-func accountCreateTarget(tx *core.Transaction) []byte {
-	if tx == nil || tx.GetRawData() == nil || len(tx.GetRawData().GetContract()) == 0 {
-		return nil
-	}
-	c := tx.GetRawData().GetContract()[0]
-	if c == nil || c.GetType() != core.Transaction_Contract_AccountCreateContract || c.GetParameter() == nil {
-		return nil
-	}
-	v := new(core.AccountCreateContract)
-	if c.GetParameter().UnmarshalTo(v) != nil || len(v.GetAccountAddress()) == 0 {
-		return nil
-	}
-	return v.GetAccountAddress()
+	return tx.GetRawData().GetContract()[0].GetType() == core.Transaction_Contract_AccountPermissionUpdateContract
 }
 
 // provisionReplay tops up Transfer/FreezeBalance owners to cover their transfer/freeze
@@ -1364,6 +1533,9 @@ func accountCreateTarget(tx *core.Transaction) []byte {
 // (UnfreezeBalance cannot be provisioned: it carries no amount and needs a pre-existing
 // expired frozen entry — historical mid-span unfreezes would need real prior state.)
 func (m *Manager) provisionReplay(tx *core.Transaction) error {
+	if _, err := actuator.NativeTransferTarget(tx); err != nil {
+		return err
+	}
 	for _, c := range tx.GetRawData().GetContract() {
 		var owner []byte
 		var amount int64
@@ -1374,27 +1546,6 @@ func (m *Manager) provisionReplay(tx *core.Transaction) error {
 				return err
 			}
 			owner, amount = tc.GetOwnerAddress(), tc.GetAmount()
-		case core.Transaction_Contract_TransferAssetContract:
-			tc := new(core.TransferAssetContract)
-			if err := c.GetParameter().UnmarshalTo(tc); err != nil {
-				return err
-			}
-			owner, amount = tc.GetOwnerAddress(), 0
-			acc, err := m.state.Accounts.Get(owner)
-			if err != nil {
-				acc = &core.Account{Address: owner}
-			}
-			key := string(tc.GetAssetName())
-			if acc.AssetV2 == nil {
-				acc.AssetV2 = make(map[string]int64)
-			}
-			if acc.AssetV2[key] < tc.GetAmount() {
-				acc.AssetV2[key] = tc.GetAmount()
-				if err := m.state.Accounts.Put(acc); err != nil {
-					return err
-				}
-			}
-			continue
 		case core.Transaction_Contract_FreezeBalanceContract:
 			fc := new(core.FreezeBalanceContract)
 			if err := c.GetParameter().UnmarshalTo(fc); err != nil {
@@ -1459,40 +1610,81 @@ func (m *Manager) switchFork(newHead, oldHead *khaos.KBlock) error {
 		return fmt.Errorf("manager: switchFork branch: %w", err)
 	}
 
-	// Revoke the old branch (it sits at the top of the session stack, tip-first).
-	for range oldBr {
-		m.db.Revoke()
-		m.applied = m.applied[:len(m.applied)-1]
+	// Only open canonical overlays can be switched. A retained block below
+	// the committed boundary is not by itself a reversible parent state.
+	base := len(m.applied) - len(oldBr)
+	if base < 0 || len(m.applied) != m.db.Depth() {
+		return errors.New("manager: switchFork outside revocable state")
+	}
+	for i, node := range oldBr {
+		if !bytes.Equal(m.applied[len(m.applied)-1-i].id, node.ID) {
+			return errors.New("manager: switchFork canonical session mismatch")
+		}
 	}
 
-	// Apply the new branch ancestor-first (GetBranch returns tip-first).
-	for i := len(newBr) - 1; i >= 0; i-- {
-		node := newBr[i]
-		m.db.BuildSession()
-		if err := m.processBlock(node.Block); err != nil {
-			m.db.Revoke()
-			m.restoreBranch(oldBr) // best-effort rollback to the prior head
-			m.khaos.RejectTip(newHead.ID, oldHead)
-			return fmt.Errorf("manager: switchFork apply %x: %w", node.ID, err)
-		}
-		m.applied = append(m.applied, appliedRef{id: node.ID, num: node.Num})
+	branch := make([]*khaos.KBlock, len(newBr))
+	for i := range newBr {
+		branch[len(newBr)-1-i] = newBr[i]
 	}
-	for i := len(newBr) - 1; i >= 0; i-- {
-		m.removePending(newBr[i].Block.GetTransactions())
-	}
-	return nil
+	return m.applyCanonicalSuffix(oldHead.ID, branch, len(oldBr), false)
 }
 
-// restoreBranch re-applies a previously-revoked branch (ancestor-first) after a failed
-// fork switch, returning the node to its prior head. Best-effort.
-func (m *Manager) restoreBranch(branch []*khaos.KBlock) {
-	for i := len(branch) - 1; i >= 0; i-- {
-		node := branch[i]
-		m.db.BuildSession()
-		if err := m.processBlock(node.Block); err != nil {
-			m.db.Revoke()
-			return
+// Apply the full suffix inside the revocation boundary. Neither a failed
+// second block nor a failed journal batch can leave a partial promotion.
+// During recovery the durable decision already exists; never write it again.
+func (m *Manager) applyCanonicalSuffix(previousID []byte, branch []*khaos.KBlock, drop int, recovering bool) error {
+	var deliveries []blockDelivery
+	buffer := func(out blockDelivery) {
+		if m.settlementSink != nil || m.receiptSink != nil || m.feeSink != nil {
+			deliveries = append(deliveries, out)
 		}
-		m.applied = append(m.applied, appliedRef{id: node.ID, num: node.Num})
 	}
+	var previousSchedule [][]byte
+	if m.consensusRules != nil {
+		previousSchedule = m.consensusRules.Witnesses
+	}
+	err := m.db.ReplaceSessions(drop, func() error {
+		for _, node := range branch {
+			if recovering {
+				if err := m.validateChild(node.Parent, node.Block); err != nil {
+					return fmt.Errorf("manager: recover block %d %x: %w", node.Num, node.ID, err)
+				}
+			}
+			m.db.BuildSession()
+			if err := m.processBlockTo(node.Block, buffer); err != nil {
+				if recovering {
+					return fmt.Errorf("manager: recover block %d %x: %w", node.Num, node.ID, err)
+				}
+				if drop > 0 {
+					return fmt.Errorf("manager: switchFork apply %x: %w", node.ID, err)
+				}
+				return err
+			}
+		}
+		if !recovering && m.journalSink != nil {
+			accepted := make([]*core.Block, len(branch))
+			for i, node := range branch {
+				accepted[i] = node.Block
+			}
+			if err := m.journalSink(previousID, accepted); err != nil {
+				return fmt.Errorf("manager: accept block %x in journal: %w", branch[len(branch)-1].ID, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		if m.consensusRules != nil {
+			m.consensusRules.Witnesses = previousSchedule
+		}
+		return err
+	}
+	m.applied = m.applied[:len(m.applied)-drop]
+	for _, node := range branch {
+		m.applied = append(m.applied, appliedRef{id: node.ID, num: node.Num})
+		m.removePending(node.Block.GetTransactions())
+	}
+	for _, out := range deliveries {
+		m.publishBlock(out)
+	}
+	return nil
 }

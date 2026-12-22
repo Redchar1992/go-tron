@@ -102,7 +102,7 @@ func newManagerWithA(t *testing.T) (*Manager, []byte) {
 
 func TestLinearReplayAppliesState(t *testing.T) {
 	m, gid := newManagerWithA(t)
-	b1 := mkBlock(t, 1, gid, 1000, transfer(t, addrA, addrB, 100))
+	b1 := mkBlock(t, 1, gid, 1000, timedTransfer(t, addrA, addrB, 100))
 	if err := m.PushBlock(b1); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestLinearReplayAppliesState(t *testing.T) {
 
 func TestTransactionLookupReturnsRetainedBlockAndInfo(t *testing.T) {
 	m, gid := newManagerWithA(t)
-	tx := transfer(t, addrA, addrB, 100)
+	tx := timedTransfer(t, addrA, addrB, 100)
 	tx.RawData.Data = []byte{0x01}
 	tx.Ret = []*core.Transaction_Result{{ContractRet: core.Transaction_Result_SUCCESS}}
 	b := mkBlock(t, 1, gid, 1000, tx)
@@ -190,7 +190,7 @@ func TestManagerReadsDurableParentWhenKhaosHasOnlyHead(t *testing.T) {
 
 func TestStrictManagerRejectsUnsupportedContract(t *testing.T) {
 	m, gid := newManagerWithA(t)
-	b := mkBlock(t, 1, gid, 1000, unsupportedProposalCreate(t, addrA))
+	b := mkBlock(t, 1, gid, 1000, timedFixture(unsupportedProposalCreate(t, addrA)))
 	if err := m.PushBlock(b); err == nil {
 		t.Fatal("strict manager accepted an unsupported contract")
 	}
@@ -220,7 +220,7 @@ func TestSwitchForkRollsBackAndReapplies(t *testing.T) {
 	m, gid := newManagerWithA(t)
 
 	// main: genesis <- 1a (A->B 100)
-	b1a := mkBlock(t, 1, gid, 1001, transfer(t, addrA, addrB, 100))
+	b1a := mkBlock(t, 1, gid, 1001, timedTransfer(t, addrA, addrB, 100))
 	if err := m.PushBlock(b1a); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestSwitchForkRollsBackAndReapplies(t *testing.T) {
 	}
 
 	// side: genesis <- 1b (A->C 200), shorter — stored, not applied.
-	b1b := mkBlock(t, 1, gid, 2002, transfer(t, addrA, addrC, 200))
+	b1b := mkBlock(t, 1, gid, 2002, timedTransfer(t, addrA, addrC, 200))
 	if err := m.PushBlock(b1b); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestSwitchForkRollsBackAndReapplies(t *testing.T) {
 	}
 
 	// extend side: genesis <- 1b <- 2b (A->C 50). Now side is longer -> switchFork.
-	b2b := mkBlock(t, 2, id1b, 2003, transfer(t, addrA, addrC, 50))
+	b2b := mkBlock(t, 2, id1b, 2003, timedTransfer(t, addrA, addrC, 50))
 	if err := m.PushBlock(b2b); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,167 @@
+package node
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Redchar1992/go-tron/internal/actuator"
+	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/db"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/state"
+)
+
+// committedBoundary describes the ledger stored underneath any revocable
+// sessions. A v2 journal target is not part of this boundary.
+type committedBoundary struct {
+	root, head     *core.Block
+	rootID, headID []byte
+	indexed        bool
+}
+
+func loadCommittedBoundary(store db.KV) (*committedBoundary, error) {
+	root, err := loadChainRoot(store)
+	if err != nil {
+		return nil, err
+	}
+	head, err := loadChainHead(store)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil {
+		if head != nil {
+			return nil, errors.New("node: committed chain head exists without a chain root")
+		}
+		return nil, nil // not proof that the underlying store is empty
+	}
+	rootID := mustBlockID(root) // loadPersistedBlock already validated the ID
+	if block.Number(root) != 0 {
+		return nil, fmt.Errorf("node: committed chain root %x is not genesis", rootID)
+	}
+	if head == nil {
+		return nil, fmt.Errorf("node: missing committed chain head for root %x; refusing genesis fallback", rootID)
+	}
+	headID := mustBlockID(head)
+	if block.Number(head) <= 0 && !proto.Equal(root, head) {
+		return nil, fmt.Errorf("node: committed chain head %x conflicts with genesis %x", headID, rootID)
+	}
+	b := &committedBoundary{root: root, head: head, rootID: rootID, headID: headID}
+	if err := b.checkIndex(store); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func (b *committedBoundary) checkIndex(store db.KV) error {
+	tip, err := store.Get([]byte(localTxIndexTip))
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		// Before G19 a clean, explicitly anchored checkpoint had no local
+		// txi rows. Existing rows without a coverage marker are not legacy.
+		rows, err := store.Scan([]byte("txi/")) // namespace of state.TransactionIndexKey
+		if err != nil {
+			return fmt.Errorf("node: check for uncovered committed transaction-index rows: %w", err)
+		}
+		if len(rows) != 0 {
+			return fmt.Errorf("node: committed head %x has transaction-index rows but no coverage marker", b.headID)
+		}
+	case err != nil:
+		return fmt.Errorf("node: read committed transaction index coverage: %w", err)
+	default:
+		if len(tip) != block.HashLen {
+			return fmt.Errorf("node: invalid committed transaction index coverage for head %x: want %d-byte ID, got %d", b.headID, block.HashLen, len(tip))
+		}
+		if !bytes.Equal(tip, b.headID) {
+			return fmt.Errorf("node: committed transaction index tip %x does not match committed head %x", tip, b.headID)
+		}
+		if block.Number(b.head) == 0 {
+			return fmt.Errorf("node: unexpected local transaction index coverage at genesis %x", b.headID)
+		}
+		b.indexed = true
+	}
+
+	// G19 saves the execution clock and covered tip in the same session.
+	// Use a raw committed property read, never a fallback to time zero or
+	// the clock above a journal that has not been replayed yet.
+	ts, present, err := state.New(db.NewDatabase(store)).Properties.GetInt64([]byte("LATEST_BLOCK_HEADER_TIMESTAMP"))
+	if err != nil {
+		return fmt.Errorf("node: read committed header timestamp: %w", err)
+	}
+	if !present && b.indexed {
+		return fmt.Errorf("node: indexed committed head %x is missing its header timestamp", b.headID)
+	}
+	if present && ts != b.head.GetBlockHeader().GetRawData().GetTimestamp() {
+		return fmt.Errorf("node: committed header timestamp %d conflicts with head %x timestamp %d",
+			ts, b.headID, b.head.GetBlockHeader().GetRawData().GetTimestamp())
+	}
+	if !b.indexed {
+		return nil
+	}
+	return checkCommittedBlockIndex(store, "head", b.headID, b.head)
+}
+
+// Check only transactions in a block known to belong to the committed
+// canonical path. A matching index key is not enough: it must name this
+// height. A local block could not have included the same raw ID twice.
+func checkCommittedBlockIndex(store db.KV, role string, blockID []byte, b *core.Block) error {
+	height := block.Number(b)
+	txs := b.GetTransactions()
+	var seen map[[block.HashLen]byte]int
+	if len(txs) > 1 {
+		seen = make(map[[block.HashLen]byte]int)
+	}
+	for i, tx := range txs {
+		id := actuator.TxID(tx)
+		key, err := state.TransactionIndexKey(id)
+		if err != nil {
+			return fmt.Errorf("node: committed %s %x height %d tx %d: %w", role, blockID, height, i, err)
+		}
+		if seen != nil {
+			token := [block.HashLen]byte(id)
+			if previous, ok := seen[token]; ok {
+				return fmt.Errorf("node: committed %s %x height %d tx %d duplicates index ID %x of tx %d",
+					role, blockID, height, i, id, previous)
+			}
+			seen[token] = i
+		}
+		row, err := store.Get(key)
+		if err != nil {
+			return fmt.Errorf("node: committed %s %x height %d tx %d index row %x: %w", role, blockID, height, i, id, err)
+		}
+		if len(row) != 8 {
+			return fmt.Errorf("node: committed %s %x height %d tx %d index row %x has invalid height encoding (want 8 bytes, got %d)",
+				role, blockID, height, i, id, len(row))
+		}
+		if got := binary.BigEndian.Uint64(row); got != uint64(height) {
+			return fmt.Errorf("node: committed %s %x height %d tx %d index row %x has invalid height encoding (got height %d, want %d)",
+				role, blockID, height, i, id, got, height)
+		}
+	}
+	return nil
+}
+
+// openCommittedLedger prepares a private Manager. Start does not hand it to
+// callers, API or peer sync unless both the checkpoint and recovery pass.
+func (n *Node) openCommittedLedger(store db.KV) error {
+	database := db.NewDatabase(store)
+	m := NewManager(database, 0)
+	m.SetHistoricalBlockReader(func(id []byte) (*core.Block, error) {
+		return loadStoredBlock(store, id)
+	})
+	m.SetBlockJournalSink(func(previousID []byte, accepted []*core.Block) error {
+		return persistJournalSuffix(store, previousID, accepted)
+	})
+	staged := &Node{cfg: n.cfg, log: n.log, committed: store, database: database, manager: m}
+	if err := staged.bootstrapChain(); err != nil {
+		return err
+	}
+	if err := staged.recoverJournal(); err != nil {
+		return err
+	}
+	n.committed, n.database, n.manager = store, database, m
+	return nil
+}

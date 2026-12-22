@@ -23,7 +23,7 @@ func TestSignedTransactionQueuesAndWitnessIncludesIt(t *testing.T) {
 	if err := m.State().Accounts.Put(&core.Account{Address: addrB}); err != nil {
 		t.Fatal(err)
 	}
-	tx := transfer(t, signer.Address(), addrB, 100)
+	tx := timedTransfer(t, signer.Address(), addrB, 100)
 	txID := actuator.TxID(tx)
 	signature, err := signer.Sign(txID)
 	if err != nil {

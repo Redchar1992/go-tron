@@ -1,0 +1,19 @@
+{
+  "network": "nile",
+  "chainId": "0xcd8690dc",
+  "net": { "p2pVersion": 201910292, "peers": [] },
+  "http": { "enable": false },
+  "grpc": { "enable": false },
+  "jsonrpc": { "enable": false },
+  "storage": { "dir": "data/nile", "engine": "pebble" },
+  "genesis": {
+    "timestamp": 0,
+    "number": 0,
+    "parentHash": "0xe58f33f9baf9305dc6f82b9f1934ea8f0ade2defb951258d50167028c780351f",
+    "assets": [
+      { "name": "Zion", "address": "TMWXhuxiT1KczhBxCseCDDsrhmpYGUcoA9", "balance": 99000000000000000 },
+      { "name": "Sun", "address": "TN21Wx2yoNYiZ7znuQonmZMJnH5Vdfxu78", "balance": 99000000000000000 },
+      { "name": "Blackhole", "address": "TDPJULRzVtzVjnBmZvfaTcTNQ2tsVi6XxQ", "balance": -9223372036854775808 }
+    ]
+  }
+}

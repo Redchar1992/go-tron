@@ -28,6 +28,7 @@ type Receipt struct {
 	EnergyLimit     int64 // total pre-execution budget, including allowed deployer stake
 	BaseEnergy      int64 // TVM execution cost before a dynamic penalty or any billing split
 	Energy          resource.Receipt
+	Origin          []byte // deployment owner or the metadata actually used for the energy split
 	ContractAddress []byte // 21-byte 0x41 address (deployed addr for CreateSmartContract)
 	Return          []byte
 	Result          string // normalized SUCCESS/REVERT/fault result
@@ -38,7 +39,8 @@ type Receipt struct {
 	Logs            []*tvm.Log // LOG0..LOG4 events; empty when the top-level frame reverted
 	// StorageWrites is the net address -> slot -> value delta that survived the top-level
 	// execution. Reverted frames disappear before this is collected.
-	StorageWrites map[string]map[string]string
+	StorageWrites  map[string]map[string]string
+	StorageChanges []StorageChange // ordered net changes, including transaction-local preimages
 }
 
 // vmActuator executes CreateSmartContract (create=true) and TriggerSmartContract on the
@@ -321,11 +323,13 @@ func (a vmActuator) Execute(ctx *Context) error {
 	if !reverted {
 		logs = evm.Logs()
 	}
+	writes, changes := sdb.storageDelta()
 	ctx.Receipt = &Receipt{
 		TxID:            append([]byte(nil), ctx.TxID...),
 		EnergyLimit:     energyLimit,
 		BaseEnergy:      int64(res.EnergyUsed - res.EnergyPenalty),
 		Energy:          bill,
+		Origin:          bytes.Clone(origin),
 		ContractAddress: contractAddr,
 		Return:          res.Return,
 		Result:          vmResultKind(res),
@@ -334,7 +338,8 @@ func (a vmActuator) Execute(ctx *Context) error {
 		Reverted:        reverted,
 		VMError:         errString(res.Err),
 		Logs:            logs,
-		StorageWrites:   sdb.StorageWrites(),
+		StorageWrites:   writes,
+		StorageChanges:  changes,
 	}
 	return nil
 }

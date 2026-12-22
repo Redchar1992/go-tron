@@ -15,6 +15,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/state"
 )
 
 const MainnetGenesis = "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"
@@ -29,6 +30,7 @@ type Anchor struct {
 }
 type Snapshot struct {
 	witnessesScanned bool
+	mergedAssets     map[string]bool
 	t                tables
 	anchor           Anchor
 	path             string
@@ -36,16 +38,25 @@ type Snapshot struct {
 	fault            error
 	data             *readSet
 	tipSignature     []byte
+	tipParentID      string
 	portable         bool
 }
 
-func Open(path string, want Anchor) (*Snapshot, error) {
+// Validate checks the canonical representation before a tip is used as a target.
+func (want Anchor) Validate() error {
 	if want.Number < 0 || want.Timestamp < 0 {
-		return nil, errors.New("invalid parent height/time")
+		return errors.New("invalid parent height/time")
 	}
 	id, e := hex.DecodeString(want.ID)
 	if e != nil || len(id) != 32 || hex.EncodeToString(id) != want.ID || block.NumberFromID(id) != want.Number {
-		return nil, errors.New("invalid canonical parent id")
+		return errors.New("invalid canonical parent id")
+	}
+	return nil
+}
+
+func Open(path string, want Anchor) (*Snapshot, error) {
+	if e := want.Validate(); e != nil {
+		return nil, e
 	}
 	st, e := os.Stat(path)
 	if e != nil {
@@ -162,6 +173,7 @@ func (s *Snapshot) checkAnchor() error {
 		return errors.New("missing stored parent header")
 	}
 	s.tipSignature = bytes.Clone(parent.BlockHeader.WitnessSignature)
+	s.tipParentID = hex.EncodeToString(parent.BlockHeader.RawData.ParentHash)
 	actual, e := block.ID(&parent)
 	if e != nil || !bytes.Equal(actual, id) || parent.BlockHeader.RawData.Timestamp != s.anchor.Timestamp {
 		return errors.New("stored parent header does not hash to state tip")
@@ -213,6 +225,14 @@ func (s *Snapshot) metadata(addr []byte) (*core.SmartContract, []byte, error) {
 	}
 	return &m, raw, nil
 }
+
+// Materialized only covers successfully decoded ranges. Merely listing a
+// prefix in portable input is not proof that it was validated and merged.
+func (s *Snapshot) Materialized(prefix []byte) bool {
+	addr, ok := bytes.CutPrefix(prefix, []byte("account-asset/"))
+	return ok && s.fault == nil && s.mergedAssets[string(addr)]
+}
+
 func (s *Snapshot) account(addr []byte) ([]byte, error) {
 	raw, e := s.raw("account", addr)
 	if e != nil {
@@ -229,8 +249,11 @@ func (s *Snapshot) account(addr []byte) ([]byte, error) {
 		return raw, nil
 	}
 	flag, e := s.raw("properties", []byte("ALLOW_ASSET_OPTIMIZATION"))
-	if e != nil || len(flag) != 8 {
-		return nil, fmt.Errorf("missing asset optimization property: %v", e)
+	if e != nil {
+		return nil, fmt.Errorf("missing asset optimization property ALLOW_ASSET_OPTIMIZATION: %v", e)
+	}
+	if len(flag) != 8 {
+		return nil, errors.New("property ALLOW_ASSET_OPTIMIZATION is not a long")
 	}
 	switch binary.BigEndian.Uint64(flag) {
 	case 0:
@@ -260,7 +283,15 @@ func (s *Snapshot) account(addr []byte) ([]byte, error) {
 		}
 		last = k
 	}
-	return proto.MarshalOptions{Deterministic: true}.Marshal(&a)
+	merged, err := proto.MarshalOptions{Deterministic: true}.Marshal(&a)
+	if err != nil {
+		return nil, err
+	}
+	if s.mergedAssets == nil {
+		s.mergedAssets = make(map[string]bool)
+	}
+	s.mergedAssets[string(addr)] = true
+	return merged, nil
 }
 
 // A missing table, unknown namespace or corrupt data is sticky, even when a
@@ -414,10 +445,20 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		if len(key) == 0 || len(key) > 256 {
 			return nil, errors.New("invalid asset issue key")
 		}
-		if string(group) == "ai2" {
-			return s.raw("asset-issue-v2", key)
+		v2 := string(group) == "ai2"
+		table := "asset-issue"
+		if v2 {
+			table = "asset-issue-v2"
 		}
-		return s.raw("asset-issue", key)
+		raw, err := s.raw(table, key)
+		if err != nil {
+			return nil, err
+		}
+		// A corrupt source is not a reproducible "asset not issued" rejection.
+		if _, err := state.DecodeAssetIssue(raw, key, v2); err != nil {
+			return nil, err
+		}
+		return raw, nil
 	case "dr":
 		return s.raw("DelegatedResource", key)
 	case "di":

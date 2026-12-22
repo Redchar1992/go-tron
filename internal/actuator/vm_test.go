@@ -172,7 +172,7 @@ func TestVMRevertRollsBack(t *testing.T) {
 	if !rec.Reverted {
 		t.Fatal("expected reverted trigger")
 	}
-	if len(rec.StorageWrites) != 0 {
+	if len(rec.StorageWrites) != 0 || rec.StorageChanges == nil || len(rec.StorageChanges) != 0 {
 		t.Fatalf("reverted receipt reported storage writes: %v", rec.StorageWrites)
 	}
 	if _, present, _ := st.Storage.Get(addr, slot0); present {
@@ -184,6 +184,31 @@ func TestVMRevertRollsBack(t *testing.T) {
 	after, _ := st.Accounts.Get(owner)
 	if got := before.GetBalance() - after.GetBalance(); got != rec.Energy.EnergyFee {
 		t.Fatalf("owner debited %d, want energy_fee %d", got, rec.Energy.EnergyFee)
+	}
+}
+
+func TestVMTransactionStoragePreimages(t *testing.T) {
+	owner := addr21(0x23)
+	st, d := newState(t, owner, 1_000_000_000_000)
+	// Write slot 1 twice, then delete slot 0. Report net changes in key
+	// order, including the value left by the preceding transaction.
+	runtime := []byte{0x60, 7, 0x60, 1, 0x55, 0x60, 8, 0x60, 1, 0x55, 0x60, 0, 0x60, 0, 0x55, 0}
+	addr := applyInSession(t, st, d, createTx(t, owner, deployer(runtime)), 1).Receipts[0].ContractAddress
+	word := func(n byte) (x [32]byte) { x[31] = n; return }
+	if err := st.Storage.Put(addr, slot0, word(9)); err != nil {
+		t.Fatal(err)
+	}
+	r := applyInSession(t, st, d, triggerTx(t, owner, addr, nil), 2).Receipts[0]
+	hexWord := func(n byte) string { w := word(n); return hex.EncodeToString(w[:]) }
+	id := hex.EncodeToString(addr)
+	if !bytes.Equal(r.Origin, owner) || len(r.StorageChanges) != 2 ||
+		r.StorageChanges[0] != (StorageChange{id, hexWord(0), hexWord(9), hexWord(0)}) ||
+		r.StorageChanges[1] != (StorageChange{id, hexWord(1), hexWord(0), hexWord(8)}) {
+		t.Fatalf("unexpected net changes: %+v", r)
+	}
+	again := applyInSession(t, st, d, triggerTx(t, owner, addr, nil), 3).Receipts[0]
+	if again.StorageChanges == nil || len(again.StorageChanges) != 0 || again.Reverted {
+		t.Fatal("a slot restored to its original value must not be a net change")
 	}
 }
 
