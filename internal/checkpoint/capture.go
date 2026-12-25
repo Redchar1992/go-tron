@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/syndtr/goleveldb/leveldb"
 	"github.com/syndtr/goleveldb/leveldb/util"
@@ -75,7 +77,7 @@ func InspectLevelDBForGenesis(path, expectedGenesis string) (tip NativeTip, err 
 	if a.Number > 0 && (len(parent) != 32 || block.NumberFromID(parent) != a.Number-1) {
 		return tip, errors.New("invalid parent reference in native tip")
 	}
-	n, err := s.t.verifyFlush(props)
+	n, err := s.t.verifyFlush(props, a.Number)
 	if err != nil {
 		return tip, err
 	}
@@ -84,15 +86,43 @@ func InspectLevelDBForGenesis(path, expectedGenesis string) (tip NativeTip, err 
 
 var storeName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// java-tron LiteFullNodeTool removes historical receipt/tx-history databases
+// when splitting a snapshot at split_block_num, while keeping the last flushed
+// v1 redo batch in tmp. Only these explicitly pruned history stores may be
+// absent, and only when info.properties pins split_block_num == tipNumber.
+func isLitePrunedHistoryStore(name string) bool {
+	return name == "transactionRetStore" || name == "transactionHistoryStore"
+}
+
+func isLiteSplitSnapshot(root *os.Root, tipNumber int64) bool {
+	raw, err := root.ReadFile("info.properties")
+	if err != nil {
+		return false
+	}
+	want := strconv.FormatInt(tipNumber, 10)
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(k) == "split_block_num" && strings.TrimSpace(v) == want {
+			return true
+		}
+	}
+	return false
+}
+
 // java-tron SnapshotManager.flush writes tmp BEFORE refreshOne merges the
 // snapshots into each store. A clean stop can leave that last batch in tmp.
 // Check it against the physical stores, not against an overlay of tmp itself.
-func (s *tables) verifyFlush(props *leveldb.DB) (int, error) {
+func (s *tables) verifyFlush(props *leveldb.DB, tipNumber int64) (int, error) {
 	if _, err := s.root.Stat("tmp"); errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	} else if err != nil {
 		return 0, err
 	}
+	liteSplit := isLiteSplitSnapshot(s.root, tipNumber)
 	tmp, err := s.open("tmp")
 	if err != nil {
 		return 0, err
@@ -120,6 +150,9 @@ func (s *tables) verifyFlush(props *leveldb.DB) (int, error) {
 		}
 		db, err := s.open(name)
 		if err != nil {
+			if liteSplit && isLitePrunedHistoryStore(name) && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return 0, err
 		}
 		if name == "account" {

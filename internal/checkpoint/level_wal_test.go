@@ -348,4 +348,78 @@ func TestReadOnlyLevelDBRejectsNonZeroDataAfterZeroHeader(t *testing.T) {
 	}
 }
 
+func TestVerifyFlushSkipsLitePrunedHistoryStoreOnlyWhenSplitMatches(t *testing.T) {
+	dir := t.TempDir()
+
+	// Seed properties and tmp with one matching properties row and one
+	// transactionRetStore row (which LiteFullNodeTool removes).
+	propDB, err := leveldb.OpenFile(filepath.Join(dir, "properties"), nil)
+	if err != nil {
+		t.Fatalf("open properties: %v", err)
+	}
+	if err := propDB.Put([]byte("k1"), []byte("v1"), nil); err != nil {
+		t.Fatalf("put k1: %v", err)
+	}
+	_ = propDB.Close()
+
+	tmpDB, err := leveldb.OpenFile(filepath.Join(dir, "tmp"), nil)
+	if err != nil {
+		t.Fatalf("open tmp: %v", err)
+	}
+	encodeTmpKey := func(store, k string) []byte {
+		out := make([]byte, 4+len(store)+len(k))
+		binary.BigEndian.PutUint32(out[:4], uint32(len(store)))
+		copy(out[4:], store)
+		copy(out[4+len(store):], k)
+		return out
+	}
+	if err := tmpDB.Put(encodeTmpKey("properties", "k1"), append([]byte{3}, []byte("v1")...), nil); err != nil {
+		t.Fatalf("put tmp properties: %v", err)
+	}
+	if err := tmpDB.Put(encodeTmpKey("transactionRetStore", "ret1"), append([]byte{3}, []byte("receipt")...), nil); err != nil {
+		t.Fatalf("put tmp transactionRetStore: %v", err)
+	}
+	_ = tmpDB.Close()
+
+	runVerify := func(tip int64) (int, error) {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("open root: %v", err)
+		}
+		ts := &tables{root: root, db: make(map[string]table)}
+		defer ts.close()
+		props, err := ts.open("properties")
+		if err != nil {
+			t.Fatalf("open props: %v", err)
+		}
+		return ts.verifyFlush(props, tip)
+	}
+
+	// Without info.properties, missing transactionRetStore must fail.
+	if _, err := runVerify(73860193); err == nil || !strings.Contains(err.Error(), "transactionRetStore") {
+		t.Fatalf("expected missing transactionRetStore to fail without info.properties, got: %v", err)
+	}
+
+	// With mismatched split_block_num, missing transactionRetStore must still fail.
+	if err := os.WriteFile(filepath.Join(dir, "info.properties"), []byte("#comment\nsplit_block_num=73860192\n"), 0o644); err != nil {
+		t.Fatalf("write mismatched info.properties: %v", err)
+	}
+	if _, err := runVerify(73860193); err == nil || !strings.Contains(err.Error(), "transactionRetStore") {
+		t.Fatalf("expected mismatched split_block_num to fail, got: %v", err)
+	}
+
+	// With matching split_block_num=73860193, pruned transactionRetStore is skipped
+	// while non-pruned properties row is still strictly verified.
+	if err := os.WriteFile(filepath.Join(dir, "info.properties"), []byte("#Generated\nsplit_block_num=73860193\n"), 0o644); err != nil {
+		t.Fatalf("write matching info.properties: %v", err)
+	}
+	n, err := runVerify(73860193)
+	if err != nil {
+		t.Fatalf("expected matching Lite split verifyFlush to succeed, got: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("verified row count = %d, want 1", n)
+	}
+}
+
 var _ io.Reader = (*bytesStorageReader)(nil)
