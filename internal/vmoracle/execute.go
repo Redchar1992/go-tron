@@ -108,7 +108,7 @@ func executeObserved(w World, tx Tx, trace func(int, int, tvm.OpCode, uint64), r
 	witness, _ := decodeHex(w.Block.Witness)
 	blockCtx := tvm.BlockContext{
 		Number:    w.Block.Number,
-		Timestamp: w.Block.Timestamp,
+		Timestamp: w.Block.Timestamp / 1000,
 		Coinbase:  witness,
 		ChainID:   mainnetChainID.Clone(),
 		Version:   w.Version,

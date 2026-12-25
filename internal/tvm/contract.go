@@ -94,8 +94,24 @@ type Result struct {
 	FaultOp       byte              // opcode at FaultPC, or zero when no opcode fault was observed
 }
 
-// addrWord right-aligns a 20-byte address into a 256-bit word (the TVM DataWord form).
+// addrWord right-aligns a raw address byte slice into a 256-bit word
+// (java-tron new DataWord(bytes), retaining a 21-byte 0x41 prefix when present,
+// as used by COINBASE, CREATE/CREATE2 return values, and pre-AllowMultiSign
+// ADDRESS/ORIGIN).
 func addrWord(addr []byte) uint256.Int {
+	var w uint256.Int
+	w.SetBytes(addr)
+	return w
+}
+
+// addrWord20 right-aligns the 20-byte EVM address body (stripping a 21-byte
+// 0x41 TRON prefix when present) into a 256-bit word, matching java-tron's
+// new DataWord(word.getLast20Bytes()) used unconditionally by CALLER and under
+// ALLOW_MULTI_SIGN by ADDRESS and ORIGIN (OperationActions.java:303-342).
+func addrWord20(addr []byte) uint256.Int {
+	if len(addr) > 20 {
+		addr = addr[len(addr)-20:]
+	}
 	var w uint256.Int
 	w.SetBytes(addr)
 	return w

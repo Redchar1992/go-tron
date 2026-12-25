@@ -98,6 +98,7 @@ func TestVMConfigForVersion_Boundaries(t *testing.T) {
 		off, on int32 // version just before / at activation
 	}{
 		{"AllowTransferTrc10", func(c VMConfig) bool { return c.AllowTransferTrc10 }, 5, 6},
+		{"AllowMultiSign", func(c VMConfig) bool { return c.AllowMultiSign }, 6, 7},
 		{"AllowConstantinople", func(c VMConfig) bool { return c.AllowConstantinople }, 7, 8},
 		{"AllowSolidity059", func(c VMConfig) bool { return c.AllowSolidity059 }, 8, 9},
 		{"AllowIstanbul", func(c VMConfig) bool { return c.AllowIstanbul }, 18, 19},
@@ -119,7 +120,7 @@ func TestVMConfigForVersion_Boundaries(t *testing.T) {
 // Version 0 is pre-everything: only the original TRON opcode set.
 func TestVMConfigForVersion_PreEverything(t *testing.T) {
 	c := VMConfigForVersion(0)
-	if c.AllowTransferTrc10 || c.AllowConstantinople || c.AllowSolidity059 ||
+	if c.AllowTransferTrc10 || c.AllowMultiSign || c.AllowConstantinople || c.AllowSolidity059 ||
 		c.AllowIstanbul || c.AllowLondon || c.Forward6364 {
 		t.Fatalf("version 0 must have no fork gates: %+v", c)
 	}

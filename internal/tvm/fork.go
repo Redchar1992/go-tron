@@ -11,6 +11,7 @@ func LatestVMConfig() VMConfig {
 	return VMConfig{
 		Forward6364:         true,
 		AllowTransferTrc10:  true,
+		AllowMultiSign:      true,
 		AllowConstantinople: true,
 		AllowSolidity059:    true,
 		AllowIstanbul:       true,
@@ -22,7 +23,7 @@ func LatestVMConfig() VMConfig {
 // ConstantinopleVMConfig enables up to and including Constantinople (SHL/SHR/SAR,
 // CREATE2, EXTCODEHASH) but not Solidity059/Istanbul/London.
 func ConstantinopleVMConfig() VMConfig {
-	return VMConfig{AllowTransferTrc10: true, AllowConstantinople: true}
+	return VMConfig{AllowTransferTrc10: true, AllowMultiSign: true, AllowConstantinople: true}
 }
 
 // Mainnet TVM fork activation versions.
@@ -38,6 +39,7 @@ func ConstantinopleVMConfig() VMConfig {
 //	feature->version — actuator/.../utils/ProposalUtil.java (forkController.pass(VERSION_X))
 const (
 	verTransferTrc10  = 6  // VERSION_3_2_2   ProposalUtil.java:135 (ALLOW_TVM_TRANSFER_TRC10)
+	verMultiSign      = 7  // VERSION_3_5     ProposalUtil.java:144 (ALLOW_MULTI_SIGN)
 	verConstantinople = 8  // VERSION_3_6     ProposalUtil.java:203 (ALLOW_TVM_CONSTANTINOPLE)
 	verSolidity059    = 9  // VERSION_3_6_5   ProposalUtil.java:218 (ALLOW_TVM_SOLIDITY_059)
 	verIstanbul       = 19 // VERSION_4_1     ProposalUtil.java:337 (ALLOW_TVM_ISTANBUL)
@@ -57,6 +59,7 @@ func VMConfigForVersion(version int32) VMConfig {
 	on := func(v int) bool { return int(version) >= v }
 	return VMConfig{
 		AllowTransferTrc10:  on(verTransferTrc10),
+		AllowMultiSign:      on(verMultiSign),
 		AllowConstantinople: on(verConstantinople),
 		AllowSolidity059:    on(verSolidity059),
 		AllowIstanbul:       on(verIstanbul),

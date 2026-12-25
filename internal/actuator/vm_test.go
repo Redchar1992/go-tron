@@ -312,3 +312,50 @@ func TestVMTriggerSplitsEnergyUsingContractOriginMetadata(t *testing.T) {
 		t.Fatalf("caller debit = %d, want energy fee %d", got, bill.EnergyFee)
 	}
 }
+
+// TestVMTimestampSecondsAndCreateNoTrxHash verifies that TIMESTAMP (0x42)
+// exposes block header seconds (ms / 1000) and top-level CreateSmartContract
+// does not populate SmartContract.TrxHash (matching java-tron VMActuator +
+// ProgramInvokeFactory).
+func TestVMTimestampSecondsAndCreateNoTrxHash(t *testing.T) {
+	owner := addr21(0x77)
+	st, d := newState(t, owner, 1_000_000_000_000)
+
+	// TIMESTAMP; PUSH1 0; MSTORE; PUSH1 32; PUSH1 0; RETURN
+	runtime := []byte{0x42, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3}
+	dep := applyInSession(t, st, d, createTx(t, owner, deployer(runtime)), 1)
+	addr := dep.Receipts[0].ContractAddress
+
+	meta, err := st.Contracts.GetMetadata(addr)
+	if err != nil {
+		t.Fatalf("read deployed metadata: %v", err)
+	}
+	if len(meta.GetTrxHash()) != 0 {
+		t.Fatalf("CreateSmartContract unexpectedly set trx_hash = %x", meta.GetTrxHash())
+	}
+
+	d.BuildSession()
+	res, err := Apply(st, triggerTx(t, owner, addr, nil), BlockContext{
+		Number:    2,
+		Timestamp: 1_798_145_877_000,
+		Version:   37,
+	})
+	if err != nil {
+		d.Revoke()
+		t.Fatalf("trigger: %v", err)
+	}
+	if _, err := d.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	ret := res.Receipts[0].Return
+	if len(ret) != 32 {
+		t.Fatalf("return len = %d, want 32", len(ret))
+	}
+	var got uint64
+	for _, b := range ret[24:32] {
+		got = (got << 8) | uint64(b)
+	}
+	if got != 1_798_145_877 {
+		t.Fatalf("TIMESTAMP = %d, want 1798145877 (seconds)", got)
+	}
+}

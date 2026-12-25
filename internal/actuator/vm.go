@@ -185,7 +185,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 
 	blockCtx := tvm.BlockContext{
 		Number:    ctx.Block.Number,
-		Timestamp: ctx.Block.Timestamp,
+		Timestamp: ctx.Block.Timestamp / 1000, // ProgramInvokeFactory.java: block header ms -> VM seconds
 		Coinbase:  ctx.Block.Witness,
 		Version:   ctx.Block.Version,
 	}
@@ -216,6 +216,16 @@ func (a vmActuator) Execute(ctx *Context) error {
 			return fmt.Errorf("actuator: invalid ALLOW_TVM_SHANGHAI %d", shanghai)
 		}
 		cfg.AllowShanghai = shanghai == 1
+	}
+	if !ctx.State.DB.IsCheckpointView() {
+		if ms, msOK, err := ctx.State.Properties.GetInt64([]byte("ALLOW_MULTI_SIGN")); err != nil {
+			return fmt.Errorf("actuator: AllowMultiSign switch: %w", err)
+		} else if msOK {
+			if ms != 0 && ms != 1 {
+				return fmt.Errorf("actuator: invalid ALLOW_MULTI_SIGN %d", ms)
+			}
+			cfg.AllowMultiSign = ms == 1
+		}
 	}
 	// A native read set need not contain unrelated proposal rows. Only
 	// executed instructions or contract creation require them here.
@@ -313,7 +323,8 @@ func (a vmActuator) Execute(ctx *Context) error {
 		if tvm.VMConfigForVersion(ctx.Block.Version).AllowConstantinople {
 			deployedMetadata.CodeHash = gotroncrypto.Keccak256(res.Return)
 		}
-		deployedMetadata.TrxHash = append([]byte(nil), ctx.TxID...)
+		// VMActuator.create() leaves trx_hash unset on top-level CreateSmartContract;
+		// only in-VM CREATE2 sets trx_hash (Program.java:854, vm_price.go).
 		if err := ctx.State.Contracts.PutMetadata(deployedMetadata); err != nil {
 			return fmt.Errorf("actuator: contract metadata flush: %w", err)
 		}

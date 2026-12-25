@@ -446,18 +446,23 @@ func opKeccak256(in *interpreter, sc *scope) error {
 // ---- environment ----
 
 func opAddress(in *interpreter, sc *scope) error {
-	w := addrWord(sc.contract.Self)
-	return sc.stack.push(w)
+	if in.cfg.AllowMultiSign {
+		return sc.stack.push(addrWord20(sc.contract.Self))
+	}
+	return sc.stack.push(addrWord(sc.contract.Self))
 }
 
 func opOrigin(in *interpreter, sc *scope) error {
-	w := addrWord(sc.contract.Origin)
-	return sc.stack.push(w)
+	if in.cfg.AllowMultiSign {
+		return sc.stack.push(addrWord20(sc.contract.Origin))
+	}
+	return sc.stack.push(addrWord(sc.contract.Origin))
 }
 
 func opCaller(in *interpreter, sc *scope) error {
-	w := addrWord(sc.contract.Caller)
-	return sc.stack.push(w)
+	// OperationActions.callerAction always truncates the 21-byte 0x41 TRON
+	// address to its 20-byte EVM body (DataWord.getLast20Bytes()).
+	return sc.stack.push(addrWord20(sc.contract.Caller))
 }
 
 func opCallvalue(in *interpreter, sc *scope) error {

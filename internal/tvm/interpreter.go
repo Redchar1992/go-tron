@@ -42,6 +42,7 @@ type VMConfig struct {
 	// faults as an invalid opcode until its gate is enabled. Activation on a real network
 	// is committee-proposal driven; the node maps proposal state -> these flags.
 	AllowTransferTrc10  bool // CALLTOKEN, TOKENBALANCE, CALLTOKENVALUE, CALLTOKENID
+	AllowMultiSign      bool // proposal #20 (VERSION_3_5): ADDRESS/ORIGIN return last 20 bytes
 	AllowConstantinople bool // SHL, SHR, SAR, CREATE2, EXTCODEHASH
 	AllowSolidity059    bool // precompile preset; native ISCONTRACT uses a separate state reader
 	AllowIstanbul       bool // CHAINID, SELFBALANCE

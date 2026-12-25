@@ -216,3 +216,77 @@ func TestMemoryExpansionEnergy(t *testing.T) {
 		t.Fatalf("energy = %d, want 108", r.EnergyUsed)
 	}
 }
+
+// TestEnvAddressWidth verifies java-tron OperationActions.java:303-342 & 490:
+//   - CALLER always strips the 0x41 prefix (20-byte EVM word).
+//   - ADDRESS and ORIGIN strip 0x41 when AllowMultiSign is enabled and retain it before.
+//   - COINBASE always retains the raw 21-byte witness address.
+func TestEnvAddressWidth(t *testing.T) {
+	self := addr(0x01)
+	caller := addr(0x02)
+	origin := addr(0x03)
+	coinbase := addr(0x04)
+
+	runOp := func(op byte, cfg VMConfig) []byte {
+		s := NewMemStateDB()
+		code := []byte{op, 0x60, 0, 0x52, 0x60, 32, 0x60, 0, 0xf3}
+		s.SetCode(self, code)
+		c := &Contract{
+			Self: self, CodeAddr: self, Caller: caller, Origin: origin,
+			Value: new(uint256.Int), Code: code,
+		}
+		evm := NewEVM(s, BlockContext{Coinbase: coinbase}, cfg)
+		r := evm.Execute(c, nil, 100_000)
+		if r.Err != nil || r.Reverted {
+			t.Fatalf("op 0x%02x failed: err=%v reverted=%v", op, r.Err, r.Reverted)
+		}
+		return r.Return
+	}
+
+	want20 := func(a []byte) []byte {
+		var w [32]byte
+		copy(w[12:], a[1:21])
+		return w[:]
+	}
+	want21 := func(a []byte) []byte {
+		var w [32]byte
+		copy(w[11:], a)
+		return w[:]
+	}
+
+	// CALLER is 20-byte both pre- and post-AllowMultiSign.
+	for _, cfg := range []VMConfig{{}, LatestVMConfig()} {
+		if got := runOp(byte(CALLER), cfg); !bytes.Equal(got, want20(caller)) {
+			t.Fatalf("CALLER (multiSign=%v) = %x, want %x", cfg.AllowMultiSign, got, want20(caller))
+		}
+		if got := runOp(byte(COINBASE), cfg); !bytes.Equal(got, want21(coinbase)) {
+			t.Fatalf("COINBASE (multiSign=%v) = %x, want %x", cfg.AllowMultiSign, got, want21(coinbase))
+		}
+	}
+
+	// ADDRESS & ORIGIN follow AllowMultiSign.
+	if got := runOp(byte(ADDRESS), VMConfig{}); !bytes.Equal(got, want21(self)) {
+		t.Fatalf("pre-AllowMultiSign ADDRESS = %x, want %x", got, want21(self))
+	}
+	if got := runOp(byte(ADDRESS), LatestVMConfig()); !bytes.Equal(got, want20(self)) {
+		t.Fatalf("post-AllowMultiSign ADDRESS = %x, want %x", got, want20(self))
+	}
+	if got := runOp(byte(ORIGIN), VMConfig{}); !bytes.Equal(got, want21(origin)) {
+		t.Fatalf("pre-AllowMultiSign ORIGIN = %x, want %x", got, want21(origin))
+	}
+	if got := runOp(byte(ORIGIN), LatestVMConfig()); !bytes.Equal(got, want20(origin)) {
+		t.Fatalf("post-AllowMultiSign ORIGIN = %x, want %x", got, want20(origin))
+	}
+
+	// Exact Nile #73864557 forwarder guard: PUSH20 <owner20>; CALLER; EQ; PUSH1 0x1b; JUMPI; INVALID; JUMPDEST; STOP
+	guard := make([]byte, 0, 29)
+	guard = append(guard, 0x73)
+	guard = append(guard, caller[1:21]...)
+	guard = append(guard, byte(CALLER), byte(EQ), 0x60, 0x1b, byte(JUMPI), byte(INVALID), byte(JUMPDEST), byte(STOP))
+	s := NewMemStateDB()
+	s.SetCode(self, guard)
+	c := &Contract{Self: self, CodeAddr: self, Caller: caller, Origin: caller, Value: new(uint256.Int), Code: guard}
+	if r := NewEVM(s, BlockContext{}, LatestVMConfig()).Execute(c, nil, 100_000); r.Err != nil || r.Reverted {
+		t.Fatalf("PUSH20 owner == CALLER guard failed: err=%v reverted=%v pc=%d", r.Err, r.Reverted, r.FaultPC)
+	}
+}
