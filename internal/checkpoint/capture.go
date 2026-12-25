@@ -28,11 +28,21 @@ type NativeTip struct {
 // Unlike Open, it can inspect the last v1 redo batch, but only if every effect
 // is already present. It never repairs a database or returns a usable Snapshot.
 func InspectLevelDB(path string) (tip NativeTip, err error) {
+	return InspectLevelDBForGenesis(path, MainnetGenesis)
+}
+
+// InspectLevelDBForGenesis reads and validates the persisted tip of an offline
+// java-tron LevelDB database pinned to expectedGenesis (64 lowercase hex chars).
+func InspectLevelDBForGenesis(path, expectedGenesis string) (tip NativeTip, err error) {
+	gBytes, err := hex.DecodeString(expectedGenesis)
+	if err != nil || len(gBytes) != 32 || hex.EncodeToString(gBytes) != expectedGenesis {
+		return tip, fmt.Errorf("invalid expected genesis ID %q", expectedGenesis)
+	}
 	root, err := os.OpenRoot(path)
 	if err != nil {
 		return tip, err
 	}
-	s := &Snapshot{t: tables{root: root, db: make(map[string]table)}}
+	s := &Snapshot{t: tables{root: root, db: make(map[string]table)}, expectedGenesis: expectedGenesis}
 	defer func() { err = errors.Join(err, s.Close()) }()
 	if err = s.t.rejectV2(); err != nil {
 		return tip, err

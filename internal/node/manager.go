@@ -62,6 +62,7 @@ type Manager struct {
 	khaos          *khaos.KhaosDB
 	vmGenesisID    [block.HashLen]byte // block zero survives Khaos pruning; never the current head
 	vmSnapshotID   [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
+	lowestRetained int64               // lowest retained canonical block height (0 for genesis-booted chains)
 	applied        []appliedRef        // head branch above the committed base; aligned with db sessions
 	lenient        bool                // replay-provisioning: auto-fund missing TransferContract owners
 	receiptSink    func(blockNum int64, receipts []*actuator.Receipt)
@@ -841,6 +842,22 @@ func (m *Manager) restoreCanonicalUnsafe(blocks []*core.Block) error {
 	}
 	m.chainRevision++
 	return nil
+}
+
+// restoreImported seeds Manager from an imported native snapshot anchor S > 0
+// while preserving the verified network genesis identity for TVM/P2P checks.
+func (m *Manager) restoreImported(genesisID [block.HashLen]byte, anchor *core.Block, blocks []*core.Block) error {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
+	if err := m.seedVMRoot(anchor, nil); err != nil {
+		return err
+	}
+	m.vmGenesisID = genesisID
+	m.lowestRetained = block.Number(anchor)
+	if len(blocks) == 0 {
+		return nil
+	}
+	return m.restoreCanonicalUnsafe(blocks)
 }
 
 // StartAt seeds a mid-chain replay from a trusted snapshot identity. The snapshot block

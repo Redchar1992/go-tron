@@ -14,31 +14,35 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/Redchar1992/go-tron/internal/checkpoint"
 	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/node"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
 	"github.com/Redchar1992/go-tron/internal/version"
 )
 
 func main() {
 	var (
-		showVersion   = flag.Bool("version", false, "print version and exit")
-		configPath    = flag.String("c", "", "path to config file (JSON; defaults used if empty)")
-		checkNetwork  = flag.Bool("check-network", false, "verify a named network profile from -c offline and exit")
-		peerHello     string
-		witness       = flag.Bool("witness", false, "run as a Super Representative (block producer)")
-		solidity      = flag.Bool("solidity", false, "run as a solidity (confirmed-state) node")
-		p2pDisable    = flag.Bool("p2p-disable", false, "disable P2P networking (isolated API/diagnostics)")
-		nileSync      = flag.Bool("nile-sync", false, "enable real Nile java-tron P2P sync (non-producing fullnode only)")
-		replayPath    = flag.String("replay", "", "differential-replay a captured-block fixture and exit (diagnostic)")
-		contractPath  = flag.String("contract-replay", "", "replay a contract fixture offline and print a scoped JSON report, including skipped transactions and storage reads")
-		describe      = flag.Bool("contract-describe-target", false, "derive a candidate target manifest from --contract-replay without opening state or executing")
-		targetSHA     string
-		checkpointDir = flag.String("contract-checkpoint", "", "replay every transaction against a consolidated, immutable java-tron LevelDB database or content-addressed read set at the exact parent (offline)")
-		preflight     = flag.Bool("contract-preflight", false, "probe both native checkpoint inputs without executing or exporting (offline)")
-		readSetDir    = flag.String("contract-export-readset", "", "write content-addressed portable read sets to a separate output directory; requires --contract-checkpoint")
-		postDir       = flag.String("contract-post-checkpoint", "", "compare the observed read/write set to a separate immutable database at the target; requires --contract-checkpoint")
-		logLevel      = flag.String("log-level", "info", "log level: debug|info|warn|error")
+		showVersion    = flag.Bool("version", false, "print version and exit")
+		configPath     = flag.String("c", "", "path to config file (JSON; defaults used if empty)")
+		checkNetwork   = flag.Bool("check-network", false, "verify a named network profile from -c offline and exit")
+		peerHello      string
+		witness        = flag.Bool("witness", false, "run as a Super Representative (block producer)")
+		solidity       = flag.Bool("solidity", false, "run as a solidity (confirmed-state) node")
+		p2pDisable     = flag.Bool("p2p-disable", false, "disable P2P networking (isolated API/diagnostics)")
+		nileSync       = flag.Bool("nile-sync", false, "enable real Nile java-tron P2P sync (non-producing fullnode only)")
+		importSnapshot = flag.String("import-snapshot", "", "import a cold java-tron LevelDB database/ snapshot into a new Pebble directory and exit")
+		importOut      = flag.String("import-out", "", "destination Pebble directory for --import-snapshot (defaults to config storage.dir)")
+		replayPath     = flag.String("replay", "", "differential-replay a captured-block fixture and exit (diagnostic)")
+		contractPath   = flag.String("contract-replay", "", "replay a contract fixture offline and print a scoped JSON report, including skipped transactions and storage reads")
+		describe       = flag.Bool("contract-describe-target", false, "derive a candidate target manifest from --contract-replay without opening state or executing")
+		targetSHA      string
+		checkpointDir  = flag.String("contract-checkpoint", "", "replay every transaction against a consolidated, immutable java-tron LevelDB database or content-addressed read set at the exact parent (offline)")
+		preflight      = flag.Bool("contract-preflight", false, "probe both native checkpoint inputs without executing or exporting (offline)")
+		readSetDir     = flag.String("contract-export-readset", "", "write content-addressed portable read sets to a separate output directory; requires --contract-checkpoint")
+		postDir        = flag.String("contract-post-checkpoint", "", "compare the observed read/write set to a separate immutable database at the target; requires --contract-checkpoint")
+		logLevel       = flag.String("log-level", "info", "log level: debug|info|warn|error")
 	)
 	flag.Func("peer-hello", "with --check-network, inspect a saved P2P_HELLO (type byte + protobuf)", func(value string) error {
 		if value == "" || peerHello != "" {
@@ -70,6 +74,51 @@ func main() {
 
 	if *showVersion {
 		fmt.Println("gotron", version.String())
+		return
+	}
+
+	if *importSnapshot != "" {
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		targetDir := *importOut
+		if targetDir == "" {
+			targetDir = cfg.Storage.Dir
+		}
+		expectedGenesis := checkpoint.MainnetGenesis
+		networkName := "mainnet"
+		if id, err := cfg.NetworkIdentity(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		} else if id != nil {
+			expectedGenesis = id.GenesisID
+			networkName = id.Network
+		}
+		var fallbackGenesis *core.Block
+		if cfg.Genesis != nil {
+			fallbackGenesis, err = cfg.Genesis.Block()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+		report, err := checkpoint.ImportLevelDBToPebble(checkpoint.ImportOptions{
+			SourceDir:       *importSnapshot,
+			TargetDir:       targetDir,
+			Network:         networkName,
+			ExpectedGenesis: expectedGenesis,
+			GenesisBlock:    fallbackGenesis,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 

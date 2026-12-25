@@ -46,7 +46,7 @@ func (v *managerNileView) Snapshot() (p2p.NileChainSnapshot, error) {
 	return p2p.NileChainSnapshot{
 		Revision:  m.chainRevision,
 		GenesisID: m.vmGenesisID,
-		Lowest:    0,
+		Lowest:    m.lowestRetained,
 		Solid:     solidPoint,
 		Head:      headPoint,
 	}, nil

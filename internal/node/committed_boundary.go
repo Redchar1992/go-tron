@@ -20,8 +20,12 @@ import (
 type committedBoundary struct {
 	root, head     *core.Block
 	rootID, headID []byte
+	importBlock    *core.Block
+	importID       []byte
 	indexed        bool
 }
+
+var chainImportAnchorKey = []byte("meta/chain/import-anchor")
 
 func loadCommittedBoundary(store db.KV) (*committedBoundary, error) {
 	root, err := loadChainRoot(store)
@@ -50,6 +54,19 @@ func loadCommittedBoundary(store db.KV) (*committedBoundary, error) {
 		return nil, fmt.Errorf("node: committed chain head %x conflicts with genesis %x", headID, rootID)
 	}
 	b := &committedBoundary{root: root, head: head, rootID: rootID, headID: headID}
+	if rawAnchor, err := store.Get(chainImportAnchorKey); err == nil {
+		if len(rawAnchor) != block.HashLen || block.NumberFromID(rawAnchor) <= 0 || block.NumberFromID(rawAnchor) > block.Number(head) {
+			return nil, fmt.Errorf("node: invalid imported snapshot anchor %x for head %d", rawAnchor, block.Number(head))
+		}
+		anchorBlk, err := loadStoredBlock(store, rawAnchor)
+		if err != nil {
+			return nil, fmt.Errorf("node: load imported snapshot anchor %x: %w", rawAnchor, err)
+		}
+		b.importID = bytes.Clone(rawAnchor)
+		b.importBlock = anchorBlk
+	} else if !errors.Is(err, db.ErrNotFound) {
+		return nil, fmt.Errorf("node: read imported snapshot anchor: %w", err)
+	}
 	if err := b.checkIndex(store); err != nil {
 		return nil, err
 	}

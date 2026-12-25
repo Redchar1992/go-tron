@@ -18,7 +18,10 @@ import (
 	"github.com/Redchar1992/go-tron/internal/state"
 )
 
-const MainnetGenesis = "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"
+const (
+	MainnetGenesis = "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"
+	NileGenesis    = "0000000000000000d698d4192c56cb6be724a558448e2684802de4d6cd8690dc"
+)
 
 func be(n int64) []byte { return binary.BigEndian.AppendUint64(nil, uint64(n)) }
 
@@ -39,7 +42,15 @@ type Snapshot struct {
 	data             *readSet
 	tipSignature     []byte
 	tipParentID      string
+	expectedGenesis  string
 	portable         bool
+}
+
+func (s *Snapshot) genesisID() string {
+	if s.expectedGenesis != "" {
+		return s.expectedGenesis
+	}
+	return MainnetGenesis
 }
 
 // Validate checks the canonical representation before a tip is used as a target.
@@ -149,7 +160,7 @@ func (s *Snapshot) raw(store string, k []byte) ([]byte, error) {
 }
 func (s *Snapshot) checkAnchor() error {
 	id, _ := hex.DecodeString(s.anchor.ID)
-	genesis, _ := hex.DecodeString(MainnetGenesis)
+	genesis, _ := hex.DecodeString(s.genesisID())
 	for _, a := range []struct {
 		store string
 		k, v  []byte

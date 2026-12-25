@@ -136,6 +136,18 @@ func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, b
 	if bytes.Equal(base.rootID, base.headID) {
 		return nil, true, nil
 	}
+	suffixBaseID := base.rootID
+	suffixBaseBlock := base.root
+	if len(base.importID) == block.HashLen && base.importBlock != nil {
+		if bytes.Equal(base.importID, base.headID) {
+			if !proto.Equal(base.importBlock, base.head) {
+				return nil, false, fmt.Errorf("node: imported snapshot anchor %x differs from persisted head", base.importID)
+			}
+			return nil, true, nil
+		}
+		suffixBaseID = base.importID
+		suffixBaseBlock = base.importBlock
+	}
 	have, err := store.Has(storedBlockKey(base.headID))
 	if err != nil {
 		return nil, false, fmt.Errorf("node: inspect persisted head block: %w", err)
@@ -146,7 +158,7 @@ func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, b
 		}
 		return nil, false, nil
 	}
-	chain, err := loadStoredSuffix(store, base.rootID, base.headID, func(id []byte, current *core.Block) error {
+	chain, err := loadStoredSuffix(store, suffixBaseID, base.headID, func(id []byte, current *core.Block) error {
 		if bytes.Equal(id, base.headID) {
 			if !proto.Equal(current, base.head) {
 				return fmt.Errorf("node: persisted head %x differs from retained body", base.headID)
@@ -161,7 +173,7 @@ func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, b
 	if err != nil {
 		return nil, true, err
 	}
-	prev := base.root
+	prev := suffixBaseBlock
 	for _, b := range chain {
 		parentTS := prev.GetBlockHeader().GetRawData().GetTimestamp()
 		childTS := b.GetBlockHeader().GetRawData().GetTimestamp()
@@ -234,13 +246,19 @@ func (n *Node) bootstrapChain() error {
 		if err != nil {
 			return err
 		}
-		start := base.root
-		if !available {
-			// Legacy head-only restore does not grant transaction-index coverage.
-			start = base.head
-		}
-		if err := n.manager.restoreCommitted(start, canonical); err != nil {
-			return fmt.Errorf("node: restore committed chain: %w", err)
+		if base.importBlock != nil && len(base.importID) == block.HashLen {
+			if err := n.manager.restoreImported([block.HashLen]byte(base.rootID), base.importBlock, canonical); err != nil {
+				return fmt.Errorf("node: restore imported chain: %w", err)
+			}
+		} else {
+			start := base.root
+			if !available {
+				// Legacy head-only restore does not grant transaction-index coverage.
+				start = base.head
+			}
+			if err := n.manager.restoreCommitted(start, canonical); err != nil {
+				return fmt.Errorf("node: restore committed chain: %w", err)
+			}
 		}
 		if block.Number(base.head) != 0 && !base.indexed {
 			n.log.Warn("node: legacy committed head has no local transaction-index coverage; ordinary execution is unavailable")

@@ -1,20 +1,23 @@
 package state
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
 var (
-	codePrefix    = []byte("c/")
-	storagePrefix = []byte("s/")
-	metaPrefix    = []byte("m/")
-	abiPrefix     = []byte("abi/")
+	codePrefix       = []byte("c/")
+	storagePrefix    = []byte("s/")
+	rawStoragePrefix = []byte("sr/")
+	metaPrefix       = []byte("m/")
+	abiPrefix        = []byte("abi/")
 )
 
 // ContractStore persists deployed contract runtime code and SmartContract metadata, keyed
@@ -122,18 +125,71 @@ func (s *StorageStore) Put(addr []byte, slot [32]byte, value [32]byte) error {
 
 // Delete removes a zero row at the transaction boundary (java-tron Storage.commit).
 func (s *StorageStore) Delete(addr []byte, slot [32]byte) error {
-	return s.db.Delete(nsKey(storagePrefix, storageRowKey(addr, slot)))
+	if err := s.db.Delete(nsKey(storagePrefix, storageRowKey(addr, slot))); err != nil {
+		return err
+	}
+	if !s.db.IsCheckpointView() {
+		if phys, ok := s.physicalKey(addr, slot); ok {
+			return s.db.Delete(nsKey(rawStoragePrefix, phys[:]))
+		}
+	}
+	return nil
 }
 
 // Get returns the raw row; a replay overlay may retain a zero as a tombstone.
+// For databases imported from a native java-tron LevelDB snapshot, untouched
+// slots fall back to the raw storage-row namespace (sr/<physical-key>).
 func (s *StorageStore) Get(addr []byte, slot [32]byte) (value [32]byte, present bool, err error) {
 	b, err := s.db.Get(nsKey(storagePrefix, storageRowKey(addr, slot)))
-	if err == db.ErrNotFound {
-		return [32]byte{}, false, nil
+	if err == nil {
+		copy(value[:], b)
+		return value, true, nil
 	}
-	if err != nil {
+	if !errors.Is(err, db.ErrNotFound) {
 		return [32]byte{}, false, err
 	}
-	copy(value[:], b)
-	return value, true, nil
+	if !s.db.IsCheckpointView() {
+		if phys, ok := s.physicalKey(addr, slot); ok {
+			raw, rerr := s.db.Get(nsKey(rawStoragePrefix, phys[:]))
+			if rerr == nil {
+				copy(value[:], raw)
+				return value, true, nil
+			}
+			if !errors.Is(rerr, db.ErrNotFound) {
+				return [32]byte{}, false, rerr
+			}
+		}
+	}
+	return [32]byte{}, false, nil
+}
+
+func (s *StorageStore) physicalKey(addr []byte, slot [32]byte) ([32]byte, bool) {
+	var out [32]byte
+	if len(addr) != 21 || addr[0] != 0x41 {
+		return out, false
+	}
+	b, err := s.db.Get(nsKey(metaPrefix, addr))
+	if err != nil {
+		return out, false
+	}
+	var meta core.SmartContract
+	if proto.Unmarshal(b, &meta) != nil || !bytes.Equal(meta.GetContractAddress(), addr) || meta.Version < 0 || meta.Version > 1 {
+		return out, false
+	}
+	salt := meta.GetTrxHash()
+	if len(salt) > 0 && len(salt) != 32 {
+		return out, false
+	}
+	input := make([]byte, 0, len(addr)+len(salt))
+	input = append(input, addr...)
+	if len(salt) > 0 {
+		input = append(input, salt...)
+	}
+	copy(out[:16], crypto.Keccak256(input)[:16])
+	key := slot[:]
+	if meta.Version == 1 {
+		key = crypto.Keccak256(key)
+	}
+	copy(out[16:], key[16:])
+	return out, true
 }
