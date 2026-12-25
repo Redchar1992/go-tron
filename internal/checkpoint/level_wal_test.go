@@ -244,4 +244,108 @@ func TestReadOnlyLevelDBRejectsTruncatedWALBelowManifestSeq(t *testing.T) {
 	}
 }
 
+func padFileTo64KiB(t *testing.T, path string, corruptTrailingByte bool) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	target := ((len(raw) / 65536) + 1) * 65536
+	padded := make([]byte, target)
+	copy(padded, raw)
+	if corruptTrailingByte {
+		padded[len(padded)-1] = 0x55
+	}
+	if err := os.WriteFile(path, padded, 0o644); err != nil {
+		t.Fatalf("write padded %s: %v", path, err)
+	}
+}
+
+func TestReadOnlyLevelDBOpensMmapZeroPaddedManifestAndWAL(t *testing.T) {
+	dir := t.TempDir()
+	buildCppStyleLevelDBStore(t, dir, 3)
+
+	storeDir := filepath.Join(dir, "properties")
+	curRaw, err := os.ReadFile(filepath.Join(storeDir, "CURRENT"))
+	if err != nil {
+		t.Fatalf("read CURRENT: %v", err)
+	}
+	manifestPath := filepath.Join(storeDir, strings.TrimSpace(string(curRaw)))
+	padFileTo64KiB(t, manifestPath, false)
+
+	// Also zero-pad the active .log file to 64 KiB (C++ PosixMmapFile behavior).
+	entries, err := os.ReadDir(storeDir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".log") {
+			padFileTo64KiB(t, filepath.Join(storeDir, e.Name()), false)
+		}
+	}
+
+	// Stock goleveldb fails with "zero header" under StrictAll.
+	rawStor, err := storage.OpenFile(storeDir, true)
+	if err != nil {
+		t.Fatalf("open raw storage: %v", err)
+	}
+	if db, err := leveldb.Open(rawStor, &opt.Options{ReadOnly: true, ErrorIfMissing: true, Strict: opt.StrictAll}); err == nil {
+		_ = db.Close()
+		_ = rawStor.Close()
+		t.Fatalf("expected stock goleveldb to reject 64KiB zero-padded MANIFEST")
+	} else if !strings.Contains(err.Error(), "zero header") {
+		_ = rawStor.Close()
+		t.Fatalf("unexpected stock goleveldb error: %v", err)
+	}
+	_ = rawStor.Close()
+
+	// Our read-only checkpoint tables wrapper opens BOTH zero-padded MANIFEST
+	// and zero-padded compaction-ahead WAL cleanly!
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
+	ts := &tables{root: root, db: make(map[string]table)}
+	defer ts.close()
+
+	db, err := ts.open("properties")
+	if err != nil {
+		t.Fatalf("tables.open failed on zero-padded C++ LevelDB store: %v", err)
+	}
+	got, err := db.Get([]byte("latest_block_header_number"), nil)
+	if err != nil || string(got) != "73860193" {
+		t.Fatalf("Get(latest_block_header_number) = %q, err=%v", got, err)
+	}
+	got, err = db.Get([]byte("sst_only"), nil)
+	if err != nil || string(got) != "from_sst" {
+		t.Fatalf("Get(sst_only) = %q, err=%v", got, err)
+	}
+}
+
+func TestReadOnlyLevelDBRejectsNonZeroDataAfterZeroHeader(t *testing.T) {
+	dir := t.TempDir()
+	buildCppStyleLevelDBStore(t, dir, 3)
+
+	storeDir := filepath.Join(dir, "properties")
+	curRaw, err := os.ReadFile(filepath.Join(storeDir, "CURRENT"))
+	if err != nil {
+		t.Fatalf("read CURRENT: %v", err)
+	}
+	manifestPath := filepath.Join(storeDir, strings.TrimSpace(string(curRaw)))
+	padFileTo64KiB(t, manifestPath, true)
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
+	ts := &tables{root: root, db: make(map[string]table)}
+	defer ts.close()
+
+	if _, err := ts.open("properties"); err == nil {
+		t.Fatalf("expected non-zero byte in zero-padded tail to be rejected")
+	} else if !strings.Contains(err.Error(), "zero header") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 var _ io.Reader = (*bytesStorageReader)(nil)

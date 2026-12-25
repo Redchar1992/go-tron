@@ -110,12 +110,22 @@ type bytesStorageReader struct {
 
 func (bytesStorageReader) Close() error { return nil }
 
+type sectionStorageReader struct {
+	*io.SectionReader
+	f *os.File
+}
+
+func (s sectionStorageReader) Close() error { return s.f.Close() }
+
 func (f *files) Open(fd storage.FileDesc) (storage.Reader, error) {
 	if !storage.FileDescOk(fd) {
 		return nil, storage.ErrInvalidFile
 	}
 	if fd.Type == storage.TypeManifest {
 		return f.openManifest(fd)
+	}
+	if fd.Type == storage.TypeJournal {
+		return f.openJournal(fd)
 	}
 	h, e := f.readFile(fd.String())
 	if errors.Is(e, fs.ErrNotExist) && fd.Type == storage.TypeTable {
@@ -124,14 +134,129 @@ func (f *files) Open(fd storage.FileDesc) (storage.Reader, error) {
 	return h, e
 }
 
-// openManifest bridges a read-only compatibility gap between C++ LevelDB (used
-// by java-tron via leveldbjni) and syndtr/goleveldb:
+func (f *files) openJournal(fd storage.FileDesc) (storage.Reader, error) {
+	h, err := f.readFile(fd.String())
+	if err != nil {
+		return nil, err
+	}
+	return wrapZeroTrimmedJournal(h)
+}
+
+// wrapZeroTrimmedJournal handles C++ LevelDB PosixMmapFile preallocated
+// MANIFEST and WAL files, which are sized in 64 KiB chunks with an all-zero
+// trailing region after the last committed record. C++ LevelDB's log::Reader
+// stops cleanly on zero-filled preallocation, whereas goleveldb's strict
+// journal.Reader fails with "zero header".
 //
-// In C++ LevelDB, VersionSet::LogAndApply records the DB's live last_sequence_
-// on every compaction/flush manifest edit even while newer writes remain
-// unflushed in the active WAL (log_number). C++ LevelDB replays all batches in
-// log_number regardless of manifest last_sequence_, whereas goleveldb's
-// recoverJournalRO rejects any batch with seq < manifest.lastSeq.
+// We only trim when a 0/0/0 header occurs on a complete record boundary AND
+// every single byte from that offset through EOF is 0x00. Any non-zero byte
+// or malformed header leaves the file untouched so goleveldb reports the
+// exact corruption error.
+func wrapZeroTrimmedJournal(h *os.File) (storage.Reader, error) {
+	trimLen, trimmed, err := findJournalZeroTail(h)
+	if err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+	if trimmed {
+		return sectionStorageReader{
+			SectionReader: io.NewSectionReader(h, 0, trimLen),
+			f:             h,
+		}, nil
+	}
+	if _, err := h.Seek(0, io.SeekStart); err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+	return h, nil
+}
+
+func findJournalZeroTail(r io.Reader) (trimLen int64, trimmed bool, err error) {
+	const (
+		journalBlockSize  = 32768
+		journalHeaderSize = 7
+	)
+	var blk [journalBlockSize]byte
+	var blockStart int64
+	inFragment := false
+	for {
+		n, readErr := io.ReadFull(r, blk[:])
+		if readErr == io.EOF {
+			return 0, false, nil
+		}
+		if readErr != nil && readErr != io.ErrUnexpectedEOF {
+			return 0, false, readErr
+		}
+		off := 0
+		for off+journalHeaderSize <= n {
+			crc := binary.LittleEndian.Uint32(blk[off : off+4])
+			length := int(binary.LittleEndian.Uint16(blk[off+4 : off+6]))
+			typ := blk[off+6]
+			if crc == 0 && length == 0 && typ == 0 {
+				if inFragment {
+					return 0, false, nil
+				}
+				if !allZero(blk[off:n]) {
+					return 0, false, nil
+				}
+				if readErr == nil {
+					ok, zErr := restAllZero(r, blk[:])
+					if zErr != nil {
+						return 0, false, zErr
+					}
+					if !ok {
+						return 0, false, nil
+					}
+				}
+				return blockStart + int64(off), true, nil
+			}
+			if typ < 1 || typ > 4 || off+journalHeaderSize+length > n {
+				return 0, false, nil
+			}
+			inFragment = typ == 2 || typ == 3
+			off += journalHeaderSize + length
+		}
+		if readErr == io.ErrUnexpectedEOF {
+			return 0, false, nil
+		}
+		blockStart += int64(n)
+	}
+}
+
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func restAllZero(r io.Reader, scratch []byte) (bool, error) {
+	for {
+		n, err := r.Read(scratch)
+		if n > 0 && !allZero(scratch[:n]) {
+			return false, nil
+		}
+		if err == io.EOF {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
+
+// openManifest bridges two read-only compatibility gaps between C++ LevelDB
+// (used by java-tron via leveldbjni) and syndtr/goleveldb:
+//
+//  1. Preallocated PosixMmapFile zero tails (handled via wrapZeroTrimmedJournal).
+//  2. In C++ LevelDB, VersionSet::LogAndApply records the DB's live
+//     last_sequence_ on every compaction/flush manifest edit even while newer
+//     writes remain unflushed in the active WAL (log_number). C++ LevelDB
+//     replays all batches in log_number regardless of manifest last_sequence_,
+//     whereas goleveldb's recoverJournalRO rejects any batch with
+//     seq < manifest.lastSeq.
 //
 // When the active WAL is strictly monotonic, passes full CRC checks, starts
 // below manifest.lastSeq, and reaches at least manifest.lastSeq, we serve an
@@ -144,15 +269,19 @@ func (f *files) openManifest(fd storage.FileDesc) (storage.Reader, error) {
 	if err != nil {
 		return nil, err
 	}
+	mr, err := wrapZeroTrimmedJournal(h)
+	if err != nil {
+		return nil, err
+	}
 	rewind := func() (storage.Reader, error) {
-		if _, seekErr := h.Seek(0, io.SeekStart); seekErr != nil {
-			_ = h.Close()
+		if _, seekErr := mr.Seek(0, io.SeekStart); seekErr != nil {
+			_ = mr.Close()
 			return nil, seekErr
 		}
-		return h, nil
+		return mr, nil
 	}
 
-	rawRecords, logNum, prevLogNum, manifestLastSeq, ok := scanManifest(h)
+	rawRecords, logNum, prevLogNum, manifestLastSeq, ok := scanManifest(mr)
 	if !ok {
 		return rewind()
 	}
@@ -177,7 +306,7 @@ func (f *files) openManifest(fd storage.FileDesc) (storage.Reader, error) {
 		return rewind()
 	}
 
-	if err := h.Close(); err != nil {
+	if err := mr.Close(); err != nil {
 		return nil, err
 	}
 	var buf bytes.Buffer
@@ -297,7 +426,7 @@ func skipManifestBytes(br *bytes.Reader) bool {
 
 func (f *files) scanActiveJournalSeqs(active []storage.FileDesc) (haveFirst bool, firstSeq, lastEnd uint64, ok bool) {
 	for _, jfd := range active {
-		jf, err := f.readFile(jfd.String())
+		jf, err := f.openJournal(jfd)
 		if err != nil {
 			return false, 0, 0, false
 		}
