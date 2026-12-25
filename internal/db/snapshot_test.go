@@ -172,3 +172,39 @@ func TestCommitAllAtomicIncludesHeadMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestCommitBottomAtomicKeepsTopRevocable(t *testing.T) {
+	base := NewMemKV()
+	d := NewDatabase(base)
+	for i, val := range []string{"v1", "v2", "v3"} {
+		d.BuildSession()
+		if err := d.Put([]byte("k"), []byte(val)); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Put([]byte(val), []byte{byte(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.CommitBottomAtomic(2, []Mutation{{Key: []byte("meta/chain/head"), Value: []byte("b2")}}); err != nil {
+		t.Fatalf("CommitBottomAtomic: %v", err)
+	}
+	if d.Depth() != 1 {
+		t.Fatalf("depth = %d, want 1", d.Depth())
+	}
+	if got, _ := base.Get([]byte("k")); string(got) != "v2" {
+		t.Fatalf("base[k] = %q, want v2", got)
+	}
+	if got, _ := base.Get([]byte("meta/chain/head")); string(got) != "b2" {
+		t.Fatalf("base[head] = %q, want b2", got)
+	}
+	if _, err := base.Get([]byte("v3")); err != ErrNotFound {
+		t.Fatalf("top session leaked into base: err=%v", err)
+	}
+	if got := mustGet(t, d, "k"); got != "v3" {
+		t.Fatalf("overlay[k] = %q, want v3", got)
+	}
+	d.Revoke()
+	if got := mustGet(t, d, "k"); got != "v2" {
+		t.Fatalf("after revoke overlay[k] = %q, want v2", got)
+	}
+}

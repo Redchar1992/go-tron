@@ -129,6 +129,10 @@ func (n *Node) Start(ctx context.Context) error {
 
 	if !n.opts.P2PDisabled && n.opts.Mode != ModeSolidity {
 		if useNileSync {
+			// Keep 64 revoking sessions (~3x TRON's 19-block DPoS finality) while
+			// atomically flushing older blocks to Pebble so multi-thousand-block
+			// Nile catch-up stays O(1) in RAM and lookup depth.
+			n.manager.SetSolidifyRetention(64)
 			client := p2p.NewNileSyncClient(n.manager.NileSyncView(), p2p.NileClientConfig{
 				Peers:         n.cfg.Net.Peers,
 				LocalPort:     uint16(n.cfg.Net.P2PPort),

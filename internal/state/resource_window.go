@@ -23,6 +23,13 @@ func (s *PropertyStore) ResourceWindowPolicy() (resource.WindowPolicy, error) {
 	return resource.WindowPolicy{Stake2: true, Scaled: scaled == 1}, err
 }
 
+// SupportAllowCancelAllUnfreezeV2 reports whether Stake 2.0 unfreeze
+// cancellation (TIP-542 / proposal #74) is enabled.
+func (s *PropertyStore) SupportAllowCancelAllUnfreezeV2() (bool, error) {
+	p, err := s.ResourceWindowPolicy()
+	return p.Stake2 && p.Scaled, err
+}
+
 // PublicBandwidth is read only when a payer can use the free lane.
 func (s *PropertyStore) PublicBandwidth() (bandwidth.PublicPool, error) {
 	limit, err := s.getOr(propPublicNetLimit, bandwidth.DefaultPublicNetLimit)

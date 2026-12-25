@@ -295,6 +295,104 @@ func (a withdrawExpireUnfreezeActuator) Execute(ctx *Context) error {
 	return ctx.State.Accounts.Put(acct)
 }
 
+// ---- CancelAllUnfreezeV2 (TIP-542) ----
+
+type cancelAllUnfreezeV2Actuator struct{}
+
+func (cancelAllUnfreezeV2Actuator) unpack(ctx *Context) (*core.CancelAllUnfreezeV2Contract, error) {
+	c := new(core.CancelAllUnfreezeV2Contract)
+	if err := ctx.Contract.GetParameter().UnmarshalTo(c); err != nil {
+		return nil, fmt.Errorf("unpack CancelAllUnfreezeV2Contract: %w", err)
+	}
+	return c, nil
+}
+
+func (a cancelAllUnfreezeV2Actuator) Validate(ctx *Context) error {
+	on, err := ctx.State.Properties.SupportAllowCancelAllUnfreezeV2()
+	if err != nil {
+		return err
+	}
+	if !on {
+		return errors.New("actuator: not support CancelAllUnfreezeV2 transaction, need to be opened by the committee")
+	}
+	c, err := a.unpack(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := address.FromBytes(c.GetOwnerAddress()); err != nil {
+		return fmt.Errorf("actuator: invalid owner address: %w", err)
+	}
+	acct, err := ctx.State.Accounts.Get(c.GetOwnerAddress())
+	if err != nil {
+		return fmt.Errorf("actuator: cancelAllUnfreezeV2 owner account missing: %w", err)
+	}
+	if len(acct.GetUnfrozenV2()) == 0 {
+		return errors.New("actuator: no unfreezeV2 list to cancel")
+	}
+	return nil
+}
+
+func (a cancelAllUnfreezeV2Actuator) Execute(ctx *Context) error {
+	c, err := a.unpack(ctx)
+	if err != nil {
+		return err
+	}
+	acct, err := ctx.State.Accounts.Get(c.GetOwnerAddress())
+	if err != nil {
+		return err
+	}
+	props := ctx.State.Properties
+	now, err := props.LatestBlockHeaderTimestamp()
+	if err != nil {
+		return err
+	}
+
+	var withdrawAmount int64
+	canceled := map[core.ResourceCode]int64{}
+	for _, u := range acct.GetUnfrozenV2() {
+		if u.GetUnfreezeExpireTime() <= now {
+			withdrawAmount += u.GetUnfreezeAmount()
+		} else {
+			canceled[u.GetType()] += u.GetUnfreezeAmount()
+		}
+	}
+	acct.UnfrozenV2 = nil
+	if withdrawAmount > 0 {
+		acct.Balance += withdrawAmount
+	}
+
+	for _, res := range []core.ResourceCode{
+		core.ResourceCode_BANDWIDTH,
+		core.ResourceCode_ENERGY,
+		core.ResourceCode_TRON_POWER,
+	} {
+		amt := canceled[res]
+		if amt <= 0 {
+			continue
+		}
+		if res == core.ResourceCode_TRON_POWER {
+			oldW := frozenV2Amount(acct, res) / trxPrecision
+			addFrozenV2(acct, res, amt)
+			if delta := frozenV2Amount(acct, res)/trxPrecision - oldW; delta != 0 {
+				cur, _, err := props.GetInt64([]byte("TOTAL_TRON_POWER_WEIGHT"))
+				if err != nil {
+					return err
+				}
+				if err := props.PutInt64([]byte("TOTAL_TRON_POWER_WEIGHT"), cur+delta); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		oldW := weightV2(acct, res)
+		addFrozenV2(acct, res, amt)
+		if err := addResourceWeight(props, res, weightV2(acct, res)-oldW); err != nil {
+			return err
+		}
+	}
+	return ctx.State.Accounts.Put(acct)
+}
+
 // sweepMaturedUnfrozenV2 folds every UnfrozenV2 entry whose expiry has passed back into the
 // spendable balance and drops it, keeping the rest — AccountCapsule.unfreezeExpire /
 // WithdrawExpireUnfreezeActuator.getTotalWithdrawUnfreeze+getRemainWithdrawList.

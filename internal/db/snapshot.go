@@ -238,8 +238,32 @@ func (d *Database) Commit() (bool, error) {
 func (d *Database) CommitAllAtomic(extra []Mutation) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if err := d.applySessionsLocked(len(d.sessions), extra); err != nil {
+		return err
+	}
+	d.sessions = nil
+	return nil
+}
+
+// CommitBottomAtomic atomically commits the oldest count open sessions together
+// with optional marker mutations to the base engine, keeping newer sessions
+// revocable above the advanced committed boundary.
+func (d *Database) CommitBottomAtomic(count int, extra []Mutation) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if count <= 0 || count > len(d.sessions) {
+		return fmt.Errorf("db: invalid bottom commit count %d (depth=%d)", count, len(d.sessions))
+	}
+	if err := d.applySessionsLocked(count, extra); err != nil {
+		return err
+	}
+	d.sessions = append([]*session(nil), d.sessions[count:]...)
+	return nil
+}
+
+func (d *Database) applySessionsLocked(count int, extra []Mutation) error {
 	merged := make(map[string]entry)
-	for _, session := range d.sessions {
+	for _, session := range d.sessions[:count] {
 		for key, value := range session.writes {
 			merged[key] = value
 		}
@@ -263,23 +287,19 @@ func (d *Database) CommitAllAtomic(extra []Mutation) error {
 		mutations = append(mutations, Mutation{Key: []byte(key), Value: append([]byte(nil), value.value...), Delete: value.deleted})
 	}
 	if atomic, ok := d.base.(AtomicKV); ok {
-		if err := atomic.Apply(mutations); err != nil {
+		return atomic.Apply(mutations)
+	}
+	for _, mutation := range mutations {
+		var err error
+		if mutation.Delete {
+			err = d.base.Delete(mutation.Key)
+		} else {
+			err = d.base.Put(mutation.Key, mutation.Value)
+		}
+		if err != nil {
 			return err
 		}
-	} else {
-		for _, mutation := range mutations {
-			var err error
-			if mutation.Delete {
-				err = d.base.Delete(mutation.Key)
-			} else {
-				err = d.base.Put(mutation.Key, mutation.Value)
-			}
-			if err != nil {
-				return err
-			}
-		}
 	}
-	d.sessions = nil
 	return nil
 }
 

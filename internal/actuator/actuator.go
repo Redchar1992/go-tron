@@ -78,6 +78,7 @@ var registry = map[core.Transaction_Contract_ContractType]Actuator{
 	core.Transaction_Contract_FreezeBalanceV2Contract:         freezeBalanceV2Actuator{},
 	core.Transaction_Contract_UnfreezeBalanceV2Contract:       unfreezeBalanceV2Actuator{},
 	core.Transaction_Contract_WithdrawExpireUnfreezeContract:  withdrawExpireUnfreezeActuator{},
+	core.Transaction_Contract_CancelAllUnfreezeV2Contract:     cancelAllUnfreezeV2Actuator{},
 	core.Transaction_Contract_DelegateResourceContract:        delegateResourceActuator{},
 	core.Transaction_Contract_UnDelegateResourceContract:      unDelegateResourceActuator{},
 	core.Transaction_Contract_VoteWitnessContract:             voteWitnessActuator{},
@@ -181,6 +182,12 @@ func TransactionOwner(tx *core.Transaction) ([]byte, error) {
 		owner = v.GetOwnerAddress()
 	case core.Transaction_Contract_WithdrawExpireUnfreezeContract:
 		v := new(core.WithdrawExpireUnfreezeContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_CancelAllUnfreezeV2Contract:
+		v := new(core.CancelAllUnfreezeV2Contract)
 		if err := c.GetParameter().UnmarshalTo(v); err != nil {
 			return nil, err
 		}

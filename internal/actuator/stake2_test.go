@@ -186,3 +186,88 @@ func TestFreezeV2PowersVM(t *testing.T) {
 		t.Fatalf("post-freezeV2 want stake-covered, got %+v", post)
 	}
 }
+
+func cancelAllUnfreezeV2Tx(t *testing.T, owner []byte) *core.Transaction {
+	t.Helper()
+	p, err := anypb.New(&core.CancelAllUnfreezeV2Contract{OwnerAddress: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &core.Transaction{
+		RawData: &core.TransactionRaw{
+			Contract: []*core.Transaction_Contract{{
+				Type:      core.Transaction_Contract_CancelAllUnfreezeV2Contract,
+				Parameter: p,
+			}},
+		},
+	}
+}
+
+func TestCancelAllUnfreezeV2(t *testing.T) {
+	owner := addr21(0x39)
+	st, _ := newChainState(t, owner, 5_000_000, 10_000)
+	enableStake2(t, st)
+
+	if err := st.Accounts.Put(&core.Account{
+		Address: owner,
+		Balance: 5_000_000,
+		FrozenV2: []*core.Account_FreezeV2{
+			{Type: core.ResourceCode_BANDWIDTH, Amount: 2_000_000},
+			{Type: core.ResourceCode_ENERGY, Amount: 3_000_000},
+		},
+		UnfrozenV2: []*core.Account_UnFreezeV2{
+			{Type: core.ResourceCode_BANDWIDTH, UnfreezeAmount: 4_000_000, UnfreezeExpireTime: 5_000},  // matured -> withdraw to balance
+			{Type: core.ResourceCode_BANDWIDTH, UnfreezeAmount: 6_000_000, UnfreezeExpireTime: 20_000}, // active -> cancel & re-freeze
+			{Type: core.ResourceCode_ENERGY, UnfreezeAmount: 7_000_000, UnfreezeExpireTime: 25_000},    // active -> cancel & re-freeze
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Properties.PutInt64([]byte("TOTAL_NET_WEIGHT"), 2)
+	_ = st.Properties.PutInt64([]byte("TOTAL_ENERGY_WEIGHT"), 3)
+
+	tx := cancelAllUnfreezeV2Tx(t, owner)
+	gotOwner, err := TransactionOwner(tx)
+	if err != nil || string(gotOwner) != string(owner) {
+		t.Fatalf("TransactionOwner = %x, err=%v", gotOwner, err)
+	}
+
+	// Proposal gate off -> must reject.
+	if _, err := Apply(st, tx, BlockContext{Number: 1, Timestamp: 10_000}); err == nil {
+		t.Fatal("expected CancelAllUnfreezeV2 rejected when ALLOW_CANCEL_ALL_UNFREEZE_V2=0")
+	}
+
+	// Enable ALLOW_CANCEL_ALL_UNFREEZE_V2=1 -> matured withdrawn, active re-frozen & weights restored.
+	_ = st.Properties.PutInt64([]byte("ALLOW_CANCEL_ALL_UNFREEZE_V2"), 1)
+	res, err := Apply(st, tx, BlockContext{Number: 1, Timestamp: 10_000})
+	if err != nil || res.Unhandled != 0 {
+		t.Fatalf("CancelAllUnfreezeV2 apply: res=%+v err=%v", res, err)
+	}
+	acc, err := st.Accounts.Get(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acc.UnfrozenV2) != 0 {
+		t.Fatalf("expected UnfrozenV2 cleared, got %d", len(acc.UnfrozenV2))
+	}
+	if acc.Balance != 9_000_000 {
+		t.Fatalf("Balance = %d, want 9000000 (5M + 4M matured)", acc.Balance)
+	}
+	if got := frozenV2Amount(acc, core.ResourceCode_BANDWIDTH); got != 8_000_000 {
+		t.Fatalf("FrozenV2(BANDWIDTH) = %d, want 8000000", got)
+	}
+	if got := frozenV2Amount(acc, core.ResourceCode_ENERGY); got != 10_000_000 {
+		t.Fatalf("FrozenV2(ENERGY) = %d, want 10000000", got)
+	}
+	if w, _ := st.Properties.TotalNetWeight(); w != 8 {
+		t.Fatalf("TOTAL_NET_WEIGHT = %d, want 8", w)
+	}
+	if w, _ := st.Properties.TotalEnergyWeight(); w != 10 {
+		t.Fatalf("TOTAL_ENERGY_WEIGHT = %d, want 10", w)
+	}
+
+	// Second call with empty UnfrozenV2 must reject.
+	if _, err := Apply(st, tx, BlockContext{Number: 2, Timestamp: 13_000}); err == nil {
+		t.Fatal("expected empty UnfrozenV2 CancelAllUnfreezeV2 to fail")
+	}
+}

@@ -57,19 +57,20 @@ type appliedRef struct {
 
 // Manager drives the block/transaction pipeline over state + db + khaos.
 type Manager struct {
-	db             *db.Database
-	state          *state.State
-	khaos          *khaos.KhaosDB
-	vmGenesisID    [block.HashLen]byte // block zero survives Khaos pruning; never the current head
-	vmSnapshotID   [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
-	lowestRetained int64               // lowest retained canonical block height (0 for genesis-booted chains)
-	applied        []appliedRef        // head branch above the committed base; aligned with db sessions
-	lenient        bool                // replay-provisioning: auto-fund missing TransferContract owners
-	receiptSink    func(blockNum int64, receipts []*actuator.Receipt)
-	feeSink        func(blockNum int64, receipts []bandwidth.Receipt)
-	settlementSink func(*CheckpointSettlement)
-	checkpointTx   *int // optional rejection position, -1 outside the included transaction loop
-	stateProvider  actuator.StateProvider
+	db                *db.Database
+	state             *state.State
+	khaos             *khaos.KhaosDB
+	vmGenesisID       [block.HashLen]byte // block zero survives Khaos pruning; never the current head
+	vmSnapshotID      [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
+	lowestRetained    int64               // lowest retained canonical block height (0 for genesis-booted chains)
+	solidifyRetention int                 // when > 0, periodically flush sessions older than this many blocks to base
+	applied           []appliedRef        // head branch above the committed base; aligned with db sessions
+	lenient           bool                // replay-provisioning: auto-fund missing TransferContract owners
+	receiptSink       func(blockNum int64, receipts []*actuator.Receipt)
+	feeSink           func(blockNum int64, receipts []bandwidth.Receipt)
+	settlementSink    func(*CheckpointSettlement)
+	checkpointTx      *int // optional rejection position, -1 outside the included transaction loop
+	stateProvider     actuator.StateProvider
 	// replayFilter narrows execution for a mid-chain differential fixture to the transactions
 	// whose historical pre-state was captured. Block roots are still checked over the complete
 	// transaction list; skipped transactions are an explicit scope choice, not a silent no-op.
@@ -104,6 +105,15 @@ func NewManager(d *db.Database, maxFork int64) *Manager {
 
 // State exposes the chain stores (read-only use by callers / tests).
 func (m *Manager) State() *state.State { return m.state }
+
+// SetSolidifyRetention configures automatic periodic flushing of old revoking
+// sessions into the committed base KV once at least 2*n sessions accumulate,
+// keeping n recent sessions revocable for fork safety (0 disables auto-flush).
+func (m *Manager) SetSolidifyRetention(n int) {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
+	m.solidifyRetention = n
+}
 
 // SetReceiptSink registers a callback invoked with each applied block's VM receipts
 // (energy bills + execution results from CreateSmartContract/TriggerSmartContract). The
@@ -1091,7 +1101,54 @@ func (m *Manager) pushBlockUnsafe(b *core.Block) error {
 		}
 		return m.switchFork(node, previous)
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return m.maybeSolidifyUnsafe()
+}
+
+func (m *Manager) maybeSolidifyUnsafe() error {
+	if m.solidifyRetention <= 0 || len(m.applied) < m.solidifyRetention*2 {
+		return nil
+	}
+	if m.db.Depth() != len(m.applied) {
+		return nil
+	}
+	flushN := len(m.applied) - m.solidifyRetention
+	baseRef := m.applied[flushN-1]
+	tipRef := m.applied[len(m.applied)-1]
+
+	var baseBlock *core.Block
+	if kb := m.khaos.Get(baseRef.id); kb != nil && kb.Block != nil {
+		baseBlock = kb.Block
+	} else if m.historicalBlock != nil {
+		b, err := m.historicalBlock(baseRef.id)
+		if err != nil {
+			return fmt.Errorf("manager: load solidify head %x: %w", baseRef.id, err)
+		}
+		baseBlock = b
+	}
+	if baseBlock == nil {
+		return nil
+	}
+	encodedHead, err := deterministicProto.Marshal(baseBlock)
+	if err != nil {
+		return fmt.Errorf("manager: marshal solidify head: %w", err)
+	}
+	extra := []db.Mutation{
+		{Key: chainHeadKey, Value: encodedHead},
+	}
+	if m.journalSink != nil {
+		extra = append(extra, db.Mutation{
+			Key:   canonicalJournalKey,
+			Value: (journalDecision{base: baseRef.id, tip: tipRef.id}).encode(),
+		})
+	}
+	if err := m.db.CommitBottomAtomic(flushN, extra); err != nil {
+		return fmt.Errorf("manager: flush solidified sessions: %w", err)
+	}
+	m.applied = append([]appliedRef(nil), m.applied[flushN:]...)
+	return nil
 }
 
 func (m *Manager) validateChild(parent *khaos.KBlock, b *core.Block) error {
