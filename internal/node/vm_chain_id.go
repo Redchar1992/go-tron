@@ -50,6 +50,7 @@ func (m *Manager) seedVMRoot(root *core.Block, snapshotID []byte) error {
 		return err
 	}
 	m.vmGenesisID = genesis
+	m.chainRevision++
 	return nil
 }
 

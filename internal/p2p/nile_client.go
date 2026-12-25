@@ -1,0 +1,618 @@
+package p2p
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/block/txidentity"
+	"github.com/Redchar1992/go-tron/internal/config"
+	"github.com/Redchar1992/go-tron/internal/p2p/nilewire"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
+)
+
+const (
+	defaultNileBatchSize        = 50
+	defaultNileMaxHeight        = int64(200_000_000)
+	defaultNileDialTimeout      = 8 * time.Second
+	defaultNileHandshakeTimeout = 10 * time.Second
+	defaultNileIOTimeout        = 15 * time.Second
+	defaultNileRetryDelay       = 2 * time.Second
+	maxSkippedBroadcastFrames   = 2048
+)
+
+// NileSyncBackend is the local chain surface required by NileSyncClient.
+// Snapshot, CanonicalID, CheckRevision and HasRetainedBlocks provide a
+// consistent revision-pinned view; PushBlock serially validates and commits
+// each downloaded block into the local Manager.
+type NileSyncBackend interface {
+	NileHelloChainView
+	PushBlock(*core.Block) error
+}
+
+// NileClientConfig configures a live outbound Nile java-tron P2P sync client.
+type NileClientConfig struct {
+	Peers            []string
+	LocalIP          string
+	LocalPort        uint16
+	LocalNodeID      [nilewire.HelloNodeIDSize]byte
+	BatchSize        int
+	MaxHeight        int64
+	DialTimeout      time.Duration
+	HandshakeTimeout time.Duration
+	IOTimeout        time.Duration
+	RetryDelay       time.Duration
+	// MaxSyncRounds stops the client cleanly after applying this many batches
+	// (0 = run continuously until Stop or ctx cancellation).
+	MaxSyncRounds int
+	// Dial overrides TCP dialing (used by deterministic in-memory tests).
+	Dial    func(ctx context.Context, addr string) (net.Conn, error)
+	OnBatch func(peer string, applied int, headNum int64, headID [block.HashLen]byte)
+}
+
+// NileClientStatus is a thread-safe diagnostic snapshot of NileSyncClient.
+type NileClientStatus struct {
+	Running         bool
+	CurrentPeer     string
+	PeerVersion     int32
+	PeerCodeVersion string
+	PeerSolid       int64
+	PeerHead        int64
+	SyncedBlocks    int64
+	CompletedRounds int
+	LastError       string
+}
+
+// NileSyncClient connects to Nile java-tron peers using the native Varint32 +
+// Snappy wire framing (nilewire) and drives NileInitialSync to fetch and apply
+// canonical blocks serially into a local NileSyncBackend.
+type NileSyncClient struct {
+	cfg     NileClientConfig
+	backend NileSyncBackend
+	log     *slog.Logger
+
+	mu         sync.Mutex
+	started    bool
+	cancel     context.CancelFunc
+	activeConn net.Conn
+	status     NileClientStatus
+	done       chan struct{}
+}
+
+// NewNileSyncClient constructs a Nile P2P sync client with safe defaults.
+func NewNileSyncClient(backend NileSyncBackend, cfg NileClientConfig, log *slog.Logger) *NileSyncClient {
+	if log == nil {
+		log = slog.Default()
+	}
+	if cfg.LocalIP == "" {
+		cfg.LocalIP = "127.0.0.1"
+	}
+	if cfg.LocalPort == 0 {
+		cfg.LocalPort = 18888
+	}
+	var zeroID [nilewire.HelloNodeIDSize]byte
+	if cfg.LocalNodeID == zeroID {
+		_, _ = rand.Read(cfg.LocalNodeID[:])
+	}
+	if cfg.BatchSize <= 0 {
+		cfg.BatchSize = defaultNileBatchSize
+	} else if cfg.BatchSize > nileFetchMaxBlocks {
+		cfg.BatchSize = nileFetchMaxBlocks
+	}
+	if cfg.MaxHeight <= 0 {
+		cfg.MaxHeight = defaultNileMaxHeight
+	}
+	if cfg.DialTimeout <= 0 {
+		cfg.DialTimeout = defaultNileDialTimeout
+	}
+	if cfg.HandshakeTimeout <= 0 {
+		cfg.HandshakeTimeout = defaultNileHandshakeTimeout
+	}
+	if cfg.IOTimeout <= 0 {
+		cfg.IOTimeout = defaultNileIOTimeout
+	}
+	if cfg.RetryDelay <= 0 {
+		cfg.RetryDelay = defaultNileRetryDelay
+	}
+	if cfg.Dial == nil {
+		d := &net.Dialer{Timeout: cfg.DialTimeout}
+		cfg.Dial = func(ctx context.Context, addr string) (net.Conn, error) {
+			return d.DialContext(ctx, "tcp", addr)
+		}
+	}
+	cfg.Peers = append([]string(nil), cfg.Peers...)
+	return &NileSyncClient{
+		cfg:     cfg,
+		backend: backend,
+		log:     log,
+	}
+}
+
+// Start launches the background Nile peer-rotation and block-sync loop.
+func (c *NileSyncClient) Start(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.started {
+		return errors.New("p2p: nile sync client already started")
+	}
+	if c.backend == nil {
+		return errors.New("p2p: nile sync client requires a backend")
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	c.started = true
+	c.cancel = cancel
+	c.done = make(chan struct{})
+	c.status.Running = true
+	go c.run(runCtx)
+	return nil
+}
+
+// Stop cancels the sync loop, closes any active peer socket, and waits for exit.
+func (c *NileSyncClient) Stop() error {
+	c.mu.Lock()
+	if !c.started {
+		c.mu.Unlock()
+		return nil
+	}
+	cancel := c.cancel
+	conn := c.activeConn
+	done := c.done
+	c.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+	<-done
+
+	c.mu.Lock()
+	c.started = false
+	c.cancel = nil
+	c.activeConn = nil
+	c.status.Running = false
+	c.status.CurrentPeer = ""
+	c.mu.Unlock()
+	return nil
+}
+
+// Wait blocks until the background sync loop exits (useful when MaxSyncRounds > 0).
+func (c *NileSyncClient) Wait() {
+	c.mu.Lock()
+	done := c.done
+	c.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+// Status returns a snapshot of current sync progress and peer diagnostics.
+func (c *NileSyncClient) Status() NileClientStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.status
+}
+
+func (c *NileSyncClient) setActiveConn(conn net.Conn) {
+	c.mu.Lock()
+	c.activeConn = conn
+	c.mu.Unlock()
+}
+
+func (c *NileSyncClient) recordError(err error) {
+	if err == nil {
+		return
+	}
+	c.mu.Lock()
+	c.status.LastError = err.Error()
+	c.mu.Unlock()
+}
+
+func (c *NileSyncClient) run(ctx context.Context) {
+	defer func() {
+		c.mu.Lock()
+		c.status.Running = false
+		c.status.CurrentPeer = ""
+		c.mu.Unlock()
+		close(c.done)
+	}()
+
+	if len(c.cfg.Peers) == 0 {
+		c.log.Warn("nile-sync: no peers configured; waiting for shutdown")
+		<-ctx.Done()
+		return
+	}
+
+	var connSeq uint64
+	peerIdx := 0
+	cooldownUntil := make(map[string]time.Time, len(c.cfg.Peers))
+	for ctx.Err() == nil {
+		if c.reachedMaxRounds() {
+			return
+		}
+		var addr string
+		var earliest time.Time
+		now := time.Now()
+		for range len(c.cfg.Peers) {
+			candidate := c.cfg.Peers[peerIdx%len(c.cfg.Peers)]
+			peerIdx++
+			if until := cooldownUntil[candidate]; now.Before(until) {
+				if earliest.IsZero() || until.Before(earliest) {
+					earliest = until
+				}
+				continue
+			}
+			addr = candidate
+			break
+		}
+		if addr == "" {
+			wait := time.Until(earliest)
+			if wait <= 0 {
+				wait = c.cfg.RetryDelay
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
+		}
+		connSeq++
+
+		err := c.syncWithPeer(ctx, addr, connSeq)
+		if err == nil || c.reachedMaxRounds() || ctx.Err() != nil {
+			return
+		}
+		c.recordError(err)
+		var refused *nilewire.HelloRefusedError
+		if errors.As(err, &refused) && refused.Code == nilewire.HelloTimeBanned {
+			backoff := max(c.cfg.RetryDelay*5, 15*time.Second)
+			if c.cfg.RetryDelay < time.Second {
+				backoff = c.cfg.RetryDelay
+			}
+			cooldownUntil[addr] = time.Now().Add(backoff)
+		}
+		c.log.Info("nile-sync: peer session ended, rotating", "peer", addr, "err", err)
+
+		// Rotate immediately across remaining peers before sleeping RetryDelay
+		// at the end of a full pass.
+		if peerIdx%len(c.cfg.Peers) == 0 {
+			timer := time.NewTimer(c.cfg.RetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}
+}
+
+func (c *NileSyncClient) reachedMaxRounds() bool {
+	if c.cfg.MaxSyncRounds <= 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.status.CompletedRounds >= c.cfg.MaxSyncRounds
+}
+
+func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq uint64) error {
+	dialCtx, dialCancel := context.WithTimeout(ctx, c.cfg.DialTimeout)
+	conn, err := c.cfg.Dial(dialCtx, addr)
+	dialCancel()
+	if err != nil {
+		return fmt.Errorf("dial %s: %w", addr, err)
+	}
+	c.setActiveConn(conn)
+
+	// Unblock any active I/O promptly when ctx is canceled.
+	closed := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-closed:
+		}
+	}()
+	defer func() {
+		close(closed)
+		_ = conn.Close()
+		c.setActiveConn(nil)
+		c.mu.Lock()
+		c.status.CurrentPeer = ""
+		c.mu.Unlock()
+	}()
+
+	nowMS := time.Now().UnixMilli()
+	localHello := nilewire.TransportHello{
+		From: nilewire.HelloEndpoint{
+			IPv4:   c.cfg.LocalIP,
+			Port:   c.cfg.LocalPort,
+			NodeID: c.cfg.LocalNodeID,
+		},
+		NetworkID: config.NileP2PVersion,
+		Code:      nilewire.HelloNormal,
+		Timestamp: nowMS,
+		Version:   1,
+	}
+
+	admit := func(peer nilewire.TransportHello) (bool, error) {
+		if peer.From.NodeID == c.cfg.LocalNodeID {
+			return false, errors.New("peer echoed local node ID")
+		}
+		return true, nil
+	}
+	wire, err := nilewire.NewOutboundTransportWithDeadline(conn, localHello, admit, time.Now().Add(c.cfg.HandshakeTimeout))
+	if err != nil {
+		return fmt.Errorf("init transport: %w", err)
+	}
+	peerTransport, err := wire.ExchangeHello()
+	if err != nil {
+		return fmt.Errorf("transport HELLO: %w", err)
+	}
+
+	// Send application P2P_HELLO (0x20) from our current local chain snapshot.
+	initial := NewNileInitialSync(nil)
+	source := NileSyncSource{Peer: addr, Connection: connSeq}
+	policy := NileSyncPolicy{MaxHeight: c.cfg.MaxHeight, Timeout: c.cfg.IOTimeout * 2}
+	ep := NileHelloEndpoint{
+		IPv4:   c.cfg.LocalIP,
+		Port:   int(c.cfg.LocalPort),
+		NodeID: c.cfg.LocalNodeID[:],
+	}
+	if err := initial.PrepareLocalHello(source, c.backend, ep, nowMS, policy); err != nil {
+		return fmt.Errorf("prepare local P2P_HELLO: %w", err)
+	}
+	localAppHello, err := initial.TakeLocalHello(source)
+	if err != nil {
+		return fmt.Errorf("take local P2P_HELLO: %w", err)
+	}
+	if err := wire.WriteUpperPayloadUntil(localAppHello.Message, time.Now().Add(c.cfg.IOTimeout)); err != nil {
+		return fmt.Errorf("write local P2P_HELLO: %w", err)
+	}
+
+	// Receive peer P2P_HELLO (0x20), answering Pings and skipping unsolicited
+	// broadcast frames (e.g. 0x34 PBFT_COMMIT_MSG).
+	appHelloBytes, err := c.readUpperTag(ctx, wire, nileHelloMessage)
+	if err != nil {
+		return fmt.Errorf("read peer P2P_HELLO: %w", err)
+	}
+	if err := checkStaticPeerHelloIdentity(appHelloBytes, peerTransport.From.NodeID); err != nil {
+		return fmt.Errorf("peer P2P_HELLO identity: %w", err)
+	}
+	var decodedHello core.HelloMessage
+	if err := proto.Unmarshal(appHelloBytes[1:], &decodedHello); err != nil {
+		return fmt.Errorf("decode peer P2P_HELLO: %w", err)
+	}
+
+	c.mu.Lock()
+	c.status.CurrentPeer = addr
+	c.status.PeerVersion = peerTransport.Version
+	c.status.PeerCodeVersion = string(decodedHello.CodeVersion)
+	c.status.PeerSolid = decodedHello.GetSolidBlockId().GetNumber()
+	c.status.PeerHead = decodedHello.GetHeadBlockId().GetNumber()
+	c.mu.Unlock()
+	c.log.Info("nile-sync: connected to peer",
+		"peer", addr,
+		"wireVersion", peerTransport.Version,
+		"codeVersion", string(decodedHello.CodeVersion),
+		"peerSolid", decodedHello.GetSolidBlockId().GetNumber(),
+		"peerHead", decodedHello.GetHeadBlockId().GetNumber(),
+		"peerLowest", decodedHello.LowestBlockNum,
+	)
+
+	// Round 1 uses the already-prepared paired exchange; subsequent rounds reuse
+	// the same persistent TCP connection with a fresh NileInitialSync instance
+	// pinned to the newly advanced local chain revision.
+	roundSync := initial
+	roundSource := source
+	for round := 0; ctx.Err() == nil; round++ {
+		if c.reachedMaxRounds() {
+			return nil
+		}
+		var summary *NileSummaryRequest
+		if round == 0 {
+			summary, err = roundSync.ReceivePeerHello(roundSource, appHelloBytes)
+		} else {
+			roundSync = NewNileInitialSync(nil)
+			roundSource = NileSyncSource{Peer: addr, Connection: uint64(round + 1)}
+			summary, err = roundSync.Begin(roundSource, appHelloBytes, c.backend, policy)
+		}
+		if err != nil {
+			var admitErr *NileAdmissionError
+			if errors.As(err, &admitErr) && admitErr.Reason == NilePeerNotAhead {
+				// Caught up to peer's advertised head; wait briefly and rotate to
+				// get fresh head claims.
+				timer := time.NewTimer(c.cfg.RetryDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				case <-timer.C:
+					return errors.New("caught up to peer advertised head; refreshing")
+				}
+			}
+			return fmt.Errorf("build SYNC_BLOCK_CHAIN: %w", err)
+		}
+
+		if err := wire.WriteUpperPayloadUntil(summary.Message, time.Now().Add(c.cfg.IOTimeout)); err != nil {
+			return fmt.Errorf("write SYNC_BLOCK_CHAIN: %w", err)
+		}
+		invBytes, err := c.readUpperTag(ctx, wire, nileBlockChainInventory)
+		if err != nil {
+			return fmt.Errorf("read BLOCK_CHAIN_INVENTORY: %w", err)
+		}
+		if err := roundSync.ReceiveInventory(roundSource, invBytes); err != nil {
+			return fmt.Errorf("validate BLOCK_CHAIN_INVENTORY: %w", err)
+		}
+		plan, err := roundSync.TakePlan(roundSource)
+		if err != nil {
+			return fmt.Errorf("take inventory plan: %w", err)
+		}
+		if len(plan.IDs) == 0 {
+			continue
+		}
+
+		// Drain the entire validated inventory in batches of BatchSize on this
+		// persistent connection before sending another SYNC_BLOCK_CHAIN.
+		expectedParent := plan.Anchor.ID
+		for offset := 0; offset < len(plan.IDs) && ctx.Err() == nil; {
+			if c.reachedMaxRounds() {
+				return nil
+			}
+			end := offset + c.cfg.BatchSize
+			if end > len(plan.IDs) {
+				end = len(plan.IDs)
+			}
+			slice := plan.IDs[offset:end]
+			applied, lastNum, lastID, err := c.fetchAndApplySlice(ctx, wire, slice, expectedParent)
+			if err != nil {
+				return err
+			}
+			expectedParent = lastID
+			offset = end
+
+			c.mu.Lock()
+			c.status.SyncedBlocks += int64(applied)
+			c.status.CompletedRounds++
+			c.mu.Unlock()
+			c.log.Info("nile-sync: applied block batch",
+				"peer", addr,
+				"applied", applied,
+				"headNum", lastNum,
+				"headID", fmt.Sprintf("%x", lastID[:8]),
+				"remaining", plan.Remaining+int64(len(plan.IDs)-offset),
+			)
+			if c.cfg.OnBatch != nil {
+				c.cfg.OnBatch(addr, applied, lastNum, lastID)
+			}
+		}
+	}
+	return ctx.Err()
+}
+
+func (c *NileSyncClient) fetchAndApplySlice(ctx context.Context, wire *nilewire.OutboundTransport, slice []PeerBlock, expectedParent [block.HashLen]byte) (int, int64, [block.HashLen]byte, error) {
+	var zeroID [block.HashLen]byte
+	inv := &core.Inventory{Type: core.Inventory_BLOCK, Ids: make([][]byte, 0, len(slice))}
+	wantSlot := make(map[[block.HashLen]byte]int, len(slice))
+	wantIDs := make([][block.HashLen]byte, len(slice))
+	for i, item := range slice {
+		raw, err := hex.DecodeString(item.ID)
+		if err != nil || len(raw) != block.HashLen {
+			return 0, 0, zeroID, fmt.Errorf("invalid planned block ID %q", item.ID)
+		}
+		id := [block.HashLen]byte(raw)
+		wantIDs[i] = id
+		wantSlot[id] = i
+		inv.Ids = append(inv.Ids, raw)
+	}
+	reqBody, err := proto.Marshal(inv)
+	if err != nil {
+		return 0, 0, zeroID, fmt.Errorf("marshal FETCH_INV_DATA: %w", err)
+	}
+	if err := wire.WriteUpperPayloadUntil(append([]byte{nileFetchInvData}, reqBody...), time.Now().Add(c.cfg.IOTimeout)); err != nil {
+		return 0, 0, zeroID, fmt.Errorf("write FETCH_INV_DATA: %w", err)
+	}
+
+	receivedBlocks := make([]*core.Block, len(slice))
+	receivedCount := 0
+	for receivedCount < len(slice) {
+		msg, err := c.readUpperTag(ctx, wire, nileBlockMessage)
+		if err != nil {
+			return 0, 0, zeroID, fmt.Errorf("read BLOCK (%d/%d): %w", receivedCount, len(slice), err)
+		}
+		if len(msg) < 2 || len(msg) > nileFetchMaxBlockBytes {
+			return 0, 0, zeroID, fmt.Errorf("block frame size %d out of bounds", len(msg))
+		}
+		var blk core.Block
+		if err := proto.Unmarshal(msg[1:], &blk); err != nil {
+			return 0, 0, zeroID, fmt.Errorf("unmarshal BLOCK: %w", err)
+		}
+		rawID, err := block.ID(&blk)
+		if err != nil || len(rawID) != block.HashLen {
+			return 0, 0, zeroID, fmt.Errorf("compute BLOCK ID: %w", err)
+		}
+		id := [block.HashLen]byte(rawID)
+		slot, ok := wantSlot[id]
+		if !ok {
+			// Skip unsolicited live head broadcasts that weren't part of this fetch slice.
+			continue
+		}
+		if receivedBlocks[slot] != nil {
+			continue // duplicate delivery
+		}
+		if block.Number(&blk) != slice[slot].Number {
+			return 0, 0, zeroID, fmt.Errorf("block height mismatch: got %d want %d", block.Number(&blk), slice[slot].Number)
+		}
+		root, err := block.CalcTxTrieRoot(blk.GetTransactions())
+		if err != nil || !bytes.Equal(root, blk.GetBlockHeader().GetRawData().GetTxTrieRoot()) {
+			return 0, 0, zeroID, fmt.Errorf("block %d txTrieRoot mismatch", slice[slot].Number)
+		}
+		if err := txidentity.CheckUnique(blk.GetTransactions()); err != nil {
+			return 0, 0, zeroID, fmt.Errorf("block %d duplicate transaction identity: %w", slice[slot].Number, err)
+		}
+		receivedBlocks[slot] = &blk
+		receivedCount++
+	}
+
+	parent := expectedParent
+	var lastNum int64
+	var lastID [block.HashLen]byte
+	for i, blk := range receivedBlocks {
+		if !bytes.Equal(block.ParentHash(blk), parent[:]) {
+			return 0, 0, zeroID, fmt.Errorf("block %d parent %x != expected %x", slice[i].Number, block.ParentHash(blk), parent)
+		}
+		if err := c.backend.PushBlock(blk); err != nil {
+			return 0, 0, zeroID, fmt.Errorf("apply block %d (%x): %w", slice[i].Number, wantIDs[i], err)
+		}
+		parent = wantIDs[i]
+		lastNum, lastID = slice[i].Number, wantIDs[i]
+	}
+	return len(receivedBlocks), lastNum, lastID, nil
+}
+
+// readUpperTag reads post-handshake frames until one with upper tag wantTag
+// arrives. Transport Pings are answered immediately with Pong, and unsolicited
+// broadcast frames (e.g. 0x34 PBFT_COMMIT_MSG, 0x05 INVENTORY, 0x06 TRX) are
+// skipped up to maxSkippedBroadcastFrames.
+func (c *NileSyncClient) readUpperTag(ctx context.Context, wire *nilewire.OutboundTransport, wantTag byte) ([]byte, error) {
+	deadline := time.Now().Add(c.cfg.IOTimeout)
+	for skipped := 0; skipped < maxSkippedBroadcastFrames; skipped++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		msg, err := wire.ReadValidatedClassifiedUntil(deadline)
+		if err != nil {
+			return nil, err
+		}
+		if msg.KeepAlive != nil {
+			if msg.KeepAlive.Kind == nilewire.TransportPing {
+				if err := wire.WritePongUntil(time.Now().Add(5 * time.Second)); err != nil {
+					return nil, fmt.Errorf("reply transport PONG: %w", err)
+				}
+			}
+			continue
+		}
+		if len(msg.UpperPayload) == 0 {
+			continue
+		}
+		if msg.UpperPayload[0] == wantTag {
+			return msg.UpperPayload, nil
+		}
+	}
+	return nil, fmt.Errorf("exceeded %d interleaved frames waiting for tag 0x%02x", maxSkippedBroadcastFrames, wantTag)
+}

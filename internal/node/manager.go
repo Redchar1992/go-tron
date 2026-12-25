@@ -80,6 +80,7 @@ type Manager struct {
 	consensusRules      *consensus.Rules
 	shadow              *consensus.Shadow
 	chainMu             sync.RWMutex
+	chainRevision       uint64
 	txMu                sync.Mutex
 	pending             map[string]*core.Transaction
 	transactionSink     func(*core.Transaction)
@@ -95,6 +96,7 @@ func NewManager(d *db.Database, maxFork int64) *Manager {
 		state:         state.New(d),
 		khaos:         khaos.New(maxFork),
 		feeAccounting: true,
+		chainRevision: 1,
 		pending:       make(map[string]*core.Transaction),
 	}
 }
@@ -837,6 +839,7 @@ func (m *Manager) restoreCanonicalUnsafe(blocks []*core.Block) error {
 			return fmt.Errorf("manager: restore canonical block %d: %w", block.Number(b), err)
 		}
 	}
+	m.chainRevision++
 	return nil
 }
 
@@ -1784,6 +1787,7 @@ func (m *Manager) applyCanonicalSuffix(previousID []byte, branch []*khaos.KBlock
 		m.applied = append(m.applied, appliedRef{id: node.ID, num: node.Num})
 		m.removePending(node.Block.GetTransactions())
 	}
+	m.chainRevision++
 	for _, out := range deliveries {
 		m.publishBlock(out)
 	}

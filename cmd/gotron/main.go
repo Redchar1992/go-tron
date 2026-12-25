@@ -29,6 +29,7 @@ func main() {
 		witness       = flag.Bool("witness", false, "run as a Super Representative (block producer)")
 		solidity      = flag.Bool("solidity", false, "run as a solidity (confirmed-state) node")
 		p2pDisable    = flag.Bool("p2p-disable", false, "disable P2P networking (isolated API/diagnostics)")
+		nileSync      = flag.Bool("nile-sync", false, "enable real Nile java-tron P2P sync (non-producing fullnode only)")
 		replayPath    = flag.String("replay", "", "differential-replay a captured-block fixture and exit (diagnostic)")
 		contractPath  = flag.String("contract-replay", "", "replay a contract fixture offline and print a scoped JSON report, including skipped transactions and storage reads")
 		describe      = flag.Bool("contract-describe-target", false, "derive a candidate target manifest from --contract-replay without opening state or executing")
@@ -158,7 +159,7 @@ func main() {
 		mode = node.ModeSolidity
 	}
 
-	n := node.New(cfg, node.Options{Mode: mode, P2PDisabled: *p2pDisable}, log)
+	n := node.New(cfg, node.Options{Mode: mode, P2PDisabled: *p2pDisable, AllowNileSync: *nileSync}, log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"time"
 
@@ -36,8 +37,12 @@ const (
 
 // Options are run-time toggles resolved from CLI flags.
 type Options struct {
-	Mode        Mode
-	P2PDisabled bool
+	Mode          Mode
+	P2PDisabled   bool
+	AllowNileSync bool
+	NileDial      func(ctx context.Context, addr string) (net.Conn, error)
+	NileBatchSize int
+	NileMaxRounds int
 }
 
 // Node wires configuration and subsystems together.
@@ -46,8 +51,9 @@ type Node struct {
 	opts Options
 	log  *slog.Logger
 
-	p2p *p2p.Service
-	api *api.Server
+	p2p      *p2p.Service
+	nileSync *p2p.NileSyncClient
+	api      *api.Server
 
 	committed db.KV
 	database  *db.Database
@@ -75,13 +81,21 @@ func (n *Node) Start(ctx context.Context) error {
 		return fmt.Errorf("node: already started")
 	}
 	// Recheck programmatic configurations before opening a database, reading
-	// witness settings or listening. GTS1 cannot speak to a Nile peer.
+	// witness settings or listening. GTS1 cannot speak to a Nile peer; Nile
+	// requires explicit opt-in (--nile-sync) and is restricted to non-producing mode.
 	identity, err := n.cfg.NetworkIdentity()
 	if err != nil {
 		return fmt.Errorf("node: %w", err)
 	}
+	useNileSync := false
 	if identity != nil {
-		return fmt.Errorf("node: %s is preflight-only; use --check-network, not GTS1", identity.Network)
+		if identity.Network != "nile" || !n.opts.AllowNileSync {
+			return fmt.Errorf("node: %s is preflight-only; use --check-network, not GTS1", identity.Network)
+		}
+		if n.opts.Mode == ModeWitness {
+			return errors.New("node: nile witness production is disabled; run in read-only fullnode mode")
+		}
+		useNileSync = true
 	}
 	committed, err := db.Open(n.cfg.Storage.Dir, n.cfg.Storage.Engine)
 	if err != nil {
@@ -114,19 +128,39 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 
 	if !n.opts.P2PDisabled && n.opts.Mode != ModeSolidity {
-		if err := n.p2p.Start(ctx); err != nil {
-			n.producer = nil
-			_ = n.committed.Close()
-			n.committed = nil
-			n.database = nil
-			n.manager = nil
-			n.api.SetBackend(nil)
-			n.p2p.SetBackend(nil)
-			return err
-		}
-		for _, peer := range n.cfg.Net.Peers {
-			if err := n.p2p.Connect(ctx, peer); err != nil {
-				n.log.Warn("p2p peer connect failed", "peer", peer, "err", err)
+		if useNileSync {
+			client := p2p.NewNileSyncClient(n.manager.NileSyncView(), p2p.NileClientConfig{
+				Peers:         n.cfg.Net.Peers,
+				LocalPort:     uint16(n.cfg.Net.P2PPort),
+				BatchSize:     n.opts.NileBatchSize,
+				MaxSyncRounds: n.opts.NileMaxRounds,
+				Dial:          n.opts.NileDial,
+			}, n.log.With("sys", "nile-p2p"))
+			if err := client.Start(ctx); err != nil {
+				_ = n.committed.Close()
+				n.committed = nil
+				n.database = nil
+				n.manager = nil
+				n.api.SetBackend(nil)
+				n.p2p.SetBackend(nil)
+				return err
+			}
+			n.nileSync = client
+		} else {
+			if err := n.p2p.Start(ctx); err != nil {
+				n.producer = nil
+				_ = n.committed.Close()
+				n.committed = nil
+				n.database = nil
+				n.manager = nil
+				n.api.SetBackend(nil)
+				n.p2p.SetBackend(nil)
+				return err
+			}
+			for _, peer := range n.cfg.Net.Peers {
+				if err := n.p2p.Connect(ctx, peer); err != nil {
+					n.log.Warn("p2p peer connect failed", "peer", peer, "err", err)
+				}
 			}
 		}
 	} else {
@@ -137,6 +171,10 @@ func (n *Node) Start(ctx context.Context) error {
 		if n.producer != nil {
 			_ = n.producer.Stop()
 			n.producer = nil
+		}
+		if n.nileSync != nil {
+			_ = n.nileSync.Stop()
+			n.nileSync = nil
 		}
 		_ = n.p2p.Stop()
 		_ = n.committed.Close()
@@ -181,6 +219,15 @@ func (n *Node) Stop() error {
 		n.log.Error("api stop", "err", err)
 		stopErr = err
 	}
+	if n.nileSync != nil {
+		if err := n.nileSync.Stop(); err != nil {
+			n.log.Error("nile p2p stop", "err", err)
+			if stopErr == nil {
+				stopErr = err
+			}
+		}
+		n.nileSync = nil
+	}
 	if err := n.p2p.Stop(); err != nil {
 		n.log.Error("p2p stop", "err", err)
 		if stopErr == nil {
@@ -217,6 +264,9 @@ func (n *Node) Manager() *Manager { return n.manager }
 
 // Producer returns the guarded witness scheduler, or nil for non-witness nodes.
 func (n *Node) Producer() *consensus.Producer { return n.producer }
+
+// NileSync returns the active Nile java-tron P2P sync client, or nil when not running in Nile sync mode.
+func (n *Node) NileSync() *p2p.NileSyncClient { return n.nileSync }
 
 // ObserveShadow submits one oracle block to the opt-in shadow monitor. The expected block
 // is never inserted into the canonical chain; callers can safely feed an archive or
