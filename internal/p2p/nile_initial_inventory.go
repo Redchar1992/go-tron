@@ -23,6 +23,27 @@ const (
 	nileMaxInventoryBytes = 96 << 10
 )
 
+// NileSyncInventorySamplesInconsistent describes temporary source
+// suitability, not a protocol violation or a local solid-chain conflict.
+const NileSyncInventorySamplesInconsistent NileSyncReason = "inventory_samples_inconsistent"
+
+// NileSyncGuardedTailMismatch describes a source that does not corroborate
+// an exact-head guarded extension, not a protocol or finality conflict.
+const NileSyncGuardedTailMismatch NileSyncReason = "guarded_tail_mismatch"
+
+// A local summary/lookup contradiction, kept distinct from other invalid
+// views so a coordinator can remember only the conflict confirmed by P33.
+type nileGuardedTailConflict struct {
+	revision uint64
+	sampled  NileChainPoint
+	reread   [block.HashLen]byte
+}
+
+func (e nileGuardedTailConflict) Error() string {
+	return fmt.Sprintf("guarded tail canonical ID at height %d in revision %d differs from sent summary: reread %x, summary %x",
+		e.sampled.Number, e.revision, e.reread, e.sampled.ID)
+}
+
 // Remember precisely the snapshot used by AdmitNileHello. Neither a second
 // independently read head nor an externally editable candidate is an input.
 type nileSummaryView struct {
@@ -88,10 +109,11 @@ func (a *nileSyncAttempt) makeSummary(hello []byte, pinned *NileChainSnapshot) (
 	if err != nil {
 		return nil, fmt.Errorf("encode initial Nile summary: %w", err)
 	}
+	a.peerSolid = candidate.Claims.Solid
 	return append([]byte{nileSyncBlockChain}, payload...), nil
 }
 
-func (a *nileSyncAttempt) checkInventory(message []byte) (*NileInitialFetchPlan, error) {
+func (a *nileSyncAttempt) checkInventory(message []byte, requireHead bool) (*NileInitialFetchPlan, error) {
 	bad := func(format string, args ...any) error {
 		return nileSyncReject(NileSyncBadInventory, NileSelectAnotherPeer, format, args...)
 	}
@@ -142,12 +164,76 @@ func (a *nileSyncAttempt) checkInventory(message []byte) (*NileInitialFetchPlan,
 		}
 		ids = append(ids, PeerBlock{Number: p.Number, ID: hex.EncodeToString(p.ID[:])})
 	}
-	if len(ids) == 0 || anchor.Number+afterAnchor+inv.RemainNum <= a.local.Head.Number {
+	// Local consistency policy: a contiguous reply may not contradict its
+	// own HELLO at the advertised solid height, including the anchor. The
+	// remaining count supplies no IDs; it cannot prove an uncovered claim.
+	// Neither a match here nor a previous HELLO freezes the unfinalized tip.
+	var listedSolid string
+	switch offset := a.peerSolid.Number - anchor.Number; {
+	case offset == 0:
+		listedSolid = hex.EncodeToString(anchor.ID[:])
+	case offset > 0 && offset <= afterAnchor:
+		listedSolid = ids[offset-1].ID
+	}
+	if listedSolid != "" && listedSolid != a.peerSolid.ID {
+		return nil, bad("inventory ID at HELLO solid height %d: %s != %s", a.peerSolid.Number, listedSolid, a.peerSolid.ID)
+	}
+	last := anchor.Number + afterAnchor
+	end := last + inv.RemainNum // both additions are bounded by MaxHeight above
+	if len(ids) == 0 || end <= a.local.Head.Number {
 		return nil, nileSyncReject(NileSyncNoProgress, NileSelectAnotherPeer, "inventory does not extend the local head")
+	}
+	if requireHead && anchor != a.local.Head {
+		return nil, nileSyncReject(NileHistoryGuardAnchor, NileVerifyAncestor, "guarded history requires an exact current-head anchor")
+	}
+	// java-tron derives the remaining count from the head sampled for
+	// this reply, not from its earlier HELLO. If those views cannot
+	// support this exchange together, recheck from fresh peer readings.
+	if end < a.peerSolid.Number {
+		return nil, nileSyncReject(NileSyncInventorySamplesInconsistent, NileSelectAnotherPeer,
+			"HELLO solid height %d, inventory last height %d + remaining %d = %d: samples do not support this exchange",
+			a.peerSolid.Number, last, inv.RemainNum, end)
+	}
+	if requireHead && a.local.Solid.Number < a.peerSolid.Number && a.peerSolid.Number < anchor.Number {
+		// Only an exact-head guarded extension supplies this comparison.
+		// Read the pinned tail now, even if it was sampled in the summary.
+		if err := a.checkGuardedTailSolid(); err != nil {
+			return nil, err
+		}
 	}
 	return &NileInitialFetchPlan{
 		Source: a.source, ViewRevision: a.local.Revision, Anchor: anchor, IDs: ids, Remaining: inv.RemainNum,
 	}, nil
+}
+
+func (a *nileSyncAttempt) checkGuardedTailSolid() error {
+	n, revision := a.peerSolid.Number, a.local.Revision
+	id, found, err := a.view.CanonicalID(revision, n)
+	switch {
+	case err != nil:
+		return nileReadError(fmt.Sprintf("read guarded tail canonical ID at height %d", n), err)
+	case !found:
+		return nileReject(NileMissingHistory, NileInspectLocalView, "missing guarded tail canonical ID at height %d in revision %d", n, revision)
+	case !nileLocalIDAt(id, n):
+		return nileReject(NileInvalidLocalView, NileInspectLocalView, "invalid guarded tail canonical ID %x at height %d in revision %d", id, n, revision)
+	}
+	// Compare local evidence before attributing any disagreement to the peer.
+	// The sent summary is private to this attempt and bounded by nileMaxSummaryIDs.
+	for _, point := range a.summary {
+		if point.Number == n {
+			if point.ID != id {
+				return &NileAdmissionError{Reason: NileInvalidLocalView, Next: NileInspectLocalView,
+					cause: nileGuardedTailConflict{revision: revision, sampled: point, reread: id}}
+			}
+			break
+		}
+	}
+	if hex.EncodeToString(id[:]) != a.peerSolid.ID {
+		return nileSyncReject(NileSyncGuardedTailMismatch, NileSelectAnotherPeer,
+			"HELLO solid at height %d/%s does not match local unfinalized tail %x in revision %d",
+			n, a.peerSolid.ID, id, revision)
+	}
+	return nil
 }
 
 func nileInventoryPoint(p *core.ChainInventory_BlockId) (NileChainPoint, bool) {

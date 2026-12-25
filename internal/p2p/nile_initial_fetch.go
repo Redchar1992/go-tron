@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/block/txidentity"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
@@ -214,20 +215,27 @@ func (s *NileInitialSync) TakeFetchedBlocks(source NileSyncSource) (*NileFetched
 	if err := a.recheckView(); err != nil {
 		return nil, s.finish(a, nileSyncRetired, err)
 	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.find(source, now); err != nil {
+		return nil, err // deadline or source changed during the final view check
+	}
 	batch := a.fetch
-	var receipt NileFetchReceipt
-	next := nileSyncRetired
-	if a.series != nil {
-		receipt = a.series.handoff(batch)
-		next = nileSyncAwaitingConsumer
-	}
-	if err := s.finish(a, next, nil); err != nil {
-		return nil, err
-	}
-	return &NileFetchedBatch{
-		Source: source, ViewRevision: a.local.Revision, BatchNumber: batch.number, Receipt: receipt,
+	out := &NileFetchedBatch{
+		Source: source, ViewRevision: a.local.Revision, BatchNumber: batch.number,
 		Anchor: batch.anchor, Blocks: batch.slots, DeferredIDs: batch.deferred, InventoryRemaining: batch.remaining,
-	}, nil
+	}
+	if a.series != nil {
+		out.Receipt = a.series.handoff(batch)
+		a.phase = nileSyncAwaitingConsumer
+	} else {
+		s.active = nil
+	}
+	// Transfer the backing array to the caller at the phase transition.
+	// The transport can keep the batch identity without retaining any blocks.
+	batch.slots, a.fetch = nil, nil
+	return out, nil
 }
 
 func newNileFetchBatch(plan *NileInitialFetchPlan, limits NileFetchLimits) (*nileFetchBatch, []byte, error) {
@@ -337,6 +345,11 @@ func (b *nileFetchBatch) checkBlock(message []byte, series *nileFetchSeries) (sl
 	}
 	if len(message) > b.limits.MaxBatchBytes-b.bufferedBytes {
 		return reject(NileFetchSizeLimit, "block exceeds remaining batch byte budget")
+	}
+	// Full-message Merkle leaves do not establish distinct raw identities.
+	// Keep all existing frame, root, duplicate-frame and budget precedence.
+	if err := txidentity.CheckUnique(decoded.GetTransactions()); err != nil {
+		return reject(NileFetchInvalidBlock, "height %d: %v", h.Number, err)
 	}
 	return slot, payload, false, nil
 }

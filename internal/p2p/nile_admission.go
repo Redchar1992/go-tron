@@ -147,33 +147,9 @@ func nileLocalIDAt(id [block.HashLen]byte, height int64) bool {
 }
 
 func admitNileSnapshot(peer PeerChain, local NileChainSnapshot, view NileChainView) (*NileSyncCandidate, *NileAdmissionError) {
-	// Like java-tron, require the peer to retain at least a possible
-	// anchor at or below our head. head+1 alone cannot provide that anchor.
-	if peer.Lowest > local.Head.Number {
-		return nil, nileReject(NilePeerCannotBridge, NileSelectAnotherPeer,
-			"peer lowest %d exceeds local head %d", peer.Lowest, local.Head.Number)
-	}
-	comparable := peer.Solid.Number <= local.Solid.Number
-	if comparable {
-		n := peer.Solid.Number
-		if n < local.Lowest {
-			return nil, nileReject(NileMissingHistory, NileSelectAnotherPeer,
-				"peer solid %d is below local lowest %d", n, local.Lowest)
-		}
-		id, found, err := view.CanonicalID(local.Revision, n)
-		switch {
-		case err != nil:
-			return nil, nileReadError(fmt.Sprintf("read canonical block %d", n), err)
-		case !found:
-			return nil, nileReject(NileMissingHistory, NileInspectLocalView,
-				"no canonical block %d in retained solid range [%d,%d]", n, local.Lowest, local.Solid.Number)
-		case !nileLocalIDAt(id, n) || (n == local.Solid.Number && id != local.Solid.ID):
-			return nil, nileReject(NileInvalidLocalView, NileInspectLocalView,
-				"canonical block %d (%x) contradicts the local snapshot", n, id)
-		case hex.EncodeToString(id[:]) != peer.Solid.ID:
-			return nil, nileReject(NileSolidConflict, NileSelectAnotherPeer,
-				"solid block %d: peer %s != local %x", n, peer.Solid.ID, id)
-		}
+	comparable, reject := checkNilePeerHistory(peer, local, view)
+	if reject != nil {
+		return nil, reject
 	}
 	if peer.Head.Number <= local.Head.Number {
 		return nil, nileReject(NilePeerNotAhead, NileSelectAnotherPeer,
@@ -184,6 +160,40 @@ func admitNileSnapshot(peer PeerChain, local NileChainSnapshot, view NileChainVi
 		MinAnchor: max(local.Solid.Number, peer.Lowest), MaxAnchor: local.Head.Number,
 		Next: NileVerifyAncestor,
 	}, nil
+}
+
+// HELLO compatibility is common to history (peer ahead) and announcements
+// (exactly matching head). The forward-progress rule belongs to history only.
+func checkNilePeerHistory(peer PeerChain, local NileChainSnapshot, view NileChainView) (bool, *NileAdmissionError) {
+	// Like java-tron, require the peer to retain at least a possible
+	// anchor at or below our head. head+1 alone cannot provide that anchor.
+	if peer.Lowest > local.Head.Number {
+		return false, nileReject(NilePeerCannotBridge, NileSelectAnotherPeer,
+			"peer lowest %d exceeds local head %d", peer.Lowest, local.Head.Number)
+	}
+	comparable := peer.Solid.Number <= local.Solid.Number
+	if comparable {
+		n := peer.Solid.Number
+		if n < local.Lowest {
+			return false, nileReject(NileMissingHistory, NileSelectAnotherPeer,
+				"peer solid %d is below local lowest %d", n, local.Lowest)
+		}
+		id, found, err := view.CanonicalID(local.Revision, n)
+		switch {
+		case err != nil:
+			return false, nileReadError(fmt.Sprintf("read canonical block %d", n), err)
+		case !found:
+			return false, nileReject(NileMissingHistory, NileInspectLocalView,
+				"no canonical block %d in retained solid range [%d,%d]", n, local.Lowest, local.Solid.Number)
+		case !nileLocalIDAt(id, n) || (n == local.Solid.Number && id != local.Solid.ID):
+			return false, nileReject(NileInvalidLocalView, NileInspectLocalView,
+				"canonical block %d (%x) contradicts the local snapshot", n, id)
+		case hex.EncodeToString(id[:]) != peer.Solid.ID:
+			return false, nileReject(NileSolidConflict, NileSelectAnotherPeer,
+				"solid block %d: peer %s != local %x", n, peer.Solid.ID, id)
+		}
+	}
+	return comparable, nil
 }
 
 func nileReject(reason NileAdmissionReason, next NileAdmissionAction, format string, args ...any) *NileAdmissionError {

@@ -81,6 +81,7 @@ const (
 	nileSyncLocalHelloReady
 	nileSyncTakingLocalHello
 	nileSyncAwaitPeerHello
+	nileSyncHeadMatched
 	nileSyncWaiting
 	nileSyncChecking
 	nileSyncReady
@@ -94,17 +95,19 @@ const (
 )
 
 type nileSyncAttempt struct {
-	source   NileSyncSource
-	view     NileChainView
-	policy   NileSyncPolicy
-	deadline time.Time
-	phase    nileSyncPhase
-	local    NileChainSnapshot
-	hello    []byte
-	summary  []NileChainPoint
-	plan     *NileInitialFetchPlan
-	fetch    *nileFetchBatch
-	series   *nileFetchSeries
+	source    NileSyncSource
+	view      NileChainView
+	policy    NileSyncPolicy
+	deadline  time.Time
+	phase     nileSyncPhase
+	local     NileChainSnapshot
+	hello     []byte
+	peerSolid PeerBlock // this connection's HELLO claim, not local chain evidence
+	headMatch *nileHeadMatchProof
+	summary   []NileChainPoint
+	plan      *NileInitialFetchPlan
+	fetch     *nileFetchBatch
+	series    *nileFetchSeries
 }
 
 // NileInitialSync owns one initial exchange at a time. Keep it across source
@@ -183,11 +186,19 @@ func (s *NileInitialSync) beginSummary(a *nileSyncAttempt, hello []byte, pinned 
 // duplicate or an event from another connection cannot replace a plan.
 // Even a valid response releases no IDs until TakePlan rechecks the binding.
 func (s *NileInitialSync) ReceiveInventory(source NileSyncSource, message []byte) error {
+	return s.receiveInventory(source, message, false)
+}
+
+// The guarded coordinator requires the current-head anchor before treating
+// an otherwise valid candidate as temporarily unsuitable.
+func (s *NileInitialSync) receiveInventory(source NileSyncSource, message []byte, requireHead bool) error {
 	a, err := s.claim(source, nileSyncWaiting, nileSyncChecking)
 	if err != nil {
 		return err
 	}
-	a.plan, err = a.checkInventory(message)
+	a.plan, err = a.checkInventory(message, requireHead)
+	// Do not attribute a contradictory reply to the peer on a stale or
+	// unreadable local view.
 	if viewErr := a.recheckView(); viewErr != nil {
 		err = viewErr
 	}

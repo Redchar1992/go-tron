@@ -89,21 +89,11 @@ func TestSignedTransactionRelayAcrossPeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	owner, recipient := signer.Address(), relayFixtureRecipient()
 	for _, m := range []*node.Manager{source, target} {
-		if err := m.State().Accounts.Put(&core.Account{Address: signer.Address(), Balance: 1_000}); err != nil {
-			t.Fatal(err)
-		}
-		if err := m.State().Accounts.Put(&core.Account{Address: []byte{0x41, 0x02}}); err != nil {
-			t.Fatal(err)
-		}
+		seedRelayFixtureAccounts(t, m.State(), owner, recipient)
 	}
-	param, err := anypb.New(&core.TransferContract{OwnerAddress: signer.Address(), ToAddress: []byte{0x41, 0x02}, Amount: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx := &core.Transaction{RawData: &core.TransactionRaw{Contract: []*core.Transaction_Contract{{
-		Type: core.Transaction_Contract_TransferContract, Parameter: param,
-	}}}}
+	tx := relayFixtureTransfer(t, owner, recipient, 1)
 	sig, err := signer.Sign(actuator.TxID(tx))
 	if err != nil {
 		t.Fatal(err)
