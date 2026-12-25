@@ -104,12 +104,17 @@ func main() {
 				os.Exit(1)
 			}
 		}
+		importLog := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		importLog.Info("importing native java-tron snapshot", "network", networkName, "source", *importSnapshot, "target", targetDir)
 		report, err := checkpoint.ImportLevelDBToPebble(checkpoint.ImportOptions{
 			SourceDir:       *importSnapshot,
 			TargetDir:       targetDir,
 			Network:         networkName,
 			ExpectedGenesis: expectedGenesis,
 			GenesisBlock:    fallbackGenesis,
+			Progress: func(table string, keys int64, done bool) {
+				importLog.Info("import progress", "table", table, "keys", keys, "done", done)
+			},
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

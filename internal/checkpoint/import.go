@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	defaultImportRetainBlocks = 256
-	defaultImportBatchSize    = 4096
+	defaultImportRetainBlocks  = 256
+	defaultImportBatchSize     = 16384
+	defaultImportProgressEvery = 250_000
 )
 
 // ImportOptions configures a cold, streaming import from an immutable native
@@ -40,6 +41,9 @@ type ImportOptions struct {
 	GenesisBlock *core.Block
 	RetainBlocks int64
 	BatchSize    int
+	// Progress is an optional callback invoked periodically per table and on
+	// table completion (done=true) so operators can monitor multi-GB imports.
+	Progress func(table string, keys int64, done bool)
 }
 
 // ImportReport records the verifiable summary persisted alongside an imported
@@ -145,7 +149,8 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 	counts := make(map[string]int64)
 
 	// 1. Dynamic properties (required).
-	assetOptimized, nProps, err := importProperties(src, writer)
+	assetOptimized, nProps, err := importProperties(src, writer, opts.Progress)
+	src.closeTable("properties")
 	if err != nil {
 		_ = kv.Close()
 		return nil, err
@@ -153,7 +158,9 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 	counts["properties"] = nProps
 
 	// 2. Accounts (merging account-asset when ALLOW_ASSET_OPTIMIZATION == 1).
-	nAcc, err := importAccounts(src, writer, assetOptimized)
+	nAcc, err := importAccounts(src, writer, assetOptimized, opts.Progress)
+	src.closeTable("account")
+	src.closeTable("account-asset")
 	if err != nil {
 		_ = kv.Close()
 		return nil, err
@@ -180,7 +187,8 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 		{"recent-block", "rb/", false},
 		{"recent-transaction", "rti/", false},
 	} {
-		n, err := importDirectTable(src, writer, spec.store, spec.prefix, spec.required)
+		n, err := importDirectTable(src, writer, spec.store, spec.prefix, spec.required, opts.Progress)
+		src.closeTable(spec.store)
 		if err != nil {
 			_ = kv.Close()
 			return nil, err
@@ -192,22 +200,31 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 
 	// 4. Witness schedule (active_witnesses -> schedule/active).
 	if n, err := importWitnessSchedule(src, writer); err != nil {
+		src.closeTable("witness_schedule")
 		_ = kv.Close()
 		return nil, err
-	} else if n > 0 {
-		counts["witness_schedule"] = n
+	} else {
+		src.closeTable("witness_schedule")
+		if n > 0 {
+			counts["witness_schedule"] = n
+		}
 	}
 
 	// 5. Delegation reward store (parsed from java-tron string/binary keys).
-	if n, err := importDelegation(src, writer); err != nil {
+	if n, err := importDelegation(src, writer, opts.Progress); err != nil {
+		src.closeTable("delegation")
 		_ = kv.Close()
 		return nil, err
-	} else if n > 0 {
-		counts["delegation"] = n
+	} else {
+		src.closeTable("delegation")
+		if n > 0 {
+			counts["delegation"] = n
+		}
 	}
 
 	// 6. Transaction inclusion index (trans 8-byte height rows -> txi/<32B>).
-	nTx, hasTxIndex, err := importTransactionIndex(src, writer)
+	nTx, hasTxIndex, err := importTransactionIndex(src, writer, opts.Progress)
+	src.closeTable("trans")
 	if err != nil {
 		_ = kv.Close()
 		return nil, err
@@ -275,7 +292,16 @@ func openOptionalTable(src *tables, name string) (*leveldb.DB, bool, error) {
 	return h, true, nil
 }
 
-func importProperties(src *tables, w *importBatcher) (assetOptimized bool, count int64, err error) {
+func reportImportProgress(fn func(string, int64, bool), table string, count int64, done bool) {
+	if fn == nil {
+		return
+	}
+	if done || (count > 0 && count%defaultImportProgressEvery == 0) {
+		fn(table, count, done)
+	}
+}
+
+func importProperties(src *tables, w *importBatcher, progress func(string, int64, bool)) (assetOptimized bool, count int64, err error) {
 	props, err := src.open("properties")
 	if err != nil {
 		return false, 0, fmt.Errorf("checkpoint import: open properties: %w", err)
@@ -304,6 +330,7 @@ func importProperties(src *tables, w *importBatcher) (assetOptimized bool, count
 			return false, count, err
 		}
 		count++
+		reportImportProgress(progress, "properties", count, false)
 	}
 	if err := it.Error(); err != nil {
 		return false, count, err
@@ -311,10 +338,11 @@ func importProperties(src *tables, w *importBatcher) (assetOptimized bool, count
 	if err := w.put([]byte("p/gotron:resource-genesis-time-ms"), be(0)); err != nil {
 		return false, count, err
 	}
+	reportImportProgress(progress, "properties", count, true)
 	return assetOptimized, count, nil
 }
 
-func importAccounts(src *tables, w *importBatcher, assetOptimized bool) (int64, error) {
+func importAccounts(src *tables, w *importBatcher, assetOptimized bool, progress func(string, int64, bool)) (int64, error) {
 	accounts, ok, err := openOptionalTable(src, "account")
 	if err != nil || !ok {
 		return 0, err
@@ -371,11 +399,16 @@ func importAccounts(src *tables, w *importBatcher, assetOptimized bool) (int64, 
 			return count, err
 		}
 		count++
+		reportImportProgress(progress, "account", count, false)
 	}
-	return count, it.Error()
+	if err := it.Error(); err != nil {
+		return count, err
+	}
+	reportImportProgress(progress, "account", count, true)
+	return count, nil
 }
 
-func importDirectTable(src *tables, w *importBatcher, store, prefix string, required bool) (int64, error) {
+func importDirectTable(src *tables, w *importBatcher, store, prefix string, required bool, progress func(string, int64, bool)) (int64, error) {
 	h, ok, err := openOptionalTable(src, store)
 	if err != nil {
 		return 0, err
@@ -398,8 +431,13 @@ func importDirectTable(src *tables, w *importBatcher, store, prefix string, requ
 			return count, err
 		}
 		count++
+		reportImportProgress(progress, store, count, false)
 	}
-	return count, it.Error()
+	if err := it.Error(); err != nil {
+		return count, err
+	}
+	reportImportProgress(progress, store, count, true)
+	return count, nil
 }
 
 func importWitnessSchedule(src *tables, w *importBatcher) (int64, error) {
@@ -420,7 +458,7 @@ func importWitnessSchedule(src *tables, w *importBatcher) (int64, error) {
 	return 1, nil
 }
 
-func importDelegation(src *tables, w *importBatcher) (int64, error) {
+func importDelegation(src *tables, w *importBatcher, progress func(string, int64, bool)) (int64, error) {
 	h, ok, err := openOptionalTable(src, "delegation")
 	if err != nil || !ok {
 		return 0, err
@@ -442,6 +480,7 @@ func importDelegation(src *tables, w *importBatcher) (int64, error) {
 				return count, err
 			}
 			count++
+			reportImportProgress(progress, "delegation", count, false)
 			continue
 		}
 		ks := string(k)
@@ -452,6 +491,7 @@ func importDelegation(src *tables, w *importBatcher) (int64, error) {
 					return count, err
 				}
 				count++
+				reportImportProgress(progress, "delegation", count, false)
 			}
 			continue
 		}
@@ -491,11 +531,16 @@ func importDelegation(src *tables, w *importBatcher) (int64, error) {
 			return count, err
 		}
 		count++
+		reportImportProgress(progress, "delegation", count, false)
 	}
-	return count, it.Error()
+	if err := it.Error(); err != nil {
+		return count, err
+	}
+	reportImportProgress(progress, "delegation", count, true)
+	return count, nil
 }
 
-func importTransactionIndex(src *tables, w *importBatcher) (int64, bool, error) {
+func importTransactionIndex(src *tables, w *importBatcher, progress func(string, int64, bool)) (int64, bool, error) {
 	h, ok, err := openOptionalTable(src, "trans")
 	if err != nil || !ok {
 		return 0, false, err
@@ -515,8 +560,13 @@ func importTransactionIndex(src *tables, w *importBatcher) (int64, bool, error) 
 			return count, false, err
 		}
 		count++
+		reportImportProgress(progress, "trans", count, false)
 	}
-	return count, true, it.Error()
+	if err := it.Error(); err != nil {
+		return count, false, err
+	}
+	reportImportProgress(progress, "trans", count, true)
+	return count, true, nil
 }
 
 func importChainMetadata(src *tables, w *importBatcher, opts ImportOptions, tip NativeTip, hasTxIndex bool) (int64, error) {

@@ -209,6 +209,14 @@ func (s *tables) close() error {
 	}
 	return errors.Join(e, s.root.Close())
 }
+
+func (s *tables) closeTable(name string) {
+	if v, ok := s.db[name]; ok {
+		_ = v.h.Close()
+		_ = v.fs.Close()
+		delete(s.db, name)
+	}
+}
 func (s *tables) rejectV2() error {
 	entries, e := fs.ReadDir(s.root.FS(), "checkpoint")
 	if e != nil && !errors.Is(e, fs.ErrNotExist) {
