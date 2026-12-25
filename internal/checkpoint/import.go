@@ -61,7 +61,7 @@ type ImportReport struct {
 }
 
 type importBatcher struct {
-	kv    db.AtomicKV
+	kv    *db.PebbleKV
 	batch []db.Mutation
 	limit int
 }
@@ -81,7 +81,7 @@ func (b *importBatcher) flush() error {
 	if len(b.batch) == 0 {
 		return nil
 	}
-	if err := b.kv.Apply(b.batch); err != nil {
+	if err := b.kv.ApplyNoSync(b.batch); err != nil {
 		return err
 	}
 	b.batch = b.batch[:0]
@@ -137,16 +137,11 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 		}
 	}()
 
-	kv, err := db.Open(staging, "pebble")
+	kv, err := db.OpenPebbleBulk(staging)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint import: open staging pebble: %w", err)
 	}
-	atomicKV, ok := kv.(db.AtomicKV)
-	if !ok {
-		_ = kv.Close()
-		return nil, errors.New("checkpoint import: pebble store does not support atomic batches")
-	}
-	writer := &importBatcher{kv: atomicKV, limit: opts.BatchSize}
+	writer := &importBatcher{kv: kv, limit: opts.BatchSize}
 	counts := make(map[string]int64)
 
 	// 1. Dynamic properties (required).
@@ -280,6 +275,10 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 	if err := writer.flush(); err != nil {
 		_ = kv.Close()
 		return nil, err
+	}
+	if err := kv.Flush(); err != nil {
+		_ = kv.Close()
+		return nil, fmt.Errorf("checkpoint import: flush staging pebble: %w", err)
 	}
 	if err := kv.Close(); err != nil {
 		return nil, fmt.Errorf("checkpoint import: close staging pebble: %w", err)

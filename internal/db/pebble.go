@@ -32,6 +32,62 @@ func OpenPebble(dir string) (*PebbleKV, error) {
 	return &PebbleKV{store: store}, nil
 }
 
+// OpenPebbleBulk opens a Pebble database tuned for cold, one-shot staging
+// imports (larger memtables, parallel compactions, no per-batch WAL sync).
+// Callers MUST call Flush and Close before publishing the staging directory.
+func OpenPebbleBulk(dir string) (*PebbleKV, error) {
+	if dir == "" {
+		return nil, fmt.Errorf("db: pebble directory is empty")
+	}
+	opts := &pebble.Options{
+		DisableWAL:                  true,
+		MemTableSize:                64 << 20,
+		MemTableStopWritesThreshold: 4,
+		L0CompactionThreshold:       12,
+		L0StopWritesThreshold:       24,
+		MaxConcurrentCompactions:    func() int { return 4 },
+	}
+	store, err := pebble.Open(dir, opts)
+	if err != nil {
+		return nil, fmt.Errorf("db: open pebble bulk %q: %w", dir, err)
+	}
+	return &PebbleKV{store: store}, nil
+}
+
+// ApplyNoSync commits a mutation batch without fsyncing the WAL. Intended only
+// for cold staging imports opened with OpenPebbleBulk that flush before publish.
+func (d *PebbleKV) ApplyNoSync(mutations []Mutation) error {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed {
+		return ErrClosed
+	}
+	batch := d.store.NewBatch()
+	defer batch.Close()
+	for _, mutation := range mutations {
+		var err error
+		if mutation.Delete {
+			err = batch.Delete(mutation.Key, nil)
+		} else {
+			err = batch.Set(mutation.Key, mutation.Value, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return batch.Commit(pebble.NoSync)
+}
+
+// Flush synchronously flushes all active memtables to durable SST files.
+func (d *PebbleKV) Flush() error {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed {
+		return ErrClosed
+	}
+	return d.store.Flush()
+}
+
 // Open selects the configured committed engine. "memory" is useful for diagnostics and tests;
 // "pebble" is the production default. Other engine names fail closed until their exact
 // java-tron-compatible adapters are implemented.
