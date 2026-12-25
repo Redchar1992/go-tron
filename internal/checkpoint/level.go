@@ -3,17 +3,21 @@
 package checkpoint
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/syndtr/goleveldb/leveldb/journal"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 	"github.com/syndtr/goleveldb/leveldb/storage"
 )
@@ -99,15 +103,240 @@ func (f *files) List(typ storage.FileType) ([]storage.FileDesc, error) {
 	}
 	return list, nil
 }
+
+type bytesStorageReader struct {
+	*bytes.Reader
+}
+
+func (bytesStorageReader) Close() error { return nil }
+
 func (f *files) Open(fd storage.FileDesc) (storage.Reader, error) {
 	if !storage.FileDescOk(fd) {
 		return nil, storage.ErrInvalidFile
+	}
+	if fd.Type == storage.TypeManifest {
+		return f.openManifest(fd)
 	}
 	h, e := f.readFile(fd.String())
 	if errors.Is(e, fs.ErrNotExist) && fd.Type == storage.TypeTable {
 		return f.readFile(strings.TrimSuffix(fd.String(), ".ldb") + ".sst")
 	}
 	return h, e
+}
+
+// openManifest bridges a read-only compatibility gap between C++ LevelDB (used
+// by java-tron via leveldbjni) and syndtr/goleveldb:
+//
+// In C++ LevelDB, VersionSet::LogAndApply records the DB's live last_sequence_
+// on every compaction/flush manifest edit even while newer writes remain
+// unflushed in the active WAL (log_number). C++ LevelDB replays all batches in
+// log_number regardless of manifest last_sequence_, whereas goleveldb's
+// recoverJournalRO rejects any batch with seq < manifest.lastSeq.
+//
+// When the active WAL is strictly monotonic, passes full CRC checks, starts
+// below manifest.lastSeq, and reaches at least manifest.lastSeq, we serve an
+// in-memory copy of the exact MANIFEST records with a trailing recSeqNum
+// override set to the active WAL's first batch sequence. The on-disk snapshot
+// is never modified and goleveldb still validates every MANIFEST/WAL/SST
+// checksum under opt.StrictAll.
+func (f *files) openManifest(fd storage.FileDesc) (storage.Reader, error) {
+	h, err := f.readFile(fd.String())
+	if err != nil {
+		return nil, err
+	}
+	rewind := func() (storage.Reader, error) {
+		if _, seekErr := h.Seek(0, io.SeekStart); seekErr != nil {
+			_ = h.Close()
+			return nil, seekErr
+		}
+		return h, nil
+	}
+
+	rawRecords, logNum, prevLogNum, manifestLastSeq, ok := scanManifest(h)
+	if !ok {
+		return rewind()
+	}
+
+	journals, err := f.List(storage.TypeJournal)
+	if err != nil {
+		return rewind()
+	}
+	var active []storage.FileDesc
+	for _, j := range journals {
+		if j.Num >= logNum || (prevLogNum != 0 && j.Num == prevLogNum) {
+			active = append(active, j)
+		}
+	}
+	if len(active) == 0 {
+		return rewind()
+	}
+	sort.Slice(active, func(i, j int) bool { return active[i].Num < active[j].Num })
+
+	haveFirst, firstSeq, lastEnd, ok := f.scanActiveJournalSeqs(active)
+	if !ok || !haveFirst || firstSeq >= manifestLastSeq || lastEnd < manifestLastSeq {
+		return rewind()
+	}
+
+	if err := h.Close(); err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	jw := journal.NewWriter(&buf)
+	for _, rec := range rawRecords {
+		w, err := jw.Next()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write(rec); err != nil {
+			return nil, err
+		}
+	}
+	w, err := jw.Next()
+	if err != nil {
+		return nil, err
+	}
+	var patch [1 + binary.MaxVarintLen64]byte
+	patch[0] = 4 // LevelDB VersionEdit tag kLastSequence (recSeqNum)
+	n := binary.PutUvarint(patch[1:], firstSeq)
+	if _, err := w.Write(patch[:1+n]); err != nil {
+		return nil, err
+	}
+	if err := jw.Close(); err != nil {
+		return nil, err
+	}
+	return bytesStorageReader{bytes.NewReader(buf.Bytes())}, nil
+}
+
+func scanManifest(r io.Reader) (rawRecords [][]byte, logNum, prevLogNum int64, lastSeq uint64, ok bool) {
+	jr := journal.NewReader(r, nil, true, true)
+	var hasLogNum, hasSeq bool
+	for {
+		recReader, err := jr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, 0, 0, 0, false
+		}
+		raw, err := io.ReadAll(recReader)
+		if err != nil {
+			return nil, 0, 0, 0, false
+		}
+		rawRecords = append(rawRecords, raw)
+		br := bytes.NewReader(raw)
+		for br.Len() > 0 {
+			tag, err := binary.ReadUvarint(br)
+			if err != nil {
+				return nil, 0, 0, 0, false
+			}
+			switch tag {
+			case 1: // recComparer
+				if !skipManifestBytes(br) {
+					return nil, 0, 0, 0, false
+				}
+			case 2: // recJournalNum
+				v, err := binary.ReadUvarint(br)
+				if err != nil {
+					return nil, 0, 0, 0, false
+				}
+				logNum = int64(v)
+				hasLogNum = true
+			case 3: // recNextFileNum
+				if _, err := binary.ReadUvarint(br); err != nil {
+					return nil, 0, 0, 0, false
+				}
+			case 4: // recSeqNum
+				v, err := binary.ReadUvarint(br)
+				if err != nil {
+					return nil, 0, 0, 0, false
+				}
+				lastSeq = v
+				hasSeq = true
+			case 5: // recCompPtr: level, ikey
+				if _, err := binary.ReadUvarint(br); err != nil || !skipManifestBytes(br) {
+					return nil, 0, 0, 0, false
+				}
+			case 6: // recDelTable: level, num
+				if _, err := binary.ReadUvarint(br); err != nil {
+					return nil, 0, 0, 0, false
+				}
+				if _, err := binary.ReadUvarint(br); err != nil {
+					return nil, 0, 0, 0, false
+				}
+			case 7: // recAddTable: level, num, size, imin, imax
+				for range 3 {
+					if _, err := binary.ReadUvarint(br); err != nil {
+						return nil, 0, 0, 0, false
+					}
+				}
+				if !skipManifestBytes(br) || !skipManifestBytes(br) {
+					return nil, 0, 0, 0, false
+				}
+			case 9: // recPrevJournalNum
+				v, err := binary.ReadUvarint(br)
+				if err != nil {
+					return nil, 0, 0, 0, false
+				}
+				prevLogNum = int64(v)
+			default:
+				return nil, 0, 0, 0, false
+			}
+		}
+	}
+	return rawRecords, logNum, prevLogNum, lastSeq, hasLogNum && hasSeq
+}
+
+func skipManifestBytes(br *bytes.Reader) bool {
+	n, err := binary.ReadUvarint(br)
+	if err != nil || n > uint64(br.Len()) {
+		return false
+	}
+	_, err = br.Seek(int64(n), io.SeekCurrent)
+	return err == nil
+}
+
+func (f *files) scanActiveJournalSeqs(active []storage.FileDesc) (haveFirst bool, firstSeq, lastEnd uint64, ok bool) {
+	for _, jfd := range active {
+		jf, err := f.readFile(jfd.String())
+		if err != nil {
+			return false, 0, 0, false
+		}
+		jr := journal.NewReader(jf, nil, true, true)
+		var hdr [12]byte
+		for {
+			r, err := jr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				_ = jf.Close()
+				return false, 0, 0, false
+			}
+			if _, err := io.ReadFull(r, hdr[:]); err != nil {
+				_ = jf.Close()
+				return false, 0, 0, false
+			}
+			if _, err := io.Copy(io.Discard, r); err != nil {
+				_ = jf.Close()
+				return false, 0, 0, false
+			}
+			seq := binary.LittleEndian.Uint64(hdr[0:8])
+			cnt := uint64(binary.LittleEndian.Uint32(hdr[8:12]))
+			if !haveFirst {
+				haveFirst = true
+				firstSeq = seq
+				lastEnd = seq + cnt
+			} else {
+				if seq < lastEnd {
+					_ = jf.Close()
+					return false, 0, 0, false
+				}
+				lastEnd = seq + cnt
+			}
+		}
+		_ = jf.Close()
+	}
+	return haveFirst, firstSeq, lastEnd, true
 }
 
 // Record the identity and generation of the files actually opened, not every
