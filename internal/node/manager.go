@@ -313,6 +313,21 @@ func (m *Manager) BlockByNumber(number int64) (*core.Block, error) {
 	m.chainMu.RLock()
 	defer m.chainMu.RUnlock()
 	current := m.headUnsafe()
+	if current == nil {
+		return nil, fmt.Errorf("manager: block number %d not retained", number)
+	}
+	if number == 0 && m.lowestRetained > 0 {
+		var zero [block.HashLen]byte
+		if m.vmGenesisID != zero && m.historicalBlock != nil {
+			gb, err := m.historicalBlock(m.vmGenesisID[:])
+			if err != nil {
+				return nil, err
+			}
+			if gb != nil {
+				return proto.Clone(gb).(*core.Block), nil
+			}
+		}
+	}
 	checkedHistory := false
 	for current != nil {
 		if current.Block == nil {

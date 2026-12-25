@@ -205,8 +205,19 @@ func TestImportNileNativeSnapshotBootStorageAndAdvance(t *testing.T) {
 
 	// Verify imported account (including merged TRC10 asset), property, witness, and sr/ storage fallback!
 	gotAcc, err := n1.Manager().State().Accounts.Get(acctAddr)
-	if err != nil || gotAcc.Balance != 9_876_543 || gotAcc.AssetV2["1000016"] != 555_000 {
+	if err != nil || gotAcc.Balance != 9_876_543 || gotAcc.AssetV2["1000016"] != 555_000 || gotAcc.AssetOptimized {
 		t.Fatalf("imported account/TRC10 mismatch: %+v err=%v", gotAcc, err)
+	}
+	if err := n1.Manager().State().RequireAssetCoverage(acctAddr); err != nil {
+		t.Fatalf("imported Pebble must satisfy RequireAssetCoverage: %v", err)
+	}
+	gotGenesis, err := n1.Manager().BlockByNumber(0)
+	if err != nil {
+		t.Fatalf("BlockByNumber(0) on imported snapshot: %v", err)
+	}
+	gotGenID, _ := block.ID(gotGenesis)
+	if hex.EncodeToString(gotGenID) != checkpoint.NileGenesis {
+		t.Fatalf("BlockByNumber(0) ID = %x, want %s", gotGenID, checkpoint.NileGenesis)
 	}
 	gotEnergyFee, ok, err := n1.Manager().State().Properties.GetInt64([]byte("ENERGY_FEE"))
 	if err != nil || !ok || gotEnergyFee != 420 {

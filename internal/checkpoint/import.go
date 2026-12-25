@@ -377,7 +377,6 @@ func importAccounts(src *tables, w *importBatcher, assetOptimized bool, progress
 				return count, fmt.Errorf("checkpoint import: decode account %x: %w", addr, err)
 			}
 			if acc.AssetOptimized {
-				merged := false
 				ait := assets.NewIterator(util.BytesPrefix(addr), nil)
 				for ait.Next() {
 					ak, av := ait.Key(), ait.Value()
@@ -390,7 +389,6 @@ func importAccounts(src *tables, w *importBatcher, assetOptimized bool, progress
 					id := string(ak[len(addr):])
 					if _, exists := acc.AssetV2[id]; !exists {
 						acc.AssetV2[id] = int64(binary.BigEndian.Uint64(av))
-						merged = true
 					}
 				}
 				aerr := ait.Error()
@@ -398,11 +396,13 @@ func importAccounts(src *tables, w *importBatcher, assetOptimized bool, progress
 				if aerr != nil {
 					return count, aerr
 				}
-				if merged {
-					raw, err = (proto.MarshalOptions{Deterministic: true}).Marshal(&acc)
-					if err != nil {
-						return count, err
-					}
+				// Every split account-asset balance has now been merged inline
+				// into acc.AssetV2; clear AssetOptimized so the logical account
+				// capsule is self-contained inside Pebble.
+				acc.AssetOptimized = false
+				raw, err = (proto.MarshalOptions{Deterministic: true}).Marshal(&acc)
+				if err != nil {
+					return count, err
 				}
 			}
 		}

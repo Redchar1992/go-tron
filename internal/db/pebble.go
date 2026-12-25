@@ -12,9 +12,10 @@ import (
 // internal concurrency; the mutex here only serializes Close against operations so callers get
 // a deterministic error instead of a use-after-close race during shutdown.
 type PebbleKV struct {
-	mu     sync.RWMutex
-	store  *pebble.DB
-	closed bool
+	mu                sync.RWMutex
+	store             *pebble.DB
+	closed            bool
+	hasImportManifest bool
 }
 
 var _ KV = (*PebbleKV)(nil)
@@ -29,7 +30,24 @@ func OpenPebble(dir string) (*PebbleKV, error) {
 	if err != nil {
 		return nil, fmt.Errorf("db: open pebble %q: %w", dir, err)
 	}
-	return &PebbleKV{store: store}, nil
+	kv := &PebbleKV{store: store}
+	if _, closer, err := store.Get([]byte("meta/chain/import-manifest")); err == nil {
+		_ = closer.Close()
+		kv.hasImportManifest = true
+	}
+	return kv, nil
+}
+
+// Materialized reports whether this Pebble database was produced by a full
+// snapshot import that merged external split tables (such as account-asset)
+// into their primary logical records.
+func (d *PebbleKV) Materialized(prefix []byte) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed || !d.hasImportManifest {
+		return false
+	}
+	return bytes.HasPrefix(prefix, []byte("account-asset/"))
 }
 
 // OpenPebbleBulk opens a Pebble database tuned for cold, one-shot staging
