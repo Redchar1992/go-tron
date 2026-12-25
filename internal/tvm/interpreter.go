@@ -48,6 +48,7 @@ type VMConfig struct {
 	AllowIstanbul       bool // CHAINID, SELFBALANCE
 	AllowLondon         bool // BASEFEE diagnostic preset; native execution reads the proposal
 	AllowShanghai       bool // PUSH0 (proposal parameter 76)
+	AllowOsaka          bool // P256VERIFY precompile 0x0100 (ALLOW_TVM_OSAKA); CLZ uses native reader
 
 	// AllowShieldedTRC20Transaction gates the shielded-TRC-20 precompiles (0x1000001..4).
 	// It is proposal #39, DISABLED by default and off on mainnet & a from-genesis chain, so

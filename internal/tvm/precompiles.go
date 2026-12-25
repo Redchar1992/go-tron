@@ -77,6 +77,9 @@ func lookupPrecompile(addr []byte, cfg VMConfig, perm AccountPermissionReader) P
 	if cfg.Forward6364 && string(addr) == string(precompileAddr(0x20009)) {
 		return blake2F{}
 	}
+	if cfg.AllowOsaka && string(addr) == string(precompileAddr(0x0100)) {
+		return p256Verify{}
+	}
 	if cfg.AllowSolidity059 {
 		switch string(addr) {
 		case string(precompileAddr(0x09)):

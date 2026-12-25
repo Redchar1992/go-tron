@@ -226,6 +226,22 @@ func (a vmActuator) Execute(ctx *Context) error {
 			}
 			cfg.AllowMultiSign = ms == 1
 		}
+		if osaka, osakaOK, err := ctx.State.Properties.GetInt64([]byte("ALLOW_TVM_OSAKA")); err != nil {
+			return fmt.Errorf("actuator: Osaka switch: %w", err)
+		} else if osakaOK {
+			if osaka != 0 && osaka != 1 {
+				return fmt.Errorf("actuator: invalid ALLOW_TVM_OSAKA %d", osaka)
+			}
+			cfg.AllowOsaka = osaka == 1
+		}
+		if compat, compatOK, err := ctx.State.Properties.GetInt64([]byte(allowTVMCompatibleEVM)); err != nil {
+			return fmt.Errorf("actuator: CompatibleEvm switch: %w", err)
+		} else if compatOK {
+			if compat != 0 && compat != 1 {
+				return fmt.Errorf("actuator: invalid %s %d", allowTVMCompatibleEVM, compat)
+			}
+			cfg.Forward6364 = compat == 1
+		}
 	}
 	// A native read set need not contain unrelated proposal rows. Only
 	// executed instructions or contract creation require them here.
