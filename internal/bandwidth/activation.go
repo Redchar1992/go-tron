@@ -19,6 +19,16 @@ func ActivationTransactionSize(tx *core.Transaction) int64 {
 	return int64(proto.Size(view)) - 65*int64(len(view.Signature))
 }
 
+// ActivationTransactionSizeDiscountingPQ mirrors ActivationTransactionSize for
+// chains with post-quantum signatures enabled (ALLOW_FN_DSA_512 / ALLOW_ML_DSA_44),
+// where PQ signature payloads arrive in newer protobuf fields preserved in
+// unknown fields and are discounted from MAX_CREATE_ACCOUNT_TX_SIZE just like
+// the 65-byte ECDSA signatures in field 2.
+func ActivationTransactionSizeDiscountingPQ(tx *core.Transaction) int64 {
+	view := &core.Transaction{RawData: tx.GetRawData(), Signature: tx.GetSignature()}
+	return int64(proto.Size(view)) - 65*int64(len(view.Signature))
+}
+
 // ActivationCharge reserves the weighted wire bytes from stake or burns the
 // fixed fee. Free bandwidth cannot subsidize creation. Size stays unweighted.
 func ActivationCharge(size int, rate, fixed int64, a *core.Account, now int64, p Params) (Charge, error) {

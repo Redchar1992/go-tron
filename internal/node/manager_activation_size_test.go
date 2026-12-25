@@ -430,3 +430,42 @@ func TestActivationTxSizeExistingSignedWire(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerActivationTxSizePostQuantumDiscount(t *testing.T) {
+	// A post-quantum FN-DSA-512 signature (~1560 B) arrives in a newer protobuf
+	// field preserved in unknown fields. When ALLOW_FN_DSA_512 is off, the
+	// 1000-byte cap rejects it; when ALLOW_FN_DSA_512 is on, the PQ signature
+	// field is discounted while bloated raw_data is still rejected.
+	makePQTx := func(memoLen int) *core.Transaction {
+		tx := timedTransfer(t, addrA, addrC, 100)
+		if memoLen > 0 {
+			tx.RawData.Data = bytes.Repeat([]byte{'m'}, memoLen)
+		}
+		// Protobuf field 6 (wire type 2 = length-delimited) carrying 1560 bytes.
+		var unk []byte
+		unk = append(unk, (6<<3)|2)
+		unk = append(unk, 0x98, 0x0c) // varint 1560
+		unk = append(unk, make([]byte, 1560)...)
+		tx.ProtoReflect().SetUnknown(unk)
+		return tx
+	}
+
+	mOff, parentOff := activationTestManager(t, 1, 1, 1000)
+	if err := mOff.PushBlock(mkBlock(t, 1, parentOff, 1000, makePQTx(0))); err == nil ||
+		!strings.Contains(err.Error(), "exceeds MAX_CREATE_ACCOUNT_TX_SIZE 1000") {
+		t.Fatalf("with ALLOW_FN_DSA_512=0 expected size rejection, got %v", err)
+	}
+
+	mOn, parentOn := activationTestManager(t, 1, 1, 1000)
+	putMemoTestProperty(t, mOn.state.Properties, "ALLOW_FN_DSA_512", 1)
+	if err := mOn.PushBlock(mkBlock(t, 1, parentOn, 1000, makePQTx(950))); err == nil ||
+		!strings.Contains(err.Error(), "exceeds MAX_CREATE_ACCOUNT_TX_SIZE 1000") {
+		t.Fatalf("bloated raw_data must still be rejected with ALLOW_FN_DSA_512=1, got %v", err)
+	}
+	if err := mOn.PushBlock(mkBlock(t, 1, parentOn, 1000, makePQTx(0))); err != nil {
+		t.Fatalf("valid PQ activation tx rejected with ALLOW_FN_DSA_512=1: %v", err)
+	}
+	if got := bal(t, mOn, addrC); got != 100 {
+		t.Fatalf("recipient balance = %d, want 100", got)
+	}
+}

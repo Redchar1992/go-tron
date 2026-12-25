@@ -1612,7 +1612,15 @@ func (m *Manager) checkActivationTxSize(tx *core.Transaction, resultContext band
 	if err != nil {
 		return err
 	}
-	if n := bandwidth.ActivationTransactionSize(tx); n > limit {
+	n := bandwidth.ActivationTransactionSize(tx)
+	if n > limit && !m.checkpointAdmission && len(tx.ProtoReflect().GetUnknown()) > 0 {
+		fnDsa, _, err1 := props.GetInt64([]byte("ALLOW_FN_DSA_512"))
+		mlDsa, _, err2 := props.GetInt64([]byte("ALLOW_ML_DSA_44"))
+		if err1 == nil && err2 == nil && (fnDsa == 1 || mlDsa == 1) {
+			n = bandwidth.ActivationTransactionSizeDiscountingPQ(tx)
+		}
+	}
+	if n > limit {
 		return fmt.Errorf("new account transaction size %d exceeds MAX_CREATE_ACCOUNT_TX_SIZE %d", n, limit)
 	}
 	return nil
