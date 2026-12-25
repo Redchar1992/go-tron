@@ -122,6 +122,14 @@ func (s *PropertyStore) GetInt64(key []byte) (int64, bool, error) {
 		}
 		return 0, false, err
 	}
+	if len(b) == 4 {
+		switch string(key) {
+		case "WITNESS_ALLOWANCE_FROZEN_TIME", "VERSION_NUMBER",
+			"MAX_FROZEN_TIME", "MIN_FROZEN_TIME",
+			"MAX_FROZEN_SUPPLY_NUMBER", "MAX_FROZEN_SUPPLY_TIME", "MIN_FROZEN_SUPPLY_TIME":
+			return int64(int32(binary.BigEndian.Uint32(b))), true, nil
+		}
+	}
 	if len(b) != 8 {
 		return 0, false, fmt.Errorf("property %q: want 8 bytes, got %d", key, len(b))
 	}

@@ -332,7 +332,10 @@ func importProperties(src *tables, w *importBatcher, progress func(string, int64
 			if len(val) == 8 && binary.BigEndian.Uint64(val) == 1 {
 				assetOptimized = true
 			}
-		case "state_flag", "BLOCK_FILLED_SLOTS_INDEX", "TOTAL_SIGN_NUM":
+		case "state_flag", "BLOCK_FILLED_SLOTS_INDEX", "TOTAL_SIGN_NUM",
+			"WITNESS_ALLOWANCE_FROZEN_TIME", "VERSION_NUMBER",
+			"MAX_FROZEN_TIME", "MIN_FROZEN_TIME",
+			"MAX_FROZEN_SUPPLY_NUMBER", "MAX_FROZEN_SUPPLY_TIME", "MIN_FROZEN_SUPPLY_TIME":
 			if len(val) == 4 {
 				val = be(int64(int32(binary.BigEndian.Uint32(val))))
 			}
