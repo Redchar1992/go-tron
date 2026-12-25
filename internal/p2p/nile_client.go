@@ -283,12 +283,21 @@ func (c *NileSyncClient) run(ctx context.Context) {
 		}
 		c.recordError(err)
 		var refused *nilewire.HelloRefusedError
-		if errors.As(err, &refused) && refused.Code == nilewire.HelloTimeBanned {
-			backoff := max(c.cfg.RetryDelay*5, 15*time.Second)
-			if c.cfg.RetryDelay < time.Second {
-				backoff = c.cfg.RetryDelay
+		if errors.As(err, &refused) {
+			switch refused.Code {
+			case nilewire.HelloTimeBanned:
+				backoff := max(c.cfg.RetryDelay*15, 30*time.Second)
+				if c.cfg.RetryDelay < time.Second {
+					backoff = c.cfg.RetryDelay
+				}
+				cooldownUntil[addr] = time.Now().Add(backoff)
+			case nilewire.HelloTooManyPeers, nilewire.HelloTooManyWithSameIP:
+				backoff := max(c.cfg.RetryDelay*5, 10*time.Second)
+				if c.cfg.RetryDelay < time.Second {
+					backoff = c.cfg.RetryDelay
+				}
+				cooldownUntil[addr] = time.Now().Add(backoff)
 			}
-			cooldownUntil[addr] = time.Now().Add(backoff)
 		}
 		c.log.Info("nile-sync: peer session ended, rotating", "peer", addr, "err", err)
 

@@ -1,10 +1,14 @@
 package state
 
 import (
+	"bytes"
 	"math/big"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/Redchar1992/go-tron/internal/db"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
 func newDelegation(t *testing.T) *DelegationStore {
@@ -128,5 +132,39 @@ func TestAccountVoteSnapshotRoundTrip(t *testing.T) {
 	}
 	if got == nil || len(got.Addresses) != 2 || got.Counts[0] != 10 || got.Counts[1] != 7 {
 		t.Fatalf("snapshot round-trip = %+v", got)
+	}
+}
+
+func TestAccountVoteNativeProtobufAndMalformedNoPanic(t *testing.T) {
+	s := newDelegation(t)
+	acct := dgAddr(11)
+	w1, w2 := dgAddr(1), dgAddr(2)
+
+	// Native java-tron Account protobuf stored directly in dg/a/.
+	rawAcc, err := proto.Marshal(&core.Account{
+		Address: acct,
+		Votes: []*core.Vote{
+			{VoteAddress: w1, VoteCount: 100},
+			{VoteAddress: w2, VoteCount: 250},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Put(cycleKey(dgAccountVotePrefix, 77, acct), rawAcc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetAccountVote(77, acct)
+	if err != nil {
+		t.Fatalf("GetAccountVote protobuf fallback: %v", err)
+	}
+	if len(got.Addresses) != 2 || !bytes.Equal(got.Addresses[0], w1) || got.Counts[0] != 100 || !bytes.Equal(got.Addresses[1], w2) || got.Counts[1] != 250 {
+		t.Fatalf("unexpected decoded protobuf votes: %+v", got)
+	}
+
+	// Malformed huge-count header must return error without panicking.
+	bad := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x02}
+	if _, err := decodeAccountVote(bad); err == nil {
+		t.Fatal("expected error for malformed huge-count account-vote bytes")
 	}
 }

@@ -5,7 +5,10 @@ import (
 	"errors"
 	"math/big"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/Redchar1992/go-tron/internal/db"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
 // DelegationStore is the DPoS reward accounting store — java-tron's DelegationStore. It holds
@@ -213,19 +216,38 @@ func EncodeAccountVote(av *AccountVote) []byte {
 }
 
 func decodeAccountVote(b []byte) (*AccountVote, error) {
+	if len(b) >= 8 {
+		n := binary.BigEndian.Uint64(b[:8])
+		if rem := uint64(len(b) - 8); rem%29 == 0 && n == rem/29 {
+			av := &AccountVote{Addresses: make([][]byte, 0, n), Counts: make([]int64, 0, n)}
+			off := 8
+			for range n {
+				av.Addresses = append(av.Addresses, append([]byte(nil), b[off:off+21]...))
+				av.Counts = append(av.Counts, int64(binary.BigEndian.Uint64(b[off+21:off+29])))
+				off += 29
+			}
+			return av, nil
+		}
+	}
+	// Native java-tron snapshots store a serialized core.Account capsule under
+	// <cycle>-<addr>-account-vote. Decode its votes list safely without panicking.
+	var acc core.Account
+	if err := proto.Unmarshal(b, &acc); err == nil && (len(acc.Address) == 21 || len(acc.Votes) > 0) {
+		av := &AccountVote{
+			Addresses: make([][]byte, 0, len(acc.Votes)),
+			Counts:    make([]int64, 0, len(acc.Votes)),
+		}
+		for _, vote := range acc.Votes {
+			if len(vote.VoteAddress) != 21 {
+				continue
+			}
+			av.Addresses = append(av.Addresses, append([]byte(nil), vote.VoteAddress...))
+			av.Counts = append(av.Counts, vote.VoteCount)
+		}
+		return av, nil
+	}
 	if len(b) < 8 {
 		return nil, errors.New("delegation: short account-vote record")
 	}
-	n := int(binary.BigEndian.Uint64(b[:8]))
-	av := &AccountVote{Addresses: make([][]byte, 0, n), Counts: make([]int64, 0, n)}
-	off := 8
-	for i := 0; i < n; i++ {
-		if off+29 > len(b) {
-			return nil, errors.New("delegation: truncated account-vote record")
-		}
-		av.Addresses = append(av.Addresses, append([]byte(nil), b[off:off+21]...))
-		av.Counts = append(av.Counts, int64(binary.BigEndian.Uint64(b[off+21:off+29])))
-		off += 29
-	}
-	return av, nil
+	return nil, errors.New("delegation: truncated account-vote record")
 }
