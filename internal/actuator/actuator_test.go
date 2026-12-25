@@ -178,11 +178,11 @@ func TestAccountUpdateApplyAndValidation(t *testing.T) {
 
 func TestUnhandledContractIsNoOp(t *testing.T) {
 	st := state.New(db.NewDatabase(db.NewMemKV()))
-	// ProposalCreateContract has no actuator yet -> counted as unhandled (no-op).
-	param, _ := anypb.New(&core.ProposalCreateContract{OwnerAddress: []byte{0x41, 1}})
+	// ShieldedTransferContract has no actuator yet -> counted as unhandled (no-op).
+	param, _ := anypb.New(&core.ShieldedTransferContract{})
 	tx := &core.Transaction{RawData: &core.TransactionRaw{
 		Contract: []*core.Transaction_Contract{{
-			Type:      core.Transaction_Contract_ProposalCreateContract,
+			Type:      core.Transaction_Contract_ShieldedTransferContract,
 			Parameter: param,
 		}},
 	}}

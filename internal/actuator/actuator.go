@@ -94,6 +94,9 @@ var registry = map[core.Transaction_Contract_ContractType]Actuator{
 	core.Transaction_Contract_VoteWitnessContract:             voteWitnessActuator{},
 	core.Transaction_Contract_WithdrawBalanceContract:         withdrawBalanceActuator{},
 	core.Transaction_Contract_UpdateBrokerageContract:         updateBrokerageActuator{},
+	core.Transaction_Contract_ProposalCreateContract:          proposalCreateActuator{},
+	core.Transaction_Contract_ProposalApproveContract:         proposalApproveActuator{},
+	core.Transaction_Contract_ProposalDeleteContract:          proposalDeleteActuator{},
 }
 
 // ApplyResult is the outcome of applying one transaction: the count of unhandled
@@ -289,6 +292,24 @@ func TransactionOwner(tx *core.Transaction) ([]byte, error) {
 		owner = v.GetOwnerAddress()
 	case core.Transaction_Contract_UpdateAssetContract:
 		v := new(core.UpdateAssetContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_ProposalCreateContract:
+		v := new(core.ProposalCreateContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_ProposalApproveContract:
+		v := new(core.ProposalApproveContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_ProposalDeleteContract:
+		v := new(core.ProposalDeleteContract)
 		if err := c.GetParameter().UnmarshalTo(v); err != nil {
 			return nil, err
 		}

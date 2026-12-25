@@ -56,7 +56,12 @@ var (
 	propNewRewardAlgoEffectiveCycle = []byte("NEW_REWARD_ALGORITHM_EFFECTIVE_CYCLE")
 	propWitnessPayPerBlock          = []byte("WITNESS_PAY_PER_BLOCK")
 	propWitnessAllowanceFrozenTime  = []byte("WITNESS_ALLOWANCE_FROZEN_TIME")
+	propLatestProposalNum           = []byte("LATEST_PROPOSAL_NUM")
+	propProposalExpireTime          = []byte("PROPOSAL_EXPIRE_TIME")
 )
+
+// DefaultProposalExpireTime is java-tron's default proposal lifetime (3 days in ms).
+const DefaultProposalExpireTime int64 = 259_200_000
 
 // DefaultWitnessPayPerBlock is java-tron's genesis WITNESS_PAY_PER_BLOCK: 32 TRX (sun) minted
 // to the block-producing SR each block, split brokerage/voters by the new reward algorithm.
@@ -362,6 +367,25 @@ func (s *PropertyStore) CurrentCycleNumber() (int64, error) {
 // SaveCurrentCycleNumber persists CURRENT_CYCLE_NUMBER.
 func (s *PropertyStore) SaveCurrentCycleNumber(n int64) error {
 	return s.PutInt64(propCurrentCycleNumber, n)
+}
+
+// LatestProposalNum returns LATEST_PROPOSAL_NUM (default 0).
+func (s *PropertyStore) LatestProposalNum() (int64, error) {
+	return s.getOr(propLatestProposalNum, 0)
+}
+
+// SaveLatestProposalNum persists LATEST_PROPOSAL_NUM.
+func (s *PropertyStore) SaveLatestProposalNum(n int64) error {
+	return s.PutInt64(propLatestProposalNum, n)
+}
+
+// ProposalExpireTime returns PROPOSAL_EXPIRE_TIME in ms (default 3 days).
+func (s *PropertyStore) ProposalExpireTime() (int64, error) {
+	v, err := s.getOr(propProposalExpireTime, DefaultProposalExpireTime)
+	if err != nil || v <= 0 {
+		return DefaultProposalExpireTime, err
+	}
+	return v, nil
 }
 
 // SaveChangeDelegation persists CHANGE_DELEGATION (proposal #34 activation: 1 = on).

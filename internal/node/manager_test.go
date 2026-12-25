@@ -34,15 +34,15 @@ func transfer(t *testing.T, from, to []byte, amount int64) *core.Transaction {
 	}}
 }
 
-func unsupportedProposalCreate(t *testing.T, owner []byte) *core.Transaction {
+func unsupportedProposalCreate(t *testing.T, _ []byte) *core.Transaction {
 	t.Helper()
-	p, err := anypb.New(&core.ProposalCreateContract{OwnerAddress: owner})
+	p, err := anypb.New(&core.ShieldedTransferContract{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &core.Transaction{RawData: &core.TransactionRaw{
 		Contract: []*core.Transaction_Contract{{
-			Type: core.Transaction_Contract_ProposalCreateContract, Parameter: p,
+			Type: core.Transaction_Contract_ShieldedTransferContract, Parameter: p,
 		}},
 	}}
 }

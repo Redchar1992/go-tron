@@ -30,6 +30,7 @@ type State struct {
 	Contracts      *ContractStore
 	Storage        *StorageStore
 	Properties     *PropertyStore
+	Proposals      *ProposalStore
 	Delegated      *DelegatedResourceStore
 	DelegatedIndex *DelegatedResourceIndexStore
 	Votes          *VotesStore
@@ -46,6 +47,7 @@ func New(d *db.Database) *State {
 		Contracts:      &ContractStore{d},
 		Storage:        &StorageStore{d},
 		Properties:     &PropertyStore{d},
+		Proposals:      &ProposalStore{d},
 		Delegated:      &DelegatedResourceStore{d},
 		DelegatedIndex: &DelegatedResourceIndexStore{d},
 		Votes:          &VotesStore{d},

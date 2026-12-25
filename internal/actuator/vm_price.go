@@ -81,7 +81,8 @@ func (s *vmExecutionState) TVMBlob(op tvm.OpCode, pc int) (bool, error) {
 	return on, nil
 }
 
-// CLZ is the only Osaka behavior resolved here.
+// CLZ is the only Osaka opcode resolved here; P256Verify (0x0100) shares the
+// same lazy ALLOW_TVM_OSAKA observation.
 func (s *vmExecutionState) TVMCLZ(pc int) (bool, error) {
 	if s.inputErr != nil {
 		return false, s.inputErr
@@ -89,6 +90,18 @@ func (s *vmExecutionState) TVMCLZ(pc int) (bool, error) {
 	on, err := s.proposal(&s.osaka, "ALLOW_TVM_OSAKA")
 	if err != nil {
 		return false, s.failInput(fmt.Sprintf("CLZ pc=%d", pc), err)
+	}
+	return on, nil
+}
+
+// TVMP256Verify lazily checks ALLOW_TVM_OSAKA when a CALL targets precompile 0x0100.
+func (s *vmExecutionState) TVMP256Verify(pc int) (bool, error) {
+	if s.inputErr != nil {
+		return false, s.inputErr
+	}
+	on, err := s.proposal(&s.osaka, "ALLOW_TVM_OSAKA")
+	if err != nil {
+		return false, s.failInput(fmt.Sprintf("P256VERIFY pc=%d", pc), err)
 	}
 	return on, nil
 }
