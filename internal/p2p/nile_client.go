@@ -52,9 +52,12 @@ type NileClientConfig struct {
 	HandshakeTimeout time.Duration
 	IOTimeout        time.Duration
 	RetryDelay       time.Duration
-	// MaxSyncRounds stops the client cleanly after applying this many batches
-	// (0 = run continuously until Stop or ctx cancellation).
+	// MaxSyncRounds stops the client cleanly after applying this many catch-up
+	// or live batches (0 = run continuously until Stop or ctx cancellation).
 	MaxSyncRounds int
+	// MaxLiveBlocks stops the client cleanly after applying this many live
+	// head-following blocks received via 0x06 INVENTORY or direct 0x02 BLOCK.
+	MaxLiveBlocks int
 	// Dial overrides TCP dialing (used by deterministic in-memory tests).
 	Dial    func(ctx context.Context, addr string) (net.Conn, error)
 	OnBatch func(peer string, applied int, headNum int64, headID [block.HashLen]byte)
@@ -62,15 +65,17 @@ type NileClientConfig struct {
 
 // NileClientStatus is a thread-safe diagnostic snapshot of NileSyncClient.
 type NileClientStatus struct {
-	Running         bool
-	CurrentPeer     string
-	PeerVersion     int32
-	PeerCodeVersion string
-	PeerSolid       int64
-	PeerHead        int64
-	SyncedBlocks    int64
-	CompletedRounds int
-	LastError       string
+	Running           bool
+	Mode              string // "catching-up" | "following"
+	CurrentPeer       string
+	PeerVersion       int32
+	PeerCodeVersion   string
+	PeerSolid         int64
+	PeerHead          int64
+	SyncedBlocks      int64
+	LiveBlocksApplied int64
+	CompletedRounds   int
+	LastError         string
 }
 
 // NileSyncClient connects to Nile java-tron peers using the native Varint32 +
@@ -302,12 +307,15 @@ func (c *NileSyncClient) run(ctx context.Context) {
 }
 
 func (c *NileSyncClient) reachedMaxRounds() bool {
-	if c.cfg.MaxSyncRounds <= 0 {
-		return false
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.status.CompletedRounds >= c.cfg.MaxSyncRounds
+	if c.cfg.MaxSyncRounds > 0 && c.status.CompletedRounds >= c.cfg.MaxSyncRounds {
+		return true
+	}
+	if c.cfg.MaxLiveBlocks > 0 && c.status.LiveBlocksApplied >= int64(c.cfg.MaxLiveBlocks) {
+		return true
+	}
+	return false
 }
 
 func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq uint64) error {
@@ -400,6 +408,7 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 	}
 
 	c.mu.Lock()
+	c.status.Mode = "catching-up"
 	c.status.CurrentPeer = addr
 	c.status.PeerVersion = peerTransport.Version
 	c.status.PeerCodeVersion = string(decodedHello.CodeVersion)
@@ -435,16 +444,15 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 		if err != nil {
 			var admitErr *NileAdmissionError
 			if errors.As(err, &admitErr) && admitErr.Reason == NilePeerNotAhead {
-				// Caught up to peer's advertised head; wait briefly and rotate to
-				// get fresh head claims.
-				timer := time.NewTimer(c.cfg.RetryDelay)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return ctx.Err()
-				case <-timer.C:
-					return errors.New("caught up to peer advertised head; refreshing")
+				// Caught up to peer's advertised head: stay connected and follow
+				// real-time 0x06 INVENTORY block announcements and 0x02 BLOCK frames.
+				if followErr := c.followLiveHead(ctx, wire, addr); followErr != nil {
+					if errors.Is(followErr, errNileGapDetected) {
+						return followErr // reconnect/refresh summary to bridge gap
+					}
+					return followErr
 				}
+				return nil
 			}
 			return fmt.Errorf("build SYNC_BLOCK_CHAIN: %w", err)
 		}
@@ -615,4 +623,127 @@ func (c *NileSyncClient) readUpperTag(ctx context.Context, wire *nilewire.Outbou
 		}
 	}
 	return nil, fmt.Errorf("exceeded %d interleaved frames waiting for tag 0x%02x", maxSkippedBroadcastFrames, wantTag)
+}
+
+var errNileGapDetected = errors.New("live announcement ahead of local head; need catch-up sync")
+
+// followLiveHead stays connected after catching up to the peer's advertised
+// head, subscribing to live 0x06 INVENTORY block announcements (fetching via
+// 0x07 FETCH_INV_DATA) and direct 0x02 BLOCK pushes while answering Pings.
+func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.OutboundTransport, addr string) error {
+	c.mu.Lock()
+	c.status.Mode = "following"
+	c.mu.Unlock()
+	c.log.Info("nile-sync: caught up, following live announcements", "peer", addr)
+
+	for ctx.Err() == nil {
+		if c.reachedMaxRounds() {
+			return nil
+		}
+		msg, err := wire.ReadValidatedClassifiedUntil(time.Now().Add(c.cfg.IOTimeout))
+		if err != nil {
+			return fmt.Errorf("follow live head: %w", err)
+		}
+		if msg.KeepAlive != nil {
+			if msg.KeepAlive.Kind == nilewire.TransportPing {
+				if err := wire.WritePongUntil(time.Now().Add(5 * time.Second)); err != nil {
+					return fmt.Errorf("follow live head reply PONG: %w", err)
+				}
+			}
+			continue
+		}
+		body := msg.UpperPayload
+		if len(body) < 2 {
+			continue
+		}
+		switch body[0] {
+		case nileBlockAnnouncement:
+			points, err := decodeNileAnnouncement(body, c.cfg.MaxHeight)
+			if err != nil {
+				// Ignore TRX inventory (NileSyncNoRequest) or noisy packets.
+				continue
+			}
+			snap, err := c.backend.Snapshot()
+			if err != nil {
+				return fmt.Errorf("snapshot while following: %w", err)
+			}
+			for _, pt := range points {
+				if pt.Number <= snap.Head.Number {
+					continue
+				}
+				if pt.Number > snap.Head.Number+1 {
+					return fmt.Errorf("%w: announced #%d while local head is #%d", errNileGapDetected, pt.Number, snap.Head.Number)
+				}
+				applied, lastNum, lastID, err := c.fetchAndApplySlice(ctx, wire, []PeerBlock{{
+					Number: pt.Number,
+					ID:     hex.EncodeToString(pt.ID[:]),
+				}}, snap.Head.ID)
+				if err != nil {
+					return fmt.Errorf("fetch announced block #%d: %w", pt.Number, err)
+				}
+				c.recordLiveBlock(addr, applied, lastNum, lastID)
+				snap.Head = NileChainPoint{Number: lastNum, ID: lastID}
+				if c.reachedMaxRounds() {
+					return nil
+				}
+			}
+		case nileBlockMessage:
+			if len(body) > nileFetchMaxBlockBytes {
+				continue
+			}
+			var blk core.Block
+			if err := proto.Unmarshal(body[1:], &blk); err != nil {
+				continue
+			}
+			snap, err := c.backend.Snapshot()
+			if err != nil {
+				return fmt.Errorf("snapshot on live block: %w", err)
+			}
+			num := block.Number(&blk)
+			if num <= snap.Head.Number {
+				continue
+			}
+			if num > snap.Head.Number+1 {
+				return fmt.Errorf("%w: pushed #%d while local head is #%d", errNileGapDetected, num, snap.Head.Number)
+			}
+			if !bytes.Equal(block.ParentHash(&blk), snap.Head.ID[:]) {
+				continue
+			}
+			rawID, err := block.ID(&blk)
+			if err != nil || len(rawID) != block.HashLen {
+				continue
+			}
+			root, err := block.CalcTxTrieRoot(blk.GetTransactions())
+			if err != nil || !bytes.Equal(root, blk.GetBlockHeader().GetRawData().GetTxTrieRoot()) {
+				return fmt.Errorf("live block #%d txTrieRoot mismatch", num)
+			}
+			if err := txidentity.CheckUnique(blk.GetTransactions()); err != nil {
+				return fmt.Errorf("live block #%d duplicate tx identity: %w", num, err)
+			}
+			if err := c.backend.PushBlock(&blk); err != nil {
+				return fmt.Errorf("apply live block #%d: %w", num, err)
+			}
+			c.recordLiveBlock(addr, 1, num, [block.HashLen]byte(rawID))
+		}
+	}
+	return ctx.Err()
+}
+
+func (c *NileSyncClient) recordLiveBlock(addr string, applied int, headNum int64, headID [block.HashLen]byte) {
+	c.mu.Lock()
+	c.status.SyncedBlocks += int64(applied)
+	c.status.LiveBlocksApplied += int64(applied)
+	c.status.CompletedRounds++
+	if headNum > c.status.PeerHead {
+		c.status.PeerHead = headNum
+	}
+	c.mu.Unlock()
+	c.log.Info("nile-sync: applied live announced block",
+		"peer", addr,
+		"headNum", headNum,
+		"headID", fmt.Sprintf("%x", headID[:8]),
+	)
+	if c.cfg.OnBatch != nil {
+		c.cfg.OnBatch(addr, applied, headNum, headID)
+	}
 }

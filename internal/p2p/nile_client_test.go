@@ -420,3 +420,147 @@ func TestNileSyncClientRotatesPeersHandlesPBFTAndSyncsMultipleRounds(t *testing.
 		t.Fatalf("expected peer rotation from busy-seed to good-seed without reconnecting for round 2; dials=%v", dials)
 	}
 }
+
+func TestNileSyncClientCatchesUpAndFollowsLiveAnnouncements(t *testing.T) {
+	chain, ids := loadNileFirstThreeBlocks(t)
+	backend := newMemNileSyncBackend(t)
+
+	dial := func(ctx context.Context, addr string) (net.Conn, error) {
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			defer serverConn.Close()
+			dec := nilewire.NewDecoder(serverConn)
+			rawHello, err := dec.ReadFrame(nilewire.BeforeHandshake)
+			if err != nil {
+				return
+			}
+			if _, err := nilewire.DecodeTransportHello(nilewire.BeforeHandshake, rawHello); err != nil {
+				return
+			}
+			var peerNodeID [nilewire.HelloNodeIDSize]byte
+			for i := range peerNodeID {
+				peerNodeID[i] = byte(0xc0 + i)
+			}
+			encoded, err := nilewire.EncodeTransportHello(nilewire.BeforeHandshake, nilewire.TransportHello{
+				From:      nilewire.HelloEndpoint{IPv4: "52.39.105.180", Port: 18888, NodeID: peerNodeID},
+				NetworkID: config.NileP2PVersion,
+				Code:      nilewire.HelloNormal,
+				Timestamp: time.Now().UnixMilli(),
+				Version:   1,
+			})
+			if err != nil || nilewire.WriteFrame(serverConn, nilewire.BeforeHandshake, encoded) != nil {
+				return
+			}
+			writeV1 := func(msg []byte) error {
+				env, err := nilewire.EncodeTransportPayload(nilewire.AfterHandshake, 1, 1, msg)
+				if err != nil {
+					return err
+				}
+				return nilewire.WriteFrame(serverConn, nilewire.AfterHandshake, env)
+			}
+			readV1 := func() ([]byte, error) {
+				frame, err := dec.ReadFrame(nilewire.AfterHandshake)
+				if err != nil {
+					return nil, err
+				}
+				return nilewire.DecodeTransportPayload(nilewire.AfterHandshake, 1, 1, frame)
+			}
+			// Consume client's P2P_HELLO.
+			if msg, err := readV1(); err != nil || len(msg) == 0 || msg[0] != 0x20 {
+				return
+			}
+			// Advertise initial peer head at #2 so after fetching #1..#2 the client
+			// transitions into live head-following mode.
+			genesisRaw, _ := hex.DecodeString(config.NileGenesisID)
+			appHello, _ := proto.Marshal(&core.HelloMessage{
+				From:           &core.Endpoint{Address: []byte("52.39.105.180"), Port: 18888, NodeId: peerNodeID[:]},
+				Version:        config.NileP2PVersion,
+				Timestamp:      time.Now().UnixMilli(),
+				GenesisBlockId: &core.HelloMessage_BlockId{Hash: genesisRaw, Number: 0},
+				SolidBlockId:   &core.HelloMessage_BlockId{Hash: ids[1][:], Number: 2},
+				HeadBlockId:    &core.HelloMessage_BlockId{Hash: ids[1][:], Number: 2},
+				CodeVersion:    []byte("4.8.3.PQ1_build2"),
+			})
+			if writeV1(append([]byte{0x20}, appHello...)) != nil {
+				return
+			}
+			// Serve initial SYNC_BLOCK_CHAIN (#0 -> #1, #2).
+			if msg, err := readV1(); err != nil || len(msg) == 0 || msg[0] != nileSyncBlockChain {
+				return
+			}
+			invBody, _ := proto.Marshal(&core.ChainInventory{
+				Ids: []*core.ChainInventory_BlockId{
+					{Hash: genesisRaw, Number: 0},
+					{Hash: ids[0][:], Number: 1},
+					{Hash: ids[1][:], Number: 2},
+				},
+			})
+			if writeV1(append([]byte{nileBlockChainInventory}, invBody...)) != nil {
+				return
+			}
+			// Serve FETCH_INV_DATA for #1, #2.
+			if msg, err := readV1(); err != nil || len(msg) == 0 || msg[0] != nileFetchInvData {
+				return
+			}
+			for _, blk := range chain[:2] {
+				b, _ := proto.Marshal(blk)
+				if writeV1(append([]byte{nileBlockMessage}, b...)) != nil {
+					return
+				}
+			}
+			// Now client is caught up at #2 and enters followLiveHead!
+			// Send a noisy TRX inventory (ignored) + 0x34 PBFT (ignored) + live 0x06 BLOCK announcement for #3.
+			trxInv, _ := proto.Marshal(&core.Inventory{Type: core.Inventory_TRX, Ids: [][]byte{bytes.Repeat([]byte{0x11}, 32)}})
+			_ = writeV1(append([]byte{nileBlockAnnouncement}, trxInv...))
+			_ = writeV1(append([]byte{0x34}, bytes.Repeat([]byte{0x22}, 64)...))
+			blkAnn, _ := proto.Marshal(&core.Inventory{Type: core.Inventory_BLOCK, Ids: [][]byte{ids[2][:]}})
+			if writeV1(append([]byte{nileBlockAnnouncement}, blkAnn...)) != nil {
+				return
+			}
+			// Client should immediately request #3 via FETCH_INV_DATA.
+			req, err := readV1()
+			if err != nil || len(req) == 0 || req[0] != nileFetchInvData {
+				return
+			}
+			b3, _ := proto.Marshal(chain[2])
+			_ = writeV1(append([]byte{nileBlockMessage}, b3...))
+			// Keep net.Pipe open until the client closes so SetDeadline(zero)
+			// on the client side does not observe ErrClosedPipe after reading b3.
+			_, _ = readV1()
+		}()
+		return clientConn, nil
+	}
+
+	client := NewNileSyncClient(backend, NileClientConfig{
+		Peers:            []string{"live-follow-peer:18888"},
+		BatchSize:        10,
+		MaxLiveBlocks:    1,
+		Dial:             dial,
+		DialTimeout:      3 * time.Second,
+		HandshakeTimeout: 3 * time.Second,
+		IOTimeout:        3 * time.Second,
+		RetryDelay:       50 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	client.Wait()
+	if err := client.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	snap, err := backend.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := client.Status()
+	if snap.Head.Number != 3 || snap.Head.ID != ids[2] {
+		t.Fatalf("live-followed head mismatch: got #%d %x, want #3 %x (status=%+v)", snap.Head.Number, snap.Head.ID, ids[2], st)
+	}
+	if st.LiveBlocksApplied != 1 || st.SyncedBlocks != 3 {
+		t.Fatalf("unexpected live follow status: %+v", st)
+	}
+}
