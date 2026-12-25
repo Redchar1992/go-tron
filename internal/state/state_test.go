@@ -2,6 +2,7 @@ package state
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -95,5 +96,68 @@ func TestRevokeRollsBackStateWrites(t *testing.T) {
 	got, _ := s.Accounts.Get(addr(2))
 	if got.GetBalance() != 1 {
 		t.Fatalf("balance after revoke = %d, want 1", got.GetBalance())
+	}
+}
+
+func TestStorageStoreOptimized48ByteKeyAndTombstone(t *testing.T) {
+	s := newState()
+	// Exact Nile USDT contract & balances[41bb6724...] vector (java-tron PR #7007).
+	usdt, _ := hex.DecodeString("41eca9bc828a3005b9a3b909f2cc5c2a54794de05f")
+	if err := s.Contracts.PutMetadata(&core.SmartContract{
+		ContractAddress: usdt,
+		Version:         0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var slot [32]byte
+	slotRaw, _ := hex.DecodeString("703620b9bdd7830db819b4d6a9cac23e38f85895b6756b345964516a12124117")
+	copy(slot[:], slotRaw)
+
+	newKey, oldKey, ok := s.Storage.physicalKeys(usdt, slot)
+	if !ok {
+		t.Fatal("physicalKeys failed")
+	}
+	wantNewKey := "e5ae81f06c9c17dc72c8bb1b0a1016947741695b0795a21e955c18f3bc94682a96642939f5aa7e89efb64d353d03a280"
+	if got := hex.EncodeToString(newKey[:]); got != wantNewKey {
+		t.Fatalf("48-byte key = %s, want %s", got, wantNewKey)
+	}
+
+	var legacyVal, newVal, zeroVal [32]byte
+	legacyVal[31] = 0x11
+	newVal[31] = 0x22
+
+	// 1. Legacy 32-byte fallback when 48-byte key is absent.
+	if err := s.DB.Put(nsKey(rawStoragePrefix, oldKey[:]), legacyVal[:]); err != nil {
+		t.Fatal(err)
+	}
+	if got, present, err := s.Storage.Get(usdt, slot); err != nil || !present || got != legacyVal {
+		t.Fatalf("legacy fallback = (%x, %v, %v), want (%x, true, nil)", got, present, err, legacyVal)
+	}
+
+	// 2. 48-byte optimized key supersedes legacy 32-byte key.
+	if err := s.DB.Put(nsKey(rawStoragePrefix, newKey[:]), newVal[:]); err != nil {
+		t.Fatal(err)
+	}
+	if got, present, err := s.Storage.Get(usdt, slot); err != nil || !present || got != newVal {
+		t.Fatalf("48-byte read = (%x, %v, %v), want (%x, true, nil)", got, present, err, newVal)
+	}
+
+	// 3. Explicit all-zero tombstone under 48-byte key suppresses legacy fallback.
+	if err := s.DB.Put(nsKey(rawStoragePrefix, newKey[:]), zeroVal[:]); err != nil {
+		t.Fatal(err)
+	}
+	if got, present, err := s.Storage.Get(usdt, slot); err != nil || present || got != zeroVal {
+		t.Fatalf("48-byte tombstone = (%x, %v, %v), want (zero, false, nil)", got, present, err)
+	}
+
+	// 4. Delete clears s/, 48-byte sr/, and 32-byte sr/ so legacy value cannot resurrect.
+	if err := s.DB.Put(nsKey(rawStoragePrefix, newKey[:]), newVal[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Storage.Delete(usdt, slot); err != nil {
+		t.Fatal(err)
+	}
+	if got, present, err := s.Storage.Get(usdt, slot); err != nil || present || got != zeroVal {
+		t.Fatalf("after Delete = (%x, %v, %v), want (zero, false, nil)", got, present, err)
 	}
 }
