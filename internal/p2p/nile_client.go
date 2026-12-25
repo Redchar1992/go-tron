@@ -455,7 +455,7 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 			if errors.As(err, &admitErr) && admitErr.Reason == NilePeerNotAhead {
 				// Caught up to peer's advertised head: stay connected and follow
 				// real-time 0x06 INVENTORY block announcements and 0x02 BLOCK frames.
-				if followErr := c.followLiveHead(ctx, wire, addr); followErr != nil {
+				if followErr := c.followLiveHead(ctx, wire, addr, round > 0); followErr != nil {
 					if errors.Is(followErr, errNileGapDetected) {
 						return followErr // reconnect/refresh summary to bridge gap
 					}
@@ -636,20 +636,54 @@ func (c *NileSyncClient) readUpperTag(ctx context.Context, wire *nilewire.Outbou
 
 var errNileGapDetected = errors.New("live announcement ahead of local head; need catch-up sync")
 
+// sendHeadSyncConfirm sends a compact SYNC_BLOCK_CHAIN (0x08) carrying our
+// current solid+head locator. java-tron SyncBlockChainMsgHandler only flips
+// peer.setNeedSyncFromUs(false) — enabling live 0x06 INVENTORY broadcasts —
+// once it receives a SYNC_BLOCK_CHAIN whose lost-block response has size == 1.
+func (c *NileSyncClient) sendHeadSyncConfirm(wire *nilewire.OutboundTransport) error {
+	snap, err := c.backend.Snapshot()
+	if err != nil {
+		return fmt.Errorf("snapshot for sync confirm: %w", err)
+	}
+	inv := &core.BlockInventory{Type: core.BlockInventory_SYNC}
+	if snap.Solid.Number > 0 && snap.Solid.Number < snap.Head.Number {
+		inv.Ids = append(inv.Ids, &core.BlockInventory_BlockId{
+			Hash:   snap.Solid.ID[:],
+			Number: snap.Solid.Number,
+		})
+	}
+	inv.Ids = append(inv.Ids, &core.BlockInventory_BlockId{
+		Hash:   snap.Head.ID[:],
+		Number: snap.Head.Number,
+	})
+	payload, err := proto.Marshal(inv)
+	if err != nil {
+		return fmt.Errorf("marshal sync confirm: %w", err)
+	}
+	return wire.WriteUpperPayloadUntil(append([]byte{nileSyncBlockChain}, payload...), time.Now().Add(c.cfg.IOTimeout))
+}
+
 // followLiveHead stays connected after catching up to the peer's advertised
 // head, subscribing to live 0x06 INVENTORY block announcements (fetching via
 // 0x07 FETCH_INV_DATA) and direct 0x02 BLOCK pushes while answering Pings.
-func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.OutboundTransport, addr string) error {
+func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.OutboundTransport, addr string, confirmSync bool) error {
 	c.mu.Lock()
 	c.status.Mode = "following"
 	c.mu.Unlock()
 	c.log.Info("nile-sync: caught up, following live announcements", "peer", addr)
 
+	if confirmSync {
+		if err := c.sendHeadSyncConfirm(wire); err != nil {
+			return fmt.Errorf("follow live head sync confirm: %w", err)
+		}
+	}
+
+	followTimeout := max(c.cfg.IOTimeout, 30*time.Second)
 	for ctx.Err() == nil {
 		if c.reachedMaxRounds() {
 			return nil
 		}
-		msg, err := wire.ReadValidatedClassifiedUntil(time.Now().Add(c.cfg.IOTimeout))
+		msg, err := wire.ReadValidatedClassifiedUntil(time.Now().Add(followTimeout))
 		if err != nil {
 			return fmt.Errorf("follow live head: %w", err)
 		}
@@ -666,6 +700,46 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 			continue
 		}
 		switch body[0] {
+		case nileBlockChainInventory:
+			var inv core.ChainInventory
+			if err := (proto.UnmarshalOptions{RecursionLimit: 16}).Unmarshal(body[1:], &inv); err != nil {
+				continue
+			}
+			if len(inv.Ids) <= 1 {
+				// Peer confirmed blockIds.size() == 1 -> needSyncFromUs is now false!
+				continue
+			}
+			snap, err := c.backend.Snapshot()
+			if err != nil {
+				return fmt.Errorf("snapshot on live inventory: %w", err)
+			}
+			var slice []PeerBlock
+			for _, item := range inv.Ids {
+				if item.GetNumber() <= snap.Head.Number || len(item.GetHash()) != block.HashLen {
+					continue
+				}
+				slice = append(slice, PeerBlock{
+					Number: item.GetNumber(),
+					ID:     hex.EncodeToString(item.GetHash()),
+				})
+			}
+			if len(slice) > 0 {
+				if slice[0].Number != snap.Head.Number+1 {
+					return fmt.Errorf("%w: inventory starts at #%d while local head is #%d", errNileGapDetected, slice[0].Number, snap.Head.Number)
+				}
+				applied, lastNum, lastID, err := c.fetchAndApplySlice(ctx, wire, slice, snap.Head.ID)
+				if err != nil {
+					return fmt.Errorf("fetch trailing blocks: %w", err)
+				}
+				c.recordLiveBlock(addr, applied, lastNum, lastID)
+				if c.reachedMaxRounds() {
+					return nil
+				}
+				// Re-confirm head so the peer flips needSyncFromUs=false.
+				if err := c.sendHeadSyncConfirm(wire); err != nil {
+					return fmt.Errorf("follow live head re-confirm: %w", err)
+				}
+			}
 		case nileBlockAnnouncement:
 			points, err := decodeNileAnnouncement(body, c.cfg.MaxHeight)
 			if err != nil {

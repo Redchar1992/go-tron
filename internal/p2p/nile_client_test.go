@@ -509,6 +509,18 @@ func TestNileSyncClientCatchesUpAndFollowsLiveAnnouncements(t *testing.T) {
 				}
 			}
 			// Now client is caught up at #2 and enters followLiveHead!
+			// Matching java-tron SyncBlockChainMsgHandler, the client sends one
+			// final SYNC_BLOCK_CHAIN confirmation so the peer replies with a
+			// 1-ID BLOCK_CHAIN_INVENTORY and flips needSyncFromUs=false.
+			if msg, err := readV1(); err != nil || len(msg) == 0 || msg[0] != nileSyncBlockChain {
+				return
+			}
+			confirmInv, _ := proto.Marshal(&core.ChainInventory{
+				Ids: []*core.ChainInventory_BlockId{{Hash: ids[1][:], Number: 2}},
+			})
+			if writeV1(append([]byte{nileBlockChainInventory}, confirmInv...)) != nil {
+				return
+			}
 			// Send a noisy TRX inventory (ignored) + 0x34 PBFT (ignored) + live 0x06 BLOCK announcement for #3.
 			trxInv, _ := proto.Marshal(&core.Inventory{Type: core.Inventory_TRX, Ids: [][]byte{bytes.Repeat([]byte{0x11}, 32)}})
 			_ = writeV1(append([]byte{nileBlockAnnouncement}, trxInv...))
