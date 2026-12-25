@@ -20,6 +20,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/state"
 )
 
 const (
@@ -210,8 +211,19 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 		}
 	}
 
-	// 5. Delegation reward store (parsed from java-tron string/binary keys).
-	if n, err := importDelegation(src, writer, opts.Progress); err != nil {
+	// 5. Delegation reward stores (reward-vi first, then delegation so newer
+	// delegation entries supersede migrated historical Vi rows).
+	if n, err := importDelegationStore(src, writer, "reward-vi", opts.Progress); err != nil {
+		src.closeTable("reward-vi")
+		_ = kv.Close()
+		return nil, err
+	} else {
+		src.closeTable("reward-vi")
+		if n > 0 {
+			counts["reward-vi"] = n
+		}
+	}
+	if n, err := importDelegationStore(src, writer, "delegation", opts.Progress); err != nil {
 		src.closeTable("delegation")
 		_ = kv.Close()
 		return nil, err
@@ -458,8 +470,8 @@ func importWitnessSchedule(src *tables, w *importBatcher) (int64, error) {
 	return 1, nil
 }
 
-func importDelegation(src *tables, w *importBatcher, progress func(string, int64, bool)) (int64, error) {
-	h, ok, err := openOptionalTable(src, "delegation")
+func importDelegationStore(src *tables, w *importBatcher, storeName string, progress func(string, int64, bool)) (int64, error) {
+	h, ok, err := openOptionalTable(src, storeName)
 	if err != nil || !ok {
 		return 0, err
 	}
@@ -480,7 +492,7 @@ func importDelegation(src *tables, w *importBatcher, progress func(string, int64
 				return count, err
 			}
 			count++
-			reportImportProgress(progress, "delegation", count, false)
+			reportImportProgress(progress, storeName, count, false)
 			continue
 		}
 		ks := string(k)
@@ -491,15 +503,20 @@ func importDelegation(src *tables, w *importBatcher, progress func(string, int64
 					return count, err
 				}
 				count++
-				reportImportProgress(progress, "delegation", count, false)
+				reportImportProgress(progress, storeName, count, false)
 			}
 			continue
 		}
-		// Format: <cycle>-<42-hex-addr>-<suffix>
-		firstDash := strings.IndexByte(ks, '-')
-		if firstDash <= 0 {
+		// Format: <cycle>-<42-hex-addr>-<suffix> (cycle may be -1 for current brokerage).
+		dashStart := 0
+		if strings.HasPrefix(ks, "-") {
+			dashStart = 1
+		}
+		relDash := strings.IndexByte(ks[dashStart:], '-')
+		if relDash <= 0 {
 			continue
 		}
+		firstDash := dashStart + relDash
 		cycle, err := strconv.ParseInt(ks[:firstDash], 10, 64)
 		if err != nil {
 			continue
@@ -518,8 +535,31 @@ func importDelegation(src *tables, w *importBatcher, progress func(string, int64
 		if !ok {
 			continue
 		}
-		if tag == "bk" && len(v) == 4 {
-			v = be(int64(int32(binary.BigEndian.Uint32(v))))
+		switch tag {
+		case "bk":
+			if len(v) == 4 {
+				v = be(int64(int32(binary.BigEndian.Uint32(v))))
+			}
+		case "a":
+			// java-tron stores a full Account protobuf snapshot under
+			// <cycle>-<addr>-account-vote; convert to go-tron's compact
+			// AccountVote layout expected by DelegationStore.GetAccountVote.
+			var acc core.Account
+			if err := proto.Unmarshal(v, &acc); err != nil {
+				continue
+			}
+			av := &state.AccountVote{
+				Addresses: make([][]byte, 0, len(acc.Votes)),
+				Counts:    make([]int64, 0, len(acc.Votes)),
+			}
+			for _, vote := range acc.Votes {
+				if len(vote.VoteAddress) != 21 {
+					continue
+				}
+				av.Addresses = append(av.Addresses, vote.VoteAddress)
+				av.Counts = append(av.Counts, vote.VoteCount)
+			}
+			v = state.EncodeAccountVote(av)
 		}
 		outKey := make([]byte, 0, len("dg/")+len(tag)+1+8+21)
 		outKey = append(outKey, "dg/"...)
@@ -531,12 +571,12 @@ func importDelegation(src *tables, w *importBatcher, progress func(string, int64
 			return count, err
 		}
 		count++
-		reportImportProgress(progress, "delegation", count, false)
+		reportImportProgress(progress, storeName, count, false)
 	}
 	if err := it.Error(); err != nil {
 		return count, err
 	}
-	reportImportProgress(progress, "delegation", count, true)
+	reportImportProgress(progress, storeName, count, true)
 	return count, nil
 }
 

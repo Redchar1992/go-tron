@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io"
 	"log/slog"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,6 +127,29 @@ func TestImportNileNativeSnapshotBootStorageAndAdvance(t *testing.T) {
 	writeNativeStore(t, srcDir, "code", contractAddr, []byte{0x60, 0x07, 0x54, 0x00})
 	writeNativeStore(t, srcDir, "storage-row", physKey[:], word[:])
 
+	// Delegation & reward-vi: negative-cycle current brokerage (-1), protobuf
+	// account-vote snapshot, and migrated historical Vi row in reward-vi.
+	witnessAddr := make([]byte, 21)
+	witnessAddr[0] = 0x41
+	witnessAddr[20] = 0x77
+	voteSnapAcc, err := proto.Marshal(&core.Account{
+		Address: acctAddr,
+		Votes: []*core.Vote{
+			{VoteAddress: witnessAddr, VoteCount: 12345},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantVi := big.NewInt(9_876_543_210_987)
+	writeNativeStore(t, srcDir, "reward-vi",
+		[]byte("100-"+hex.EncodeToString(witnessAddr)+"-vi"), wantVi.Bytes(),
+	)
+	writeNativeStore(t, srcDir, "delegation",
+		[]byte("-1-"+hex.EncodeToString(witnessAddr)+"-brokerage"), binary.BigEndian.AppendUint32(nil, 15),
+		[]byte("100-"+hex.EncodeToString(acctAddr)+"-account-vote"), voteSnapAcc,
+	)
+
 	// Empty trans table (so HasTxIndex is true at tip #2).
 	writeNativeStore(t, srcDir, "trans")
 
@@ -195,6 +219,18 @@ func TestImportNileNativeSnapshotBootStorageAndAdvance(t *testing.T) {
 	gotWord, present, err := n1.Manager().State().Storage.Get(contractAddr, slot)
 	if err != nil || !present || gotWord != word {
 		t.Fatalf("imported storage-row fallback mismatch: word=%x present=%t err=%v", gotWord, present, err)
+	}
+	gotBrokerage, err := n1.Manager().State().Delegation.GetBrokerage(witnessAddr)
+	if err != nil || gotBrokerage != 15 {
+		t.Fatalf("imported -1 brokerage = %d, err=%v, want 15", gotBrokerage, err)
+	}
+	gotAV, err := n1.Manager().State().Delegation.GetAccountVote(100, acctAddr)
+	if err != nil || gotAV == nil || len(gotAV.Addresses) != 1 || !bytes.Equal(gotAV.Addresses[0], witnessAddr) || gotAV.Counts[0] != 12345 {
+		t.Fatalf("imported account-vote mismatch: %+v err=%v", gotAV, err)
+	}
+	gotVi, err := n1.Manager().State().Delegation.GetWitnessVi(100, witnessAddr)
+	if err != nil || gotVi.Cmp(wantVi) != 0 {
+		t.Fatalf("imported reward-vi = %v, err=%v, want %v", gotVi, err, wantVi)
 	}
 	snap, err := n1.Manager().NileSyncView().Snapshot()
 	if err != nil || snap.Lowest != 2 || snap.Head.Number != 2 || hex.EncodeToString(snap.GenesisID[:]) != checkpoint.NileGenesis {

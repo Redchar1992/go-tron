@@ -193,12 +193,12 @@ func (s *DelegationStore) GetAccountVote(cycle int64, addr []byte) (*AccountVote
 
 // SetAccountVote stores a votes snapshot for the cycle.
 func (s *DelegationStore) SetAccountVote(cycle int64, addr []byte, av *AccountVote) error {
-	return s.db.Put(cycleKey(dgAccountVotePrefix, cycle, addr), encodeAccountVote(av))
+	return s.db.Put(cycleKey(dgAccountVotePrefix, cycle, addr), EncodeAccountVote(av))
 }
 
-// encode/decodeAccountVote is a tiny length-prefixed encoding: count, then per-entry
-// (21-byte address, 8-byte BE count).
-func encodeAccountVote(av *AccountVote) []byte {
+// EncodeAccountVote encodes an AccountVote snapshot in go-tron's compact
+// length-prefixed layout: 8-byte count, then per-entry (21-byte address, 8-byte BE count).
+func EncodeAccountVote(av *AccountVote) []byte {
 	out := make([]byte, 0, 8+len(av.Addresses)*29)
 	var n [8]byte
 	binary.BigEndian.PutUint64(n[:], uint64(len(av.Addresses)))
