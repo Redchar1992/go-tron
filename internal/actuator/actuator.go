@@ -69,10 +69,18 @@ var registry = map[core.Transaction_Contract_ContractType]Actuator{
 	core.Transaction_Contract_AccountCreateContract:           accountCreateActuator{},
 	core.Transaction_Contract_AccountUpdateContract:           accountUpdateActuator{},
 	core.Transaction_Contract_AccountPermissionUpdateContract: accountPermissionUpdateActuator{},
+	core.Transaction_Contract_SetAccountIdContract:            setAccountIdActuator{},
 	core.Transaction_Contract_TransferContract:                transferActuator{},
 	core.Transaction_Contract_TransferAssetContract:           transferAssetActuator{},
+	core.Transaction_Contract_AssetIssueContract:              assetIssueActuator{},
+	core.Transaction_Contract_ParticipateAssetIssueContract:   participateAssetIssueActuator{},
+	core.Transaction_Contract_UnfreezeAssetContract:           unfreezeAssetActuator{},
+	core.Transaction_Contract_UpdateAssetContract:             updateAssetActuator{},
 	core.Transaction_Contract_CreateSmartContract:             vmActuator{create: true},
 	core.Transaction_Contract_TriggerSmartContract:            vmActuator{create: false},
+	core.Transaction_Contract_UpdateSettingContract:           updateSettingActuator{},
+	core.Transaction_Contract_UpdateEnergyLimitContract:       updateEnergyLimitActuator{},
+	core.Transaction_Contract_ClearABIContract:                clearABIActuator{},
 	core.Transaction_Contract_FreezeBalanceContract:           freezeBalanceActuator{},
 	core.Transaction_Contract_UnfreezeBalanceContract:         unfreezeBalanceActuator{},
 	core.Transaction_Contract_FreezeBalanceV2Contract:         freezeBalanceV2Actuator{},
@@ -81,8 +89,11 @@ var registry = map[core.Transaction_Contract_ContractType]Actuator{
 	core.Transaction_Contract_CancelAllUnfreezeV2Contract:     cancelAllUnfreezeV2Actuator{},
 	core.Transaction_Contract_DelegateResourceContract:        delegateResourceActuator{},
 	core.Transaction_Contract_UnDelegateResourceContract:      unDelegateResourceActuator{},
+	core.Transaction_Contract_WitnessCreateContract:           witnessCreateActuator{},
+	core.Transaction_Contract_WitnessUpdateContract:           witnessUpdateActuator{},
 	core.Transaction_Contract_VoteWitnessContract:             voteWitnessActuator{},
 	core.Transaction_Contract_WithdrawBalanceContract:         withdrawBalanceActuator{},
+	core.Transaction_Contract_UpdateBrokerageContract:         updateBrokerageActuator{},
 }
 
 // ApplyResult is the outcome of applying one transaction: the count of unhandled
@@ -212,6 +223,72 @@ func TransactionOwner(tx *core.Transaction) ([]byte, error) {
 		owner = v.GetOwnerAddress()
 	case core.Transaction_Contract_WithdrawBalanceContract:
 		v := new(core.WithdrawBalanceContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_UpdateSettingContract:
+		v := new(core.UpdateSettingContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_UpdateEnergyLimitContract:
+		v := new(core.UpdateEnergyLimitContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_ClearABIContract:
+		v := new(core.ClearABIContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_UpdateBrokerageContract:
+		v := new(core.UpdateBrokerageContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_WitnessCreateContract:
+		v := new(core.WitnessCreateContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_WitnessUpdateContract:
+		v := new(core.WitnessUpdateContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_SetAccountIdContract:
+		v := new(core.SetAccountIdContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_AssetIssueContract:
+		v := new(core.AssetIssueContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_ParticipateAssetIssueContract:
+		v := new(core.ParticipateAssetIssueContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_UnfreezeAssetContract:
+		v := new(core.UnfreezeAssetContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_UpdateAssetContract:
+		v := new(core.UpdateAssetContract)
 		if err := c.GetParameter().UnmarshalTo(v); err != nil {
 			return nil, err
 		}

@@ -31,6 +31,11 @@ func (s *ContractStore) PutCode(addr, code []byte) error {
 	return s.db.Put(nsKey(codePrefix, addr), code)
 }
 
+// ClearABI writes an empty ABI record for addr, matching java-tron ClearABIContractActuator.
+func (s *ContractStore) ClearABI(addr []byte) error {
+	return s.db.Put(nsKey(abiPrefix, addr), nil)
+}
+
 // GetCode returns the runtime code at addr, or db.ErrNotFound.
 func (s *ContractStore) GetCode(addr []byte) ([]byte, error) {
 	return s.db.Get(nsKey(codePrefix, addr))
