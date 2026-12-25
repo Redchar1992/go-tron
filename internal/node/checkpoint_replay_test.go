@@ -272,7 +272,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 		t.Fatal("control requires distinct producers")
 	}
 	s.add("account", declared, enc(t, &core.Account{Address: declared}))
-	for k, v := range map[string]int64{"ALLOW_CREATION_OF_CONTRACTS": 1, "TRANSACTION_FEE": 2, "FREE_NET_LIMIT": 600, "PUBLIC_NET_LIMIT": 75 + wireUnits[0], "PUBLIC_NET_USAGE": 150, "PUBLIC_NET_TIME": p.Timestamp/3000 - 14_400, "TOTAL_NET_WEIGHT": 0, "TOTAL_NET_LIMIT": 0, "ENERGY_FEE": 100, "TOTAL_ENERGY_WEIGHT": 0, "TOTAL_ENERGY_CURRENT_LIMIT": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_NEW_REWARD": 0, "ALLOW_DYNAMIC_ENERGY": 0, "NEXT_MAINTENANCE_TIME": p.Timestamp + 86400000} {
+	for k, v := range map[string]int64{"ALLOW_CREATION_OF_CONTRACTS": 1, "ALLOW_HIGHER_LIMIT_FOR_MAX_CPU_TIME_OF_ONE_TX": 1, "TRANSACTION_FEE": 2, "FREE_NET_LIMIT": 600, "PUBLIC_NET_LIMIT": 75 + wireUnits[0], "PUBLIC_NET_USAGE": 150, "PUBLIC_NET_TIME": p.Timestamp/3000 - 14_400, "TOTAL_NET_WEIGHT": 0, "TOTAL_NET_LIMIT": 0, "ENERGY_FEE": 100, "TOTAL_ENERGY_WEIGHT": 0, "TOTAL_ENERGY_CURRENT_LIMIT": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_NEW_REWARD": 0, "ALLOW_DYNAMIC_ENERGY": 0, "NEXT_MAINTENANCE_TIME": p.Timestamp + 86400000} {
 		s.add("properties", []byte(k), n64(v))
 	}
 	seedSettlementControl(t, s, pb, wit, declared)

@@ -93,6 +93,8 @@ func seedControlState(t *testing.T, dir string, child bool, scenario bundleScena
 		"ALLOW_NEW_REWARD": 0, "ALLOW_DYNAMIC_ENERGY": 0, "ALLOW_TVM_SHANGHAI": 1, " ALLOW_SAME_TOKEN_NAME": 1,
 		"NEXT_MAINTENANCE_TIME": 86_400_000, "CHANGE_DELEGATION": 1, "WITNESS_PAY_PER_BLOCK": 8_000_000,
 		"WITNESS_127_PAY_PER_BLOCK": 120_000_000, "CURRENT_CYCLE_NUMBER": 42, "LATEST_SOLIDIFIED_BLOCK_NUM": 1,
+		// The synthetic receipts use the adjusted memory tier in both snapshots.
+		"ALLOW_HIGHER_LIMIT_FOR_MAX_CPU_TIME_OF_ONE_TX": 1,
 	}
 	if scenario == missingFeePool {
 		delete(props, "ALLOW_TRANSACTION_FEE_POOL")
