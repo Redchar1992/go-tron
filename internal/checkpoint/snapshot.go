@@ -387,7 +387,7 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 			return nil, fmt.Errorf("property %s is not a long", name)
 		}
 		return b, nil
-	case "a", "w", "m", "ce", "c", "vo":
+	case "a", "w", "m", "abi", "ce", "c", "vo":
 		if len(key) != 21 || key[0] != 0x41 {
 			return nil, fmt.Errorf("invalid %s address", group)
 		}
@@ -397,6 +397,10 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		case "m":
 			_, v, e := s.metadata(key)
 			return v, e
+		case "abi":
+			// Native has() tests row presence, not the length of its protobuf.
+			// raw distinguishes an empty row, a proved absence and an unknown point.
+			return s.raw("abi", key)
 		case "c":
 			return s.raw("code", key)
 		case "ce":

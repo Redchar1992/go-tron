@@ -39,6 +39,10 @@ type BlockContext struct {
 	Witness   []byte // 21-byte producer (coinbase) address
 	Version   int32  // block header version; selects the active TVM fork gates
 	Provider  StateProvider
+	GenesisID [32]byte // verified block zero, by value; zero means unavailable, not mainnet
+	// An explicit repository null is different from unknown history (error).
+	// Bound by the Manager to the executing block's parent, never the peer tip.
+	AncestorID func(height int64) (id [32]byte, knownEmpty bool, err error)
 }
 
 // Context carries the mutable state stores, the contract under execution, and the

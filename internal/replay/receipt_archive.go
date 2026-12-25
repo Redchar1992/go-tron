@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
@@ -65,9 +67,66 @@ func validateBulkOverlays(raw []byte) error {
 	return nil
 }
 
+// checkBulkReceiptBilling is used only after the row's identity, resource
+// receipt, and result are validated. Check fields in a fixed order and leave
+// optional energy operands absent when they were not recorded.
+func checkBulkReceiptBilling(entry blockInfo, position int) error {
+	r := entry.Resource
+	var field string
+	switch {
+	case entry.Fee < 0:
+		field = "fee"
+	case r.NetUsage < 0:
+		field = "net_usage"
+	case r.NetFee < 0:
+		field = "net_fee"
+	case r.EnergyFee < 0:
+		field = "energy_fee"
+	case r.EnergyUsage < 0:
+		field = "energy_usage"
+	case r.OriginEnergyUsage < 0:
+		field = "origin_energy_usage"
+	case r.EnergyUsageTotal != nil && *r.EnergyUsageTotal < 0:
+		field = "energy_usage_total"
+	case r.EnergyPenaltyTotal != nil && *r.EnergyPenaltyTotal < 0:
+		field = "energy_penalty_total"
+	default:
+		return nil
+	}
+	return fmt.Errorf("replay: negative receipt %s at block %d transaction %d", field, entry.BlockNumber, position)
+}
+
+func cloneArchivedAmount(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	value := *p
+	return &value
+}
+
+func cloneArchivedLogs(logs []ReceiptLog) []ReceiptLog {
+	if logs == nil {
+		return []ReceiptLog{}
+	}
+	out := slices.Clone(logs)
+	for i := range out {
+		out[i].Topics = slices.Clone(out[i].Topics)
+	}
+	return out
+}
+
+func cloneArchivedWrites(writes map[string]map[string]string) map[string]map[string]string {
+	out := maps.Clone(writes)
+	for contract, slots := range out {
+		out[contract] = maps.Clone(slots)
+	}
+	return out
+}
+
 // ResolvedReceipts binds every bulk row to the transaction at the same block
 // position. A block's ret is in the Merkle leaf, not a locally executed result.
 // Only storageWrites may supplement an oracle (TransactionInfo has no such field).
+// Archive-backed results are detached from the fixture and other calls.
 func (f *ContractBlockFixture) ResolvedReceipts() (map[string]Receipt, *ReceiptCoverage, error) {
 	if f.ReceiptArchiveSHA256 == "" {
 		return f.Receipts, nil, nil
@@ -100,6 +159,9 @@ func (f *ContractBlockFixture) ResolvedReceipts() (map[string]Receipt, *ReceiptC
 			if r.Result != "" {
 				return nil, nil, fmt.Errorf("replay: unexpected VM result for native transaction %d", i)
 			}
+			if err := checkBulkReceiptBilling(entry, i); err != nil {
+				return nil, nil, err
+			}
 			continue
 		}
 		if len(tx.GetRawData().GetContract()) != 1 || len(tf.Ret) != 1 || r.Result == "" || r.Result == "DEFAULT" || tf.Ret[0].ContractRet != r.Result {
@@ -110,11 +172,12 @@ func (f *ContractBlockFixture) ResolvedReceipts() (map[string]Receipt, *ReceiptC
 		if (r.Result == "SUCCESS" && entry.Overall != "" && entry.Overall != "SUCESS") || (r.Result != "SUCCESS" && entry.Overall != "FAILED") {
 			return nil, nil, fmt.Errorf("replay: contradictory overall/VM result for %s", entry.ID)
 		}
-		out := Receipt{ResMessageHex: entry.ResMessageHex, Fee: entry.Fee, NetUsage: r.NetUsage, NetFee: r.NetFee, EnergyUsage: r.EnergyUsage, EnergyFee: r.EnergyFee,
-			OriginEnergyUsage: r.OriginEnergyUsage, EnergyPenaltyTotal: r.EnergyPenaltyTotal, Result: r.Result, ContractResult: entry.ContractResult, ContractAddress: entry.ContractAddress, Logs: entry.Logs}
-		if out.Logs == nil {
-			out.Logs = []ReceiptLog{}
+		if err := checkBulkReceiptBilling(entry, i); err != nil {
+			return nil, nil, err
 		}
+		out := Receipt{ResMessageHex: entry.ResMessageHex, Fee: entry.Fee, NetUsage: r.NetUsage, NetFee: r.NetFee, EnergyUsage: r.EnergyUsage, EnergyFee: r.EnergyFee,
+			OriginEnergyUsage: r.OriginEnergyUsage, EnergyPenaltyTotal: cloneArchivedAmount(r.EnergyPenaltyTotal), Result: r.Result,
+			ContractResult: slices.Clone(entry.ContractResult), ContractAddress: entry.ContractAddress, Logs: cloneArchivedLogs(entry.Logs)}
 		if r.EnergyUsageTotal != nil {
 			out.EnergyUsageTotal = *r.EnergyUsageTotal
 		}
@@ -130,18 +193,32 @@ func (f *ContractBlockFixture) ResolvedReceipts() (map[string]Receipt, *ReceiptC
 		cov.VMResults++
 		cov.Outcomes[r.Result]++
 	}
+	// Preserve the original ownership and equality checks before checking
+	// committed storage. Do not merge any supplement until they pass.
 	for id, extra := range f.Receipts {
 		out, ok := vm[id]
 		if !ok {
 			return nil, nil, fmt.Errorf("replay: inline receipt %s absent from bulk VM set", id)
 		}
-		writes := extra.StorageWrites
 		extra.StorageWrites = nil
 		if !reflect.DeepEqual(extra, Receipt{}) && !reflect.DeepEqual(extra, out) {
 			return nil, nil, fmt.Errorf("replay: inline receipt contradicts bulk oracle for %s", id)
 		}
-		out.StorageWrites = writes
-		vm[id] = out
+	}
+	// These receipts were validated in block order. Report the first
+	// inconsistent committed write set in that order, not map order.
+	for i, entry := range f.blockInfos {
+		extra, ok := f.Receipts[entry.ID]
+		if !ok {
+			continue
+		}
+		out := vm[entry.ID]
+		if out.Result != "SUCCESS" && len(extra.StorageWrites) != 0 {
+			return nil, nil, fmt.Errorf("replay: nonempty committed storage contradicts failed VM result %s at block %d transaction %d",
+				out.Result, f.Block.Number, i)
+		}
+		out.StorageWrites = cloneArchivedWrites(extra.StorageWrites)
+		vm[entry.ID] = out
 	}
 	return vm, cov, nil
 }

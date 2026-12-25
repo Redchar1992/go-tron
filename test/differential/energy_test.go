@@ -7,6 +7,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/Redchar1992/go-tron/internal/actuator"
+	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/node"
@@ -96,6 +97,15 @@ func triggerTx(t *testing.T, owner, contract, data []byte) *core.Transaction {
 	}}
 }
 
+// timeContractTx sets the window before the synthetic transaction is included in
+// a block. Use the actual parent, not the child header or a wall clock.
+func timeContractTx(tx *core.Transaction, parent *core.Block) *core.Transaction {
+	parentMS := parent.GetBlockHeader().GetRawData().GetTimestamp()
+	tx.RawData.Timestamp = parentMS
+	tx.RawData.Expiration = parentMS + 60_000
+	return tx
+}
+
 // mkBlock builds a valid core.Block: the header txTrieRoot is the root computed from txs
 // (so Manager.validateBlock passes) and parent links to the given id.
 func mkBlock(t *testing.T, num int64, parent []byte, txs []*core.Transaction) *core.Block {
@@ -123,13 +133,24 @@ func mkBlock(t *testing.T, num int64, parent []byte, txs []*core.Transaction) *c
 // only for mid-chain real-block replay (M3.5c).
 func TestContractReplayEnergyReceipt(t *testing.T) {
 	owner := addr21(0x11)
-	m := node.NewManager(db.NewDatabase(db.NewMemKV()), 0)
+	store := db.NewDatabase(db.NewMemKV())
+	m := node.NewManager(store, 0)
 	if err := m.State().Accounts.Put(&core.Account{Address: owner, Balance: 1_000_000_000_000}); err != nil {
 		t.Fatal(err)
 	}
 
 	byBlock := map[int64][]*actuator.Receipt{}
 	m.SetReceiptSink(func(num int64, rs []*actuator.Receipt) { byBlock[num] = rs })
+	var feeBatches int
+	m.SetFeeReceiptSink(func(_ int64, _ []bandwidth.Receipt) { feeBatches++ })
+	rejectWithoutReceipts := func(b *core.Block, reason string) {
+		t.Helper()
+		vmBefore, feeBefore := len(byBlock), feeBatches
+		requireRejectedReplayBlock(t, store, m, b, reason)
+		if len(byBlock) != vmBefore || feeBatches != feeBefore {
+			t.Fatal("rejected block published VM or fee receipts")
+		}
+	}
 
 	root := mkBlock(t, 0, nil, nil)
 	if err := m.Start(root); err != nil {
@@ -139,7 +160,10 @@ func TestContractReplayEnergyReceipt(t *testing.T) {
 
 	// Block 1: deploy a contract whose runtime stores 42 at slot 0 on trigger.
 	runtime := []byte{0x60, 0x2a, 0x60, 0x00, 0x55, 0x00} // PUSH1 42; PUSH1 0; SSTORE; STOP
-	b1 := mkBlock(t, 1, rootID, []*core.Transaction{createTx(t, owner, deployer(runtime))})
+	rejectWithoutReceipts(mkBlock(t, 1, rootID, []*core.Transaction{createTx(t, owner, deployer(runtime))}),
+		"block 1 tx 0: transaction expiration 0 outside parent window")
+	deploy := timeContractTx(createTx(t, owner, deployer(runtime)), root)
+	b1 := mkBlock(t, 1, rootID, []*core.Transaction{deploy})
 	if err := m.PushBlock(b1); err != nil {
 		t.Fatalf("deploy block: %v", err)
 	}
@@ -158,9 +182,21 @@ func TestContractReplayEnergyReceipt(t *testing.T) {
 	// Block 2: trigger the deployed contract. The Manager's own stores carry the contract
 	// from block 1 (via the still-open revoking sessions).
 	b1ID := m.Head().ID
-	b2 := mkBlock(t, 2, b1ID, []*core.Transaction{triggerTx(t, owner, addr, nil)})
+	trigger := timeContractTx(triggerTx(t, owner, addr, nil), b1)
+	expired := timeContractTx(triggerTx(t, owner, addr, nil), b1)
+	expired.RawData.Expiration = expired.RawData.Timestamp // equal to parent, outside the window
+	rejectWithoutReceipts(mkBlock(t, 2, b1ID, []*core.Transaction{trigger, expired}),
+		"block 2 tx 1: transaction expiration 3000 outside parent window")
+	// The first trigger in the rejected block would have executed SSTORE.
+	if v, present, err := m.State().Storage.Get(addr, [32]byte{}); err != nil || present {
+		t.Fatalf("rejected trigger left slot 0: %x present=%v err=%v", v, present, err)
+	}
+	b2 := mkBlock(t, 2, b1ID, []*core.Transaction{trigger})
 	if err := m.PushBlock(b2); err != nil {
 		t.Fatalf("trigger block: %v", err)
+	}
+	if len(byBlock[2]) != 1 {
+		t.Fatalf("trigger receipts = %d, want 1", len(byBlock[2]))
 	}
 	rec := byBlock[2][0]
 	if rec.Reverted {
@@ -196,4 +232,7 @@ func TestContractReplayEnergyReceipt(t *testing.T) {
 	if v, present, _ := m.State().Storage.Get(addr, [32]byte{}); !present || v[31] != 0x2a {
 		t.Fatalf("slot 0 = %x present=%v, want ...2a", v, present)
 	}
+	t.Logf("deploy expiry=%d trigger expiry=%d head=%x code=%x slot0=42 totalEnergy=%d energyFee=%d",
+		deploy.GetRawData().GetExpiration(), trigger.GetRawData().GetExpiration(), m.Head().ID, stored,
+		rec.Energy.EnergyUsageTotal, rec.Energy.EnergyFee)
 }

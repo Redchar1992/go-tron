@@ -36,9 +36,11 @@ import (
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/consensus"
+	"github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/genesis"
 	"github.com/Redchar1992/go-tron/internal/khaos"
+	"github.com/Redchar1992/go-tron/internal/merkle"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/state"
 )
@@ -58,8 +60,10 @@ type Manager struct {
 	db             *db.Database
 	state          *state.State
 	khaos          *khaos.KhaosDB
-	applied        []appliedRef // head branch above the committed base; aligned with db sessions
-	lenient        bool         // replay-provisioning: auto-fund missing TransferContract owners
+	vmGenesisID    [block.HashLen]byte // block zero survives Khaos pruning; never the current head
+	vmSnapshotID   [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
+	applied        []appliedRef        // head branch above the committed base; aligned with db sessions
+	lenient        bool                // replay-provisioning: auto-fund missing TransferContract owners
 	receiptSink    func(blockNum int64, receipts []*actuator.Receipt)
 	feeSink        func(blockNum int64, receipts []bandwidth.Receipt)
 	settlementSink func(*CheckpointSettlement)
@@ -306,6 +310,7 @@ func (m *Manager) BlockByNumber(number int64) (*core.Block, error) {
 	m.chainMu.RLock()
 	defer m.chainMu.RUnlock()
 	current := m.headUnsafe()
+	checkedHistory := false
 	for current != nil {
 		if current.Block == nil {
 			return nil, errors.New("manager: retained block is nil")
@@ -320,22 +325,11 @@ func (m *Manager) BlockByNumber(number int64) (*core.Block, error) {
 			current = current.Parent
 			continue
 		}
-		currentBlock, err := m.historicalParentUnsafe(current.Block)
+		parent, err := m.historicalQueryParentUnsafe(current, checkedHistory)
 		if err != nil {
-			break
+			return nil, err
 		}
-		if currentBlock == nil {
-			break
-		}
-		if block.Number(currentBlock) >= current.Num {
-			break
-		}
-		if block.Number(currentBlock) == number {
-			return proto.Clone(currentBlock).(*core.Block), nil
-		}
-		// Continue from the durable parent using a synthetic Khaos node. This keeps the
-		// traversal detached from the in-memory fork tree while preserving the same checks.
-		current = &khaos.KBlock{Block: currentBlock, Num: block.Number(currentBlock)}
+		current, checkedHistory = parent, true
 	}
 	return nil, fmt.Errorf("manager: block number %d not retained", number)
 }
@@ -434,13 +428,26 @@ func (m *Manager) PushTransaction(tx *core.Transaction) ([]byte, error) {
 // Run only after submission validation and under the chain lock. The same fee
 // debit/ledger checks as block execution run here without publishing state or receipts.
 func (m *Manager) preExecuteTransaction(tx *core.Transaction, blk actuator.BlockContext) error {
+	_, err := m.simulateTransaction(tx, blk)
+	return err
+}
+
+// Return the VM observations to the caller, never to the accepted-block sinks.
+// The session (including any fee debits) is revoked before they can be inspected.
+func (m *Manager) simulateTransaction(tx *core.Transaction, blk actuator.BlockContext) ([]*actuator.Receipt, error) {
+	// The pending caller proposes the next block on the locked local head.
+	// Do not accept a lookup supplied by a caller or reuse another session's view.
+	blk.AncestorID = nil
+	if parent := m.headUnsafe(); parent != nil {
+		blk.AncestorID = m.vmAncestors(blk.Number, parent.ID)
+	}
 	// A simulation may reject a known inclusion, but never reserves the ID.
 	if m.usesLocalTxIndex() {
 		if err := m.requireLocalTxIndex(m.headUnsafe()); err != nil {
-			return err
+			return nil, err
 		}
 		if err := m.state.RequireUnseenTransaction(actuator.TxID(tx)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	m.db.BuildSession()
@@ -450,25 +457,25 @@ func (m *Manager) preExecuteTransaction(tx *core.Transaction, blk actuator.Block
 		var err error
 		ledger, err = openFeeLedger(m.state.Properties, m.checkpointAdmission)
 		if err != nil {
-			return fmt.Errorf("manager: transaction fee ledger: %w", err)
+			return nil, fmt.Errorf("manager: transaction fee ledger: %w", err)
 		}
 		if _, err := m.applyTransactionFeeFor(tx, ledger, bandwidth.ResultPending); err != nil {
-			return fmt.Errorf("manager: transaction %w", err)
+			return nil, fmt.Errorf("manager: transaction %w", err)
 		}
 	}
-	res, err := actuator.Apply(m.state, tx, blk)
+	res, err := m.applyWithVMContext(tx, blk)
 	if err != nil {
-		return fmt.Errorf("manager: transaction validation: %w", err)
+		return nil, fmt.Errorf("manager: transaction validation: %w", err)
 	}
 	if res.Unhandled > 0 && !m.lenient {
-		return fmt.Errorf("manager: transaction contains %d unsupported contract(s)", res.Unhandled)
+		return nil, fmt.Errorf("manager: transaction contains %d unsupported contract(s)", res.Unhandled)
 	}
 	for _, vm := range res.Receipts {
 		if err := ledger.energy(vm.Energy.EnergyFee); err != nil {
-			return fmt.Errorf("manager: transaction energy fee ledger: %w", err)
+			return nil, fmt.Errorf("manager: transaction energy fee ledger: %w", err)
 		}
 	}
-	return nil
+	return res.Receipts, nil
 }
 
 // PendingTransactions returns a deterministic tx-id-sorted snapshot for block production.
@@ -552,6 +559,7 @@ func (m *Manager) TransactionByID(id []byte) (*core.Transaction, *core.Block, er
 		return nil, nil, fmt.Errorf("manager: transaction id must be %d bytes", block.HashLen)
 	}
 	current := m.headUnsafe()
+	checkedHistory := false
 	for current != nil {
 		if current.Block == nil {
 			break
@@ -566,22 +574,34 @@ func (m *Manager) TransactionByID(id []byte) (*core.Transaction, *core.Block, er
 			current = current.Parent
 			continue
 		}
-		parent, err := m.historicalParentUnsafe(current.Block)
-		if err != nil || parent == nil {
-			break
+		parent, err := m.historicalQueryParentUnsafe(current, checkedHistory)
+		if err != nil {
+			return nil, nil, err
 		}
-		current = &khaos.KBlock{Block: parent, Num: block.Number(parent)}
+		current, checkedHistory = parent, true
 	}
 	return nil, nil, fmt.Errorf("manager: transaction %x not retained", id)
 }
+
+var errInvalidRetainedReceipt = errors.New("manager: invalid retained transaction receipt")
 
 // TransactionInfoByID returns the retained block location and canonical transaction result
 // fields. Execution receipts are populated as the durable receipt index grows; this bounded
 // implementation still reports the on-chain transaction result embedded in the transaction.
 func (m *Manager) TransactionInfoByID(id []byte) (*core.TransactionInfo, error) {
+	info, _, err := m.TransactionInfoWithHeaderByID(id)
+	return info, err
+}
+
+// TransactionInfoWithHeaderByID also returns the raw containing header from
+// the same detached lookup, for readers that check location and chain identity.
+func (m *Manager) TransactionInfoWithHeaderByID(id []byte) (*core.TransactionInfo, *core.BlockHeaderRaw, error) {
 	tx, containing, err := m.TransactionByID(id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if !matchesRetainedReceiptBlock(tx, containing, id) {
+		return nil, nil, errInvalidRetainedReceipt
 	}
 	head := containing.GetBlockHeader().GetRawData()
 	info := &core.TransactionInfo{
@@ -594,20 +614,89 @@ func (m *Manager) TransactionInfoByID(id []byte) (*core.TransactionInfo, error) 
 		if result == nil {
 			continue
 		}
-		if result.GetFee() > info.Fee {
-			info.Fee = result.GetFee()
+		fee := result.GetFee()
+		if fee < 0 {
+			return nil, nil, errInvalidRetainedReceipt
 		}
-		if result.GetContractRet() != core.Transaction_Result_DEFAULT {
-			if info.Receipt == nil {
-				info.Receipt = &core.ResourceReceipt{}
-			}
-			info.Receipt.Result = result.GetContractRet()
-			if result.GetContractRet() != core.Transaction_Result_SUCCESS {
-				info.Result = core.TransactionInfo_FAILED
-			}
+		if fee > info.Fee {
+			info.Fee = fee
+		}
+		switch result.GetRet() {
+		case core.Transaction_Result_SUCESS:
+			// This protobuf default is not execution evidence.
+		case core.Transaction_Result_FAILED:
+			info.Result = core.TransactionInfo_FAILED
+		default:
+			return nil, nil, errInvalidRetainedReceipt
+		}
+		outcome := result.GetContractRet()
+		if outcome == core.Transaction_Result_DEFAULT {
+			continue
+		}
+		if _, known := core.Transaction_ResultContractResult_name[int32(outcome)]; !known ||
+			outcome == core.Transaction_Result_UNKNOWN {
+			return nil, nil, errInvalidRetainedReceipt
+		}
+		if info.Receipt == nil {
+			info.Receipt = &core.ResourceReceipt{Result: outcome}
+		} else if info.Receipt.Result != outcome {
+			// One projected receipt cannot represent conflicting results.
+			return nil, nil, errInvalidRetainedReceipt
+		}
+		if outcome != core.Transaction_Result_SUCCESS {
+			info.Result = core.TransactionInfo_FAILED
 		}
 	}
-	return info, nil
+	if info.Result == core.TransactionInfo_FAILED && info.GetReceipt().GetResult() == core.Transaction_Result_SUCCESS {
+		return nil, nil, errInvalidRetainedReceipt
+	}
+	return info, head, nil
+}
+
+// Bind the projected result to a unique transaction in the same detached
+// containing block. This checks only its retained content, not inclusion or
+// finality on the network.
+func matchesRetainedReceiptBlock(tx *core.Transaction, containing *core.Block, id []byte) bool {
+	root := containing.GetBlockHeader().GetRawData().GetTxTrieRoot()
+	rows := containing.GetTransactions()
+	if len(root) != block.HashLen || len(rows) == 0 || tx.GetRawData() == nil {
+		return false
+	}
+	leaves := make([][]byte, len(rows))
+	seen := make(map[[block.HashLen]byte]struct{}, len(rows))
+	found := false
+	var decoded core.Transaction
+	for i, member := range rows {
+		if member.GetRawData() == nil {
+			return false
+		}
+		for _, result := range member.GetRet() {
+			// Like the API's transaction lookup, don't guess the original
+			// ordering of map entries in a decoded transaction.
+			if len(result.GetCancelUnfreezeV2Amount()) > 1 {
+				return false
+			}
+		}
+		wire, err := proto.Marshal(member)
+		if err != nil || proto.Unmarshal(wire, &decoded) != nil || !proto.Equal(member, &decoded) {
+			return false
+		}
+		memberID := [block.HashLen]byte(actuator.TxID(member))
+		if _, duplicate := seen[memberID]; duplicate {
+			return false
+		}
+		seen[memberID] = struct{}{}
+		if bytes.Equal(memberID[:], id) {
+			if !proto.Equal(member, tx) {
+				return false
+			}
+			found = true
+		}
+		// Use the same full-message leaf and order as block.CalcTxTrieRoot.
+		// wire is a verified encoding of the snapshot, not archival bytes.
+		leaves[i] = crypto.Sha256(wire)
+	}
+	return found && bytes.Equal(root, merkle.Root(leaves))
 }
 
 // ChainFrom returns a bounded ancestor-first batch ending at id for the block-sync
@@ -706,7 +795,7 @@ func (m *Manager) CommitAppliedWithHeadAndMutations(head *core.Block, extra []db
 func (m *Manager) Start(root *core.Block) error {
 	m.chainMu.Lock()
 	defer m.chainMu.Unlock()
-	if err := m.khaos.Start(root); err != nil {
+	if err := m.seedVMRoot(root, nil); err != nil {
 		return fmt.Errorf("manager: seed khaos: %w", err)
 	}
 	return m.finishStart(root)
@@ -730,7 +819,7 @@ func (m *Manager) RestoreCanonical(blocks []*core.Block) error {
 func (m *Manager) restoreCommitted(root *core.Block, blocks []*core.Block) error {
 	m.chainMu.Lock()
 	defer m.chainMu.Unlock()
-	if err := m.khaos.Start(root); err != nil {
+	if err := m.seedVMRoot(root, nil); err != nil {
 		return err
 	}
 	return m.restoreCanonicalUnsafe(blocks)
@@ -759,8 +848,14 @@ func (m *Manager) restoreCanonicalUnsafe(blocks []*core.Block) error {
 func (m *Manager) StartAt(root *core.Block, id []byte) error {
 	m.chainMu.Lock()
 	defer m.chainMu.Unlock()
-	if err := m.khaos.StartWithID(root, id); err != nil {
+	if len(id) != block.HashLen {
+		return fmt.Errorf("manager: expected %d-byte snapshot ID", block.HashLen)
+	}
+	if err := m.seedVMRoot(root, id); err != nil {
 		return fmt.Errorf("manager: seed khaos snapshot: %w", err)
+	}
+	if block.Number(root) > 0 {
+		m.vmSnapshotID = [block.HashLen]byte(id)
 	}
 	return m.finishStart(root)
 }
@@ -892,17 +987,22 @@ func (m *Manager) runMaintenanceUnsafe() error {
 func (m *Manager) InitGenesis(cfg *genesis.Config) error {
 	m.chainMu.Lock()
 	defer m.chainMu.Unlock()
-	if m.db.Depth() != 0 {
+	if cfg == nil || cfg.Number != 0 {
+		return errors.New("manager: genesis block zero required")
+	}
+	if m.db.Depth() != 0 || m.headUnsafe() != nil {
 		return errors.New("manager: InitGenesis must run on a fresh database")
 	}
-	if err := cfg.Load(m.state); err != nil {
-		return fmt.Errorf("manager: load genesis state: %w", err)
-	}
+	// Resolve the local identity before materializing any allocation. A
+	// malformed genesis header must leave a fresh ledger empty for retry.
 	gb, err := cfg.Block()
 	if err != nil {
 		return fmt.Errorf("manager: build genesis block: %w", err)
 	}
-	if err := m.khaos.Start(gb); err != nil {
+	if err := cfg.Load(m.state); err != nil {
+		return fmt.Errorf("manager: load genesis state: %w", err)
+	}
+	if err := m.seedVMRoot(gb, nil); err != nil {
 		return fmt.Errorf("manager: seed khaos: %w", err)
 	}
 	return m.finishStart(gb)
@@ -1000,11 +1100,12 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 	}
 	hdr := b.GetBlockHeader().GetRawData()
 	blk := actuator.BlockContext{
-		Number:    hdr.GetNumber(),
-		Timestamp: hdr.GetTimestamp(),
-		Witness:   hdr.GetWitnessAddress(),
-		Version:   hdr.GetVersion(),
-		Provider:  m.stateProvider,
+		Number:     hdr.GetNumber(),
+		Timestamp:  hdr.GetTimestamp(),
+		Witness:    hdr.GetWitnessAddress(),
+		Version:    hdr.GetVersion(),
+		Provider:   m.stateProvider,
+		AncestorID: m.vmAncestors(hdr.GetNumber(), hdr.GetParentHash()),
 	}
 	var receipts []*actuator.Receipt
 	var feeReceipts []bandwidth.Receipt
@@ -1112,7 +1213,7 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 				feeReceipts = append(feeReceipts, *charge)
 			}
 		}
-		res, err := actuator.Apply(m.state, tx, blk)
+		res, err := m.applyWithVMContext(tx, blk)
 		if err != nil {
 			return fmt.Errorf("manager: block %d tx %d: %w", block.Number(b), i, err)
 		}

@@ -81,41 +81,152 @@ def companion(fixture, suffix, pin):
     return decode(raw)
 
 
+_STORAGE_JSON_ESCAPES = str.maketrans({
+    "&": r"\u0026", "<": r"\u003c", ">": r"\u003e",
+    "\u2028": r"\u2028", "\u2029": r"\u2029",
+})
+
+
+def _encode_storage_obligation(tx, writes, invalid):
+    check(writes is None or (
+        isinstance(writes, dict) and all(
+            isinstance(slots, dict) and slots and all(isinstance(value, str) for value in slots.values())
+            for slots in writes.values()
+        )
+    ), invalid)
+    # Match Go's json.Marshal: field order is txID, writes, map keys are
+    # sorted, and valid Unicode is preserved except for its default escapes.
+    row = json.dumps(dict(txID=tx, writes=writes), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    try:
+        return row.translate(_STORAGE_JSON_ESCAPES).encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(invalid) from None
+
+
+def _vm_receipt_result(tx, row, receipt, where):
+    def need(condition, reason):
+        check(condition, f"checkpoint VM outcome: {reason} {where}")
+
+    need(isinstance(receipt, dict), "invalid receipt object")
+    result = receipt.get("result", "")
+    need(isinstance(result, str), "invalid receipt.result")
+    if result == "":
+        return result  # A native tx's block ret is not evidence of a VM result.
+    need(result != "DEFAULT", "DEFAULT receipt.result")
+
+    ret = tx.get("ret")
+    need(isinstance(ret, list) and len(ret) == 1 and isinstance(ret[0], dict), "expected one block ret object")
+    contract_ret = ret[0].get("contractRet")
+    need(isinstance(contract_ret, str), "invalid contractRet")
+    need(contract_ret == result, "contractRet disagrees with receipt.result")
+
+    # TransactionInfo's overall enum is separate from the VM result and
+    # from the block ret's other enum. The protocol spells success SUCESS.
+    overall = row.get("result", "")
+    need(isinstance(overall, str), "invalid TransactionInfo.result")
+    need(overall in ("", "SUCESS") if result == "SUCCESS" else overall == "FAILED",
+         "TransactionInfo.result contradicts receipt.result")
+    return result
+
+
+def _check_receipt_billing(row, receipt, where):
+    # Field order is deliberate. Absent measurements are not implicit zero.
+    resource_fields = ("net_usage", "net_fee", "energy_fee", "energy_usage", "origin_energy_usage",
+                       "energy_usage_total", "energy_penalty_total")
+    for obj, fields in ((row, ("fee",)), (receipt, resource_fields)):
+        for field in fields:
+            if field not in obj:
+                continue
+            value = obj[field]
+            check(type(value) is int, f"checkpoint billing: {field} must be a JSON integer {where}")
+            check(0 <= value <= (1 << 63) - 1,
+                  f"checkpoint billing: {field} outside nonnegative int64 range {where}")
+
+
 def obligations(fixture, source, target):
     """Compute required comparisons in body order independently of the Go report."""
     rows = companion(fixture, "receipts", target["receiptArchiveSHA256"])
     ids = target["txIDs"]
     check(isinstance(rows, list) and len(rows) == len(ids), "incomplete receipt archive")
     gaps, measured, outcomes = [], [], Counter()
-    storage = dict(withWrites=0, empty=0, unknown=0, words=0, sha256=source["checkpointStorageSHA256"])
-    for tx, row in zip(ids, rows):
-        require(row, id=tx, blockNumber=target["child"]["number"], blockTimeStamp=target["child"]["timestamp"])
-        receipt = row["receipt"]
-        check(isinstance(receipt, dict), f"missing receipt for {tx}")
-        if not receipt.get("result"):
+    storage = dict(withWrites=0, empty=0, unknown=0, words=0)
+    storage_rows = []
+    first_failed_storage = None
+    first_energy_excess = None
+    height = target["child"]["number"]
+    txs = source["block"]["transactions"]
+    supplements = source.get("receipts", {})
+    for i, (tx, row) in enumerate(zip(ids, rows)):
+        require(row, id=tx, blockNumber=height, blockTimeStamp=target["child"]["timestamp"])
+        receipt = row.get("receipt")
+        where = f"at block {height} transaction {i}"
+        result = _vm_receipt_result(txs[i], row, receipt, where)
+        _check_receipt_billing(row, receipt, where)
+        if not result:
             continue
-        outcomes[receipt["result"]] += 1
-        writes = source.get("receipts", {}).get(tx, {}).get("storageWrites")
+        outcomes[result] += 1
+        invalid = f"invalid storage supplement {where}"
+        supplement = supplements.get(tx, {}) if isinstance(supplements, dict) else None
+        check(isinstance(supplement, dict), invalid)
+        writes = supplement.get("storageWrites")
+        storage_rows.append(_encode_storage_obligation(tx, writes, invalid))
+        if first_failed_storage is None and result != "SUCCESS" and writes:
+            first_failed_storage = (i, result)
         if writes is None:
             gaps.append(tx + ":storage")
             storage["unknown"] += 1
         else:
-            check(isinstance(writes, dict), "invalid storage supplement")
             storage["withWrites" if writes else "empty"] += 1
             storage["words"] += sum(len(slots) for slots in writes.values())
         total, penalty = receipt.get("energy_usage_total"), receipt.get("energy_penalty_total")
+        if penalty is not None:
+            check(total is not None, f"checkpoint billing: energy_penalty_total requires energy_usage_total {where}")
+            check(penalty <= total, f"checkpoint billing: energy_penalty_total exceeds energy_usage_total {where}")
+        if total is not None and first_energy_excess is None:
+            remaining = total
+            for field in ("energy_usage", "origin_energy_usage"):
+                if field not in receipt:
+                    continue
+                usage = receipt[field]
+                if usage > remaining:
+                    first_energy_excess = i
+                    break
+                remaining -= usage
         if total is None:
             gaps.append(tx + ":energy")
         if penalty is None:
             gaps.append(tx + ":energyPenaltyTotal")
         if total is not None and penalty is not None:
-            check(type(total) is int and type(penalty) is int and 0 <= penalty <= total, "invalid energy")
             measured.append(dict(txID=tx, vmTotal=total, receiptTotal=total,
                                  vmPenalty=penalty, receiptPenalty=penalty))
     vm = sum(outcomes.values())
     check(vm >= 208 and 0 < outcomes["SUCCESS"] < vm, "insufficient or one-sided VM cohort")
+    # Keep earlier identity, receipt and write-shape diagnostics. Once
+    # those checks pass, report the first contradiction in block order.
+    if first_failed_storage is not None:
+        position, result = first_failed_storage
+        # Report protocol labels, not arbitrary input text used as a result.
+        if result not in (
+            "REVERT", "BAD_JUMP_DESTINATION", "OUT_OF_MEMORY", "PRECOMPILED_CONTRACT",
+            "STACK_TOO_SMALL", "STACK_TOO_LARGE", "ILLEGAL_OPERATION", "STACK_OVERFLOW",
+            "OUT_OF_ENERGY", "OUT_OF_TIME", "JVM_STACK_OVER_FLOW", "UNKNOWN", "TRANSFER_FAILED", "INVALID_CODE",
+        ):
+            result = "unrecognized"
+        raise ValueError(f"nonempty committed storage contradicts failed VM result {result} "
+                         f"at block {height} transaction {position}")
+    storage["sha256"] = digest(b"[" + b",".join(storage_rows) + b"]")
+    check(source.get("checkpointStorageSHA256") == storage["sha256"],
+          f"storage commitment mismatch for fixture at block {height}")
+    oracle = target.get("receiptOracle")
+    declared = oracle.get("checkpointStorage") if isinstance(oracle, dict) else None
+    check(isinstance(declared, dict) and declared.get("sha256") == storage["sha256"],
+          f"storage commitment mismatch for target at block {height}")
     require(target, receiptOracle=dict(transactions=len(ids), vmResults=vm, outcomes=dict(outcomes),
                                        checkpointStorage=storage))
+    # Do not mask the existing receipt and storage diagnostics.
+    if first_energy_excess is not None:
+        raise ValueError("checkpoint energy lower bound: known usage exceeds energy_usage_total "
+                         f"at block {height} transaction {first_energy_excess}")
     return gaps, measured
 
 

@@ -10,6 +10,7 @@ var (
 	// ErrInvalidOpcode is returned when the interpreter meets a byte that is not a
 	// defined (M3.0-supported) operation.
 	ErrInvalidOpcode = errors.New("tvm: invalid opcode")
+	errMissingPrice  = errors.New("tvm: missing ENERGY_FEE source")
 	// ErrBadJumpDest is returned when JUMP/JUMPI targets a non-JUMPDEST position.
 	ErrBadJumpDest = errors.New("tvm: bad jump destination")
 	// ErrMemoryOverflow is returned when an access would exceed the 3 MB memory limit.
@@ -42,9 +43,9 @@ type VMConfig struct {
 	// is committee-proposal driven; the node maps proposal state -> these flags.
 	AllowTransferTrc10  bool // CALLTOKEN, TOKENBALANCE, CALLTOKENVALUE, CALLTOKENID
 	AllowConstantinople bool // SHL, SHR, SAR, CREATE2, EXTCODEHASH
-	AllowSolidity059    bool // ISCONTRACT
+	AllowSolidity059    bool // precompile preset; native ISCONTRACT uses a separate state reader
 	AllowIstanbul       bool // CHAINID, SELFBALANCE
-	AllowLondon         bool // BASEFEE (not yet implemented)
+	AllowLondon         bool // BASEFEE diagnostic preset; native execution reads the proposal
 	AllowShanghai       bool // PUSH0 (proposal parameter 76)
 
 	// AllowShieldedTRC20Transaction gates the shielded-TRC-20 precompiles (0x1000001..4).
@@ -64,15 +65,16 @@ type VMConfig struct {
 
 // interpreter executes a single contract frame within an EVM.
 type interpreter struct {
-	evm      *EVM
-	cfg      VMConfig
-	block    BlockContext
-	meter    *energyMeter
-	table    *[256]*operation
-	dests    []bool // valid JUMPDEST bitmap for the current code
-	readOnly bool   // STATICCALL context: state-mutating ops fault
-	penalty  uint64
-	usage    map[string]uint64 // successful children only; discarded on revert/fault
+	evm       *EVM
+	cfg       VMConfig
+	block     BlockContext
+	meter     *energyMeter
+	table     *[256]*operation
+	dests     []bool // valid JUMPDEST bitmap for the current code
+	readOnly  bool   // STATICCALL context: state-mutating ops fault
+	transient *transientFrame
+	penalty   uint64
+	usage     map[string]uint64 // successful children only; discarded on revert/fault
 }
 
 // scope is the mutable per-frame execution state.
@@ -85,6 +87,156 @@ type scope struct {
 	ret        []byte
 	reverted   bool
 	returnData []byte // last nested call's RETURN/REVERT payload (RETURNDATASIZE/COPY)
+}
+
+// Optional native inputs for ISCONTRACT, not a block-version preset or a
+// requirement for other StateDB implementations or instructions.
+type isContractSource interface {
+	TVMSolidity059(pc int) (bool, error)
+	TVMIsContract(addr []byte, pc int) (bool, error)
+}
+
+type extCodeHashSource interface {
+	TVMExtCodeHashEnabled(pc int) (bool, error)
+	TVMExtCodeHash(addr []byte, pc int) ([32]byte, error)
+}
+
+// Consult transaction-local proposals only for the executed instruction.
+// Standalone worlds retain their config and injected word. Never modify
+// the shared operation table or enable unrelated version-dependent costs.
+func (in *interpreter) checkGate(op OpCode, o *operation, pc int) error {
+	if op == EXTCODEHASH {
+		if src, ok := in.evm.state.(extCodeHashSource); ok {
+			active, err := src.TVMExtCodeHashEnabled(pc)
+			if err != nil {
+				return err
+			}
+			if !active {
+				return ErrInvalidOpcode
+			}
+			return nil
+		}
+	}
+	if op == SHL || op == SHR || op == SAR {
+		if src, ok := in.evm.state.(interface {
+			TVMShift(OpCode, int) (bool, error)
+		}); ok {
+			active, err := src.TVMShift(op, pc)
+			if err != nil {
+				return err
+			}
+			if !active {
+				return ErrInvalidOpcode
+			}
+			return nil
+		}
+		// Standalone diagnostic worlds still use the supplied preset below.
+	}
+	if op == ISCONTRACT {
+		if src, ok := in.evm.state.(isContractSource); ok {
+			active, err := src.TVMSolidity059(pc)
+			if err != nil {
+				return err
+			}
+			if active {
+				return nil
+			}
+		}
+		return ErrInvalidOpcode
+	}
+	if op == CLZ {
+		if src, ok := in.evm.state.(interface{ TVMCLZ(int) (bool, error) }); ok {
+			active, err := src.TVMCLZ(pc)
+			if err != nil {
+				return err
+			}
+			if active {
+				return nil
+			}
+		}
+		return ErrInvalidOpcode
+	}
+	if op == BLOBHASH || op == BLOBBASEFEE {
+		source, ok := in.evm.state.(interface {
+			TVMBlob(OpCode, int) (bool, error)
+		})
+		if !ok {
+			return ErrInvalidOpcode
+		}
+		active, err := source.TVMBlob(op, pc)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return ErrInvalidOpcode
+		}
+		return nil
+	}
+	if op == MCOPY || op == TLOAD || op == TSTORE {
+		var active bool
+		var err error
+		if op == MCOPY {
+			if src, ok := in.evm.state.(interface{ TVMMCopy(int) (bool, error) }); ok {
+				active, err = src.TVMMCopy(pc)
+			}
+		} else if src, ok := in.evm.state.(interface {
+			TVMTransient(OpCode, int) (bool, error)
+		}); ok {
+			active, err = src.TVMTransient(op, pc)
+		}
+		if err != nil {
+			return err
+		}
+		if !active {
+			return ErrInvalidOpcode
+		}
+		return nil
+	}
+	if op == BASEFEE {
+		if source, ok := in.evm.state.(priceSource); ok {
+			active, err := source.TVMLondon()
+			if err != nil {
+				return err
+			}
+			if !active {
+				return ErrInvalidOpcode
+			}
+			return nil
+		}
+	}
+	if op == CHAINID || op == SELFBALANCE {
+		if src, ok := in.evm.state.(interface {
+			TVMIstanbul(OpCode, int) (bool, error)
+		}); ok {
+			active, err := src.TVMIstanbul(op, pc)
+			if err != nil {
+				return err
+			}
+			if !active {
+				return ErrInvalidOpcode
+			}
+			if op == SELFBALANCE {
+				return nil // no genesis or chain-ID formatting inputs
+			}
+		}
+	}
+	if op == CHAINID {
+		if src, ok := in.evm.state.(interface{ TVMChainID() (*uint256.Int, error) }); ok {
+			word, err := src.TVMChainID()
+			if err != nil {
+				return err
+			}
+			if word == nil {
+				return ErrInvalidOpcode
+			}
+			in.block.ChainID = word
+			return nil
+		}
+	}
+	if !o.enabled(in.cfg) {
+		return ErrInvalidOpcode
+	}
+	return nil
 }
 
 // runFrame executes a single frame to completion and returns its result. REVERT is
@@ -102,9 +254,13 @@ func (in *interpreter) runFrame(sc *scope) *Result {
 	for !sc.stop && sc.pc < len(sc.contract.Code) {
 		op := OpCode(sc.contract.Code[sc.pc])
 		o := in.table[op]
-		if o == nil || (o.enabled != nil && !o.enabled(in.cfg)) {
-			// Unknown opcode, or one whose introducing hardfork is not active yet.
+		if o == nil {
 			return in.fail(sc, ErrInvalidOpcode)
+		}
+		if o.enabled != nil {
+			if err := in.checkGate(op, o, sc.pc); err != nil {
+				return in.fail(sc, err)
+			}
 		}
 		if sc.stack.Len() < o.pop {
 			return in.fail(sc, ErrStackUnderflow)

@@ -1,12 +1,17 @@
 package actuator
 
 import (
+	"bytes"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
 	"sort"
 
 	"github.com/holiman/uint256"
 
 	"github.com/Redchar1992/go-tron/internal/crypto"
+	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/state"
 )
@@ -30,10 +35,16 @@ import (
 // StateProvider (the historical-state oracle). A nil provider means genesis-contiguous
 // replay, where all state is built by the replay itself.
 type vmStateDB struct {
-	st       *state.State
-	provider StateProvider
-	dirty    map[string]*vmAccount
-	snaps    []map[string]*vmAccount
+	st              *state.State
+	provider        StateProvider
+	dirty           map[string]*vmAccount
+	codeHashUpdates map[string]*core.SmartContract // immutable staged EXTCODEHASH updates
+	snaps           []vmSnapshot
+}
+
+type vmSnapshot struct {
+	accounts        map[string]*vmAccount
+	codeHashUpdates map[string]*core.SmartContract
 }
 
 // StateProvider supplies historical pre-state (balance, code, storage) for accounts that
@@ -58,10 +69,11 @@ type ContractMetadataProvider interface {
 // storage slots) are pulled lazily from the node stores; the *Dirty flags mark what Flush
 // must write back.
 type vmAccount struct {
-	balance uint256.Int
-	nonce   uint64
-	code    []byte
-	storage map[[32]byte][32]byte // loaded-clean AND written slots
+	balance    uint256.Int
+	balanceErr error // provenance of the opening balance, not of code or later credits
+	nonce      uint64
+	code       []byte
+	storage    map[[32]byte][32]byte // loaded-clean AND written slots
 	// originalStorage records the value observed on the first access to a slot.  It lets
 	// the receipt path expose a net storage delta without walking the backing store after
 	// execution (and without leaking writes from a reverted snapshot).
@@ -70,6 +82,7 @@ type vmAccount struct {
 	dirtySlot       map[[32]byte]bool // slots Flush must persist
 	balDirty        bool
 	codeDirty       bool
+	childMetadata   *core.SmartContract // immutable; staged with a nested CREATE's code
 	exists          bool
 }
 
@@ -79,11 +92,13 @@ func newVMStateDB(st *state.State, provider StateProvider) *vmStateDB {
 
 func (a *vmAccount) clone() *vmAccount {
 	c := &vmAccount{
-		balance:   a.balance, // uint256.Int is a [4]uint64 value — copied by assignment
-		nonce:     a.nonce,
-		balDirty:  a.balDirty,
-		codeDirty: a.codeDirty,
-		exists:    a.exists,
+		balance:       a.balance, // uint256.Int is a [4]uint64 value — copied by assignment
+		balanceErr:    a.balanceErr,
+		nonce:         a.nonce,
+		balDirty:      a.balDirty,
+		codeDirty:     a.codeDirty,
+		childMetadata: a.childMetadata,
+		exists:        a.exists,
 	}
 	if a.code != nil {
 		c.code = append([]byte(nil), a.code...)
@@ -120,13 +135,26 @@ func (s *vmStateDB) load(addr []byte) *vmAccount {
 		loadedSlot:      make(map[[32]byte]bool),
 		dirtySlot:       make(map[[32]byte]bool),
 	}
-	if acct, err := s.st.Accounts.Get(addr); err == nil {
+	acct, err := s.st.Accounts.Get(addr)
+	if err == nil {
 		a.balance.SetUint64(uint64(acct.GetBalance()))
 		a.exists = true
-	} else if s.provider != nil {
-		if bal, ok := s.provider.Balance(addr); ok {
-			a.balance.SetUint64(uint64(bal))
-			a.exists = true
+		if !bytes.Equal(acct.Address, addr) {
+			a.balanceErr = errors.New("account address mismatch")
+		}
+	} else {
+		// A code lookup also loads the account. Remember failures without
+		// making a balance observation compulsory for unrelated bytecode.
+		a.balanceErr = err
+		if s.provider != nil {
+			if bal, ok := s.provider.Balance(addr); ok {
+				a.balance.SetUint64(uint64(bal))
+				a.exists = true
+			}
+		}
+		if errors.Is(err, db.ErrNotFound) && !s.st.DB.IsCheckpointView() && (s.provider == nil || a.exists) {
+			// Local null account (zero), or a supplied historical balance.
+			a.balanceErr = nil
 		}
 	}
 	if code, err := s.st.Contracts.GetCode(addr); err == nil {
@@ -148,6 +176,12 @@ func (s *vmStateDB) Exist(addr []byte) bool { return s.load(addr).exists }
 // CreateAccount marks an (empty) account present at addr.
 func (s *vmStateDB) CreateAccount(addr []byte) {
 	a := s.load(addr)
+	if s.provider == nil && errors.Is(a.balanceErr, db.ErrNotFound) {
+		// A new constructor can start from proven absence. A diagnostic
+		// provider miss does not certify absence. Unknown or corrupt
+		// checkpoint points are not ErrNotFound.
+		a.balanceErr = nil
+	}
 	a.exists = true
 	a.balDirty = true // ensure a record is materialized on Flush
 }
@@ -155,6 +189,16 @@ func (s *vmStateDB) CreateAccount(addr []byte) {
 // GetBalance returns a copy of the account balance (zero if absent).
 func (s *vmStateDB) GetBalance(addr []byte) *uint256.Int {
 	return s.load(addr).balance.Clone()
+}
+
+// Read the working balance after value transfer, not the original row.
+// Propagate an unknown opening balance even if a parent catches the fault.
+func (s *vmExecutionState) TVMSelfBalance(addr []byte, pc int) (*uint256.Int, error) {
+	a := s.load(addr)
+	if a.balanceErr != nil {
+		return nil, s.failInput(fmt.Sprintf("SELFBALANCE pc=%d account=%x", pc, addr), a.balanceErr)
+	}
+	return a.balance.Clone(), nil
 }
 
 // AddBalance credits amount to addr.
@@ -189,6 +233,12 @@ func (s *vmStateDB) SetCode(addr []byte, code []byte) {
 	a.code = code
 	a.codeDirty = true
 	a.exists = true
+	// Ordinary code deposit supersedes its logical hash. In a checkpoint
+	// keep any refresh so Flush can reject this unsupported mixed write
+	// rather than discard the ABI obligation. Reversion restores both.
+	if !s.st.DB.IsCheckpointView() {
+		delete(s.codeHashUpdates, string(addr))
+	}
 }
 
 // GetCodeHash returns Keccak-256 of the code, or all-zero for an absent account.
@@ -304,7 +354,7 @@ func (s *vmStateDB) Snapshot() int {
 	for k, a := range s.dirty {
 		clone[k] = a.clone()
 	}
-	s.snaps = append(s.snaps, clone)
+	s.snaps = append(s.snaps, vmSnapshot{accounts: clone, codeHashUpdates: maps.Clone(s.codeHashUpdates)})
 	return len(s.snaps) - 1
 }
 
@@ -313,15 +363,41 @@ func (s *vmStateDB) RevertToSnapshot(id int) {
 	if id < 0 || id >= len(s.snaps) {
 		return
 	}
-	s.dirty = s.snaps[id]
+	s.dirty = s.snaps[id].accounts
+	s.codeHashUpdates = s.snaps[id].codeHashUpdates
 	s.snaps = s.snaps[:id]
 }
 
 // Flush persists the dirty layer to the node stores. It must be called inside the block's
 // open revoking session so the writes commit/revoke with the block. Balances are written
-// read-modify-write to preserve other Account fields; only dirty slots and changed code
-// are written.
+// read-modify-write to preserve other Account fields. Only dirty slots, changed
+// code and staged contract metadata are written.
 func (s *vmStateDB) Flush() error {
+	if len(s.codeHashUpdates) == 0 || !s.st.DB.IsCheckpointView() {
+		return s.flushDirty()
+	}
+	for addr := range s.codeHashUpdates {
+		if a := s.dirty[addr]; a != nil && a.codeDirty {
+			return errors.New("checkpoint: EXTCODEHASH ABI refresh combined with code deposit is not supported")
+		}
+	}
+	// A native ABI lookup belongs at commit, after all frame reversions.
+	// Stage this entire flush in the caller's revoking session; an error
+	// on a later ABI point cannot expose an earlier metadata-only write.
+	d := s.st.DB
+	if d.Depth() == 0 {
+		return errors.New("checkpoint EXTCODEHASH flush requires a revoking session")
+	}
+	d.BuildSession()
+	if err := s.flushDirty(); err != nil {
+		d.Revoke()
+		return err
+	}
+	_, err := d.Commit()
+	return err
+}
+
+func (s *vmStateDB) flushDirty() error {
 	for k, a := range s.dirty {
 		addr := []byte(k)
 		if a.balDirty {
@@ -341,6 +417,11 @@ func (s *vmStateDB) Flush() error {
 			if err := s.st.Contracts.PutCode(addr, a.code); err != nil {
 				return err
 			}
+			if a.childMetadata != nil {
+				if err := s.st.Contracts.PutMetadata(a.childMetadata); err != nil {
+					return err
+				}
+			}
 		}
 		for slot := range a.dirtySlot {
 			value := a.storage[slot]
@@ -355,6 +436,21 @@ func (s *vmStateDB) Flush() error {
 			if err := s.st.Storage.Put(addr, slot, value); err != nil {
 				return err
 			}
+		}
+	}
+	keys := make([]string, 0, len(s.codeHashUpdates))
+	for key := range s.codeHashUpdates {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		meta := s.codeHashUpdates[key]
+		put := s.st.Contracts.PutMetadata
+		if s.st.DB.IsCheckpointView() {
+			put = s.st.Contracts.PutCheckpointCodeHash
+		}
+		if err := put(meta); err != nil {
+			return fmt.Errorf("actuator: persist EXTCODEHASH metadata: %w", err)
 		}
 	}
 	return nil

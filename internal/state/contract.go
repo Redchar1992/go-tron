@@ -2,6 +2,7 @@ package state
 
 import (
 	"errors"
+	"fmt"
 
 	"google.golang.org/protobuf/proto"
 
@@ -13,6 +14,7 @@ var (
 	codePrefix    = []byte("c/")
 	storagePrefix = []byte("s/")
 	metaPrefix    = []byte("m/")
+	abiPrefix     = []byte("abi/")
 )
 
 // ContractStore persists deployed contract runtime code and SmartContract metadata, keyed
@@ -46,6 +48,46 @@ func (s *ContractStore) PutMetadata(meta *core.SmartContract) error {
 		return err
 	}
 	return s.db.Put(nsKey(metaPrefix, meta.GetContractAddress()), b)
+}
+
+// PutCheckpointCodeHash stages the native EXTCODEHASH refresh, not a deployment.
+// The caller owns a revoking session covering both the contract and ABI rows.
+func (s *ContractStore) PutCheckpointCodeHash(meta *core.SmartContract) error {
+	if !s.db.IsCheckpointView() || s.db.Depth() == 0 {
+		return errors.New("checkpoint code_hash write requires a revoking checkpoint session")
+	}
+	addr := meta.GetContractAddress()
+	if len(addr) != 21 || addr[0] != 0x41 || len(meta.GetCodeHash()) != 32 {
+		return errors.New("invalid checkpoint code_hash metadata")
+	}
+	abiKey := nsKey(abiPrefix, addr)
+	_, err := s.db.Get(abiKey)
+	missing := errors.Is(err, db.ErrNotFound)
+	if err != nil && !missing {
+		return fmt.Errorf("ABI point %x: %w", addr, err)
+	}
+	var sidecar []byte
+	if missing && meta.GetAbi() != nil {
+		sidecar, err = marshal.Marshal(meta.GetAbi())
+		if err != nil {
+			return fmt.Errorf("encode ABI %x: %w", addr, err)
+		}
+	}
+	// RepositoryImpl only creates a missing sidecar. ContractStore always
+	// strips the embedded ABI, leaving every other (including unknown) field.
+	native := proto.CloneOf(meta)
+	native.Abi = nil
+	raw, err := marshal.Marshal(native)
+	if err != nil {
+		return fmt.Errorf("encode refreshed contract %x: %w", addr, err)
+	}
+	if missing {
+		// Put(nil) is a present zero-byte row here, never a deletion.
+		if err := s.db.Put(abiKey, sidecar); err != nil {
+			return err
+		}
+	}
+	return s.db.Put(nsKey(metaPrefix, addr), raw)
 }
 
 // GetMetadata returns the deployment metadata for addr, or db.ErrNotFound when the contract

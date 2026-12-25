@@ -93,6 +93,13 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 		return ErrStaticStateChange
 	}
 
+	// OperationActions.exeCall expands the caller's output before entering
+	// the child. callArgsMem already bounded and charged this range. Even a
+	// fault with no returned bytes must leave it visible to MSIZE/RETURN.
+	if outSize != 0 {
+		sc.mem.resize(outOff + outSize)
+	}
+
 	available := in.meter.remaining()
 	childGas := evm.callEnergy(requested, available)
 
@@ -158,9 +165,10 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 	}
 
 	res := &Result{}
+	transient := transientFrame{parent: in.transient}
 	if len(child.Code) > 0 {
 		evm.depth++
-		res = evm.run(child, budget, in.readOnly || kind == kindStatic)
+		res = evm.run(child, budget, in.readOnly || kind == kindStatic, &transient)
 		evm.depth--
 	}
 	in.penalty += res.EnergyPenalty // ProgramResult.merge includes reverted/faulted children's penalties
@@ -179,6 +187,7 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 		}
 		return sc.stack.push(uint256.Int{})
 	}
+	transient.commit()
 	sc.returnData = res.Return
 	writeReturn(sc.mem, outOff, res.Return, outSize)
 	return sc.stack.push(*uint256.NewInt(1))
@@ -213,6 +222,16 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 	snap := evm.state.Snapshot()
 	logMark := len(evm.logs)
 	evm.state.CreateAccount(newAddr)
+	// Program.createContractImpl inherits the version of the executing
+	// program, not the block version or DELEGATECALL's storage owner.
+	if src, ok := evm.state.(interface {
+		TVMCreateVersion(codeAddr, sender, child []byte, create2 bool) error
+	}); ok {
+		if err := src.TVMCreateVersion(sc.contract.CodeAddr, sc.contract.Self, newAddr, create2); err != nil {
+			evm.state.RevertToSnapshot(snap)
+			return err
+		}
+	}
 	if transfersValue {
 		evm.state.SubBalance(sc.contract.Self, value)
 		evm.state.AddBalance(newAddr, value)
@@ -223,9 +242,10 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 		Origin: sc.contract.Origin, Value: value, Code: initCode,
 	}
 	res := &Result{}
+	transient := transientFrame{parent: in.transient}
 	if len(initCode) != 0 {
 		evm.depth++
-		res = evm.run(child, childGas, false)
+		res = evm.run(child, childGas, false, &transient)
 		evm.depth--
 	}
 	in.penalty += res.EnergyPenalty
@@ -252,7 +272,8 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 		sc.returnData = nil
 		return sc.stack.push(uint256.Int{})
 	}
-	in.mergeUsage(res.ContractUsage) // a failed code deposit rolls back the child world
+	transient.commit() // a failed code deposit also discards constructor writes
+	in.mergeUsage(res.ContractUsage)
 	in.meter.restore(leftover - deployCost)
 	evm.state.SetCode(newAddr, res.Return)
 	sc.returnData = nil
@@ -276,18 +297,20 @@ func (evm *EVM) Execute(contract *Contract, input []byte, energyLimit uint64) *R
 	if contract.CodeAddr == nil {
 		contract.CodeAddr = contract.Self
 	}
-	return evm.run(contract, energyLimit, false)
+	// Never retain transient state on the EVM, even if the caller reuses it.
+	return evm.run(contract, energyLimit, false, new(transientFrame))
 }
 
 // run builds an interpreter for a single frame and executes it.
-func (evm *EVM) run(contract *Contract, energyLimit uint64, readOnly bool) *Result {
+func (evm *EVM) run(contract *Contract, energyLimit uint64, readOnly bool, transient *transientFrame) *Result {
 	in := &interpreter{
-		evm:      evm,
-		cfg:      evm.cfg,
-		block:    evm.block,
-		meter:    newEnergyMeter(energyLimit),
-		table:    opTable(),
-		readOnly: readOnly,
+		transient: transient,
+		evm:       evm,
+		cfg:       evm.cfg,
+		block:     evm.block,
+		meter:     newEnergyMeter(energyLimit),
+		table:     opTable(),
+		readOnly:  readOnly,
 	}
 	sc := &scope{contract: contract, stack: newStack(), mem: newMemory()}
 	return in.runFrame(sc)

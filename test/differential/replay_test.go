@@ -14,12 +14,16 @@ package differential
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/node"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
 )
 
@@ -30,6 +34,27 @@ func load(t *testing.T, name string) *replay.File {
 		t.Fatalf("load %s (run capture_fixtures.py): %v", name, err)
 	}
 	return f
+}
+
+// Check the full visible in-memory state, including any open parent session.
+func requireRejectedReplayBlock(t *testing.T, store *db.Database, m *node.Manager, b *core.Block, reason string) error {
+	t.Helper()
+	head, depth := m.Head(), store.Depth()
+	before, err := store.Scan(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected := m.PushBlock(b)
+	if rejected == nil || !strings.Contains(rejected.Error(), reason) {
+		t.Fatalf("block %d: want rejection %q, got %v", block.Number(b), reason, rejected)
+	}
+	after, err := store.Scan(nil)
+	got := m.Head()
+	if err != nil || !reflect.DeepEqual(before, after) || store.Depth() != depth || got.Num != head.Num || !bytes.Equal(got.ID, head.ID) {
+		t.Fatalf("rejected block %d changed state or head %x: %v", block.Number(b), got.ID, err)
+	}
+	t.Logf("rejected block=%d head=%x rowsUnchanged=true: %v", block.Number(b), got.ID, rejected)
+	return rejected
 }
 
 // TestContiguousReplay replays a contiguous run from genesis through the node Manager,
@@ -81,12 +106,15 @@ func TestContiguousReplay(t *testing.T) {
 
 // TestDenseContiguousReplay replays a dense, contiguous pre-TVM span (many Transfer /
 // TransferAsset / Freeze / Vote transactions per block) through the node Manager,
-// asserting matching block id + txTrieRoot and parent linkage at every height. The span
-// starts mid-chain, so the first block seeds the Manager as the replay root and
-// replay-provisioning funds TransferContract owners (balances are not offline-verifiable;
-// fee/bandwidth correctness is checked by TestBandwidthReceiptOracle instead).
+// asserting matching block id + txTrieRoot and parent linkage at every height.
+// #3000000 is a validated anchor, not re-executed. The suffix uses diagnostic
+// provisioning plus a test-only TRC10 prestate (see seedDenseAssetBooks); neither
+// supplies historical balances. TestBandwidthReceiptOracle is independent of it.
 func TestDenseContiguousReplay(t *testing.T) {
 	f := load(t, "dense.json")
+	if len(f.Blocks) != 12 || f.Blocks[0].BlockID != densePrestateAnchorID {
+		t.Fatal("dense prestate is only for the captured #3000000..#3000011 span")
+	}
 
 	root, err := f.Blocks[0].Build()
 	if err != nil {
@@ -96,15 +124,18 @@ func TestDenseContiguousReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := node.NewManager(db.NewDatabase(db.NewMemKV()), 0)
+	store := db.NewDatabase(db.NewMemKV())
+	m := node.NewManager(store, 0)
 	m.EnableReplayProvisioning()
 	if err := m.Start(root); err != nil {
 		t.Fatal(err)
 	}
 
 	prevID, _ := block.ID(root)
-	totalTx := len(f.Blocks[0].Transactions)
-	for _, bf := range f.Blocks[1:] {
+	totalTx := checkDenseReplayHead(t, m, f.Blocks[0])
+	appliedTx, appliedAsset := 0, 0
+	var books denseAssetBooks
+	for i, bf := range f.Blocks[1:] {
 		b, err := bf.Build()
 		if err != nil {
 			t.Fatal(err)
@@ -115,17 +146,55 @@ func TestDenseContiguousReplay(t *testing.T) {
 		if !bytes.Equal(block.ParentHash(b), prevID) {
 			t.Fatalf("block %d parentHash %x != prev id %x", bf.Number, block.ParentHash(b), prevID)
 		}
+		if bf.Number != f.Blocks[0].Number+int64(i)+1 {
+			t.Fatalf("non-contiguous dense height %d after %x", bf.Number, prevID)
+		}
+		if i == 0 {
+			// The diagnostic Manager itself must not conjure a TRC10 owner
+			// or balance. Then retry the same original block with explicit input.
+			rejected := requireRejectedReplayBlock(t, store, m, b, "block 3000001 tx 0: contract 0 (TransferAssetContract) validate: actuator: asset owner account missing")
+			if !errors.Is(rejected, db.ErrNotFound) {
+				t.Fatalf("missing TRC10 owner should report key not found: %v", rejected)
+			}
+			books = seedDenseAssetBooks(t, m.State())
+		}
 		if err := m.PushBlock(b); err != nil {
 			t.Fatalf("block %d PushBlock: %v", bf.Number, err)
 		}
-		if m.Head().Num != bf.Number {
-			t.Fatalf("after block %d head num = %d", bf.Number, m.Head().Num)
+		appliedTx += checkDenseReplayHead(t, m, bf)
+		appliedAsset += books.checkTransfers(t, m.State(), b)
+		prevID, err = hex.DecodeString(bf.BlockID)
+		if err != nil {
+			t.Fatal(err)
 		}
-		prevID = m.Head().ID
-		totalTx += len(bf.Transactions)
 	}
-	t.Logf("replayed dense blocks %d..%d (%d txs) through the Manager with matching roots",
-		f.Blocks[0].Number, f.Blocks[len(f.Blocks)-1].Number, totalTx)
+	totalTx += appliedTx
+	if totalTx != 78 || appliedTx != 67 || appliedAsset != 44 {
+		t.Fatalf("dense coverage: verified=%d applied=%d TRC10=%d; want 78/67/44", totalTx, appliedTx, appliedAsset)
+	}
+	t.Logf("dense verified=%d (anchor %d), applied=%d (TRC10=%d) head=%x; diagnostic, not historical balances",
+		totalTx, totalTx-appliedTx, appliedTx, appliedAsset, prevID)
+}
+
+func checkDenseReplayHead(t *testing.T, m *node.Manager, bf replay.BlockFixture) int {
+	t.Helper()
+	head := m.Head()
+	if head.Num != bf.Number || hex.EncodeToString(head.ID) != bf.BlockID || hex.EncodeToString(head.ParentID) != bf.ParentHash {
+		t.Fatalf("after block %d: head=%d/%x parent=%x; want %s/%s", bf.Number, head.Num, head.ID, head.ParentID, bf.BlockID, bf.ParentHash)
+	}
+	txs := head.Block.GetTransactions()
+	if len(txs) != len(bf.Transactions) {
+		t.Fatalf("block %d retained %d transactions, want %d", bf.Number, len(txs), len(bf.Transactions))
+	}
+	if err := bf.Check(head.Block); err != nil {
+		t.Fatal(err)
+	}
+	root, err := block.CalcTxTrieRoot(txs)
+	if err != nil || hex.EncodeToString(root) != bf.TxTrieRoot {
+		t.Fatalf("block %d retained body root=%x, want %s: %v", bf.Number, root, bf.TxTrieRoot, err)
+	}
+	t.Logf("dense height=%d head=%x parent=%x root=%x txs=%d", bf.Number, head.ID, head.ParentID, root, len(txs))
+	return len(txs)
 }
 
 // TestBandwidthReceiptOracle checks go-tron's bandwidth model against on-chain receipts.

@@ -206,25 +206,36 @@ type wirePart struct {
 }
 type wireSplit struct{ net, netFee, energy, fee int64 }
 
+// boundWireEvidence checks the archived evidence envelope without deriving fee candidates.
+func (f *ContractBlockFixture) boundWireEvidence() (*wireEvidence, error) {
+	h := f.wire
+	if h == nil {
+		if f.BandwidthEvidenceSHA256 != "" {
+			return nil, fmt.Errorf("missing companion")
+		}
+		return nil, nil
+	}
+	if h.SchemaVersion != 1 || f.ParentHeader == nil || h.Parent != f.ParentHeader.BlockID || h.Target != f.Block.BlockID || h.Trace.Block != (wireID{f.Block.Number, f.Block.BlockID}) || h.Trace.Timestamp != f.Block.Timestamp || !slices.Equal(h.Sources, []string{"http://13.228.119.63:8090/wallet", "http://18.139.193.235:8090/wallet"}) {
+		return nil, fmt.Errorf("foreign or incomplete native evidence")
+	}
+	return h, nil
+}
+
 // AuditBandwidth derives candidate fee splits BEFORE consulting a receipt. A single
 // debit equal to byte cost can alternatively be an energy burn; retain both answers.
 // block must have passed the canonical block/root and parent checks in the caller.
 func (f *ContractBlockFixture) AuditBandwidth(block *core.Block) (*BandwidthAudit, WirePolicy, []BandwidthVector, error) {
-	h := f.wire
 	var policy WirePolicy
 	fail := func(s string, args ...any) (*BandwidthAudit, WirePolicy, []BandwidthVector, error) {
 		return nil, policy, nil, fmt.Errorf("bandwidth audit: "+s, args...)
 	}
+	h, err := f.boundWireEvidence()
+	if err != nil {
+		return fail("%v", err)
+	}
 	if h == nil {
-		if f.BandwidthEvidenceSHA256 != "" {
-			return fail("missing companion")
-		}
 		return nil, policy, nil, nil
 	}
-	if h.SchemaVersion != 1 || f.ParentHeader == nil || h.Parent != f.ParentHeader.BlockID || h.Target != f.Block.BlockID || h.Trace.Block != (wireID{f.Block.Number, f.Block.BlockID}) || h.Trace.Timestamp != f.Block.Timestamp || !slices.Equal(h.Sources, []string{"http://13.228.119.63:8090/wallet", "http://18.139.193.235:8090/wallet"}) {
-		return fail("foreign or incomplete native evidence")
-	}
-	var err error
 	policy, err = h.policy(f.ParentHeader)
 	if err != nil {
 		return fail("%v", err)

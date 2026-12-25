@@ -15,9 +15,6 @@ import (
 	"github.com/Redchar1992/go-tron/internal/tvm"
 )
 
-// mainnetChainID is the value the TVM CHAINID opcode returns on TRON mainnet.
-var mainnetChainID = uint256.NewInt(728126428)
-
 // Receipt is the outcome of a VM-executed transaction: the energy split (M3.3 Bill) plus
 // the execution result. M3.5b threads these into the differential fixtures; for now they
 // let the pipeline (and tests) observe what the VM did.
@@ -92,7 +89,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	var owner, contractAddr, code, input []byte
 	var callValue, consumeUserPercent, originEnergyLimit int64
 	var origin []byte
-	var deployedMetadata *core.SmartContract
+	var versionMetadata, deployedMetadata *core.SmartContract
 
 	if a.create {
 		csc := new(core.CreateSmartContract)
@@ -118,9 +115,12 @@ func (a vmActuator) Execute(ctx *Context) error {
 		code = sdb.GetCode(contractAddr)
 		input = tsc.GetData()
 		callValue = tsc.GetCallValue()
-		metadata, err := contractMetadata(ctx, contractAddr)
+		metadata, versionKnown, err := contractMetadata(ctx, contractAddr)
 		if err != nil {
 			return err
+		}
+		if versionKnown {
+			versionMetadata = metadata
 		}
 		if metadata != nil {
 			consumeUserPercent = metadata.GetConsumeUserResourcePercent()
@@ -149,7 +149,9 @@ func (a vmActuator) Execute(ctx *Context) error {
 	// Energy price is the dynamic ENERGY_FEE. Any positive proposal rate applies;
 	// unset/nonpositive falls back to 100. The historical price is seeded
 	// per replay height (M3.5e §4.1) so a real block's burn matches its era's price.
-	energyFee, err := ctx.State.Properties.EnergyFee()
+	// Preserve presence for opcodes. The resource budget and bill below still
+	// receive precisely the old raw value (zero when locally unset).
+	energyFee, haveFee, err := ctx.State.Properties.GetInt64([]byte("ENERGY_FEE"))
 	if err != nil {
 		return fmt.Errorf("actuator: read energy fee: %w", err)
 	}
@@ -185,7 +187,6 @@ func (a vmActuator) Execute(ctx *Context) error {
 		Number:    ctx.Block.Number,
 		Timestamp: ctx.Block.Timestamp,
 		Coinbase:  ctx.Block.Witness,
-		ChainID:   mainnetChainID.Clone(),
 		Version:   ctx.Block.Version,
 	}
 	value := uint256.NewInt(uint64(callValue))
@@ -216,7 +217,19 @@ func (a vmActuator) Execute(ctx *Context) error {
 		}
 		cfg.AllowShanghai = shanghai == 1
 	}
-	evm := tvm.NewEVM(sdb, blockCtx, cfg)
+	// A native read set need not contain unrelated proposal rows. Only
+	// executed instructions or contract creation require them here.
+	world := &vmExecutionState{
+		chainIDState: &chainIDState{vmStateDB: sdb, genesis: ctx.Block.GenesisID, istanbulPreset: cfg.AllowIstanbul},
+		ctx:          ctx, fee: energyFee, haveFee: haveFee,
+		root: contractAddr, metadata: versionMetadata,
+	}
+	if a.create {
+		if err := world.prepareDeployment(deployedMetadata); err != nil {
+			return err
+		}
+	}
+	evm := tvm.NewEVM(world, blockCtx, cfg)
 	evm.SetRootTxID(ctx.TxID)
 	params, err := ctx.State.Properties.DynamicEnergy()
 	if err != nil {
@@ -253,6 +266,14 @@ func (a vmActuator) Execute(ctx *Context) error {
 		res = evm.ExecuteCreate(frame, budget)
 	} else {
 		res = evm.Execute(frame, input, budget)
+	}
+	// A missing input is not a chargeable VM fault, even if an inner CALL
+	// caught the failure and the outer frame returned successfully.
+	if world.inputErr != nil {
+		return world.inputErr
+	}
+	if world.err != nil {
+		return fmt.Errorf("actuator: CHAINID: %w", world.err)
 	}
 	if res.EnergyPenalty > res.EnergyUsed {
 		return fmt.Errorf("actuator: dynamic penalty exceeds total energy")
@@ -344,22 +365,24 @@ func (a vmActuator) Execute(ctx *Context) error {
 	return nil
 }
 
-func contractMetadata(ctx *Context, addr []byte) (*core.SmartContract, error) {
+// A complete stored capsule proves version zero. A legacy replay.PreContract
+// supplies billing fields only; a Go zero synthesized from it does not.
+func contractMetadata(ctx *Context, addr []byte) (meta *core.SmartContract, versionKnown bool, err error) {
 	metadata, err := ctx.State.Contracts.GetMetadata(addr)
 	if err == nil {
-		return metadata, nil
+		return metadata, true, nil
 	}
 	if !errors.Is(err, db.ErrNotFound) {
-		return nil, fmt.Errorf("actuator: read contract metadata: %w", err)
+		return nil, false, fmt.Errorf("actuator: read contract metadata: %w", err)
 	}
 	if provider, ok := ctx.Block.Provider.(ContractMetadataProvider); ok {
 		if metadata, ok := provider.ContractMetadata(addr); ok {
-			return metadata, nil
+			return metadata, metadata.GetVersion() != 0, nil
 		}
 	}
 	// Older chain databases and pre-state fixtures may carry code/storage without the
 	// deployment record. Preserve the explicit caller-only billing fallback in that case.
-	return nil, nil
+	return nil, false, nil
 }
 
 // vmResultKind is the receipt-side normalization shared by the differential sign-off. Keep
@@ -378,6 +401,9 @@ func vmResultKind(res *tvm.Result) string {
 		return "INVALID_CODE"
 	case errors.Is(res.Err, tvm.ErrInvalidOpcode):
 		return "ILLEGAL_OPERATION"
+	case res.FaultOp == byte(tvm.MCOPY) && errors.Is(res.Err, tvm.ErrMemoryOverflow):
+		// v37 RuntimeImpl maps MCOPY's memoryOverflow to OUT_OF_MEMORY.
+		return "OUT_OF_MEMORY"
 	case errors.Is(res.Err, tvm.ErrBadJumpDest):
 		return "BAD_JUMP_DESTINATION"
 	case errors.Is(res.Err, tvm.ErrStackUnderflow):

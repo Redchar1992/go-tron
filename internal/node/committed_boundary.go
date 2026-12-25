@@ -8,8 +8,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/block/txidentity"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/state"
@@ -115,8 +115,11 @@ func checkCommittedBlockIndex(store db.KV, role string, blockID []byte, b *core.
 		seen = make(map[[block.HashLen]byte]int)
 	}
 	for i, tx := range txs {
-		id := actuator.TxID(tx)
-		key, err := state.TransactionIndexKey(id)
+		id, err := txidentity.RawID(tx.GetRawData())
+		if err != nil {
+			return fmt.Errorf("node: committed %s %x height %d tx %d: %w", role, blockID, height, i, err)
+		}
+		key, err := state.TransactionIndexKey(id[:])
 		if err != nil {
 			return fmt.Errorf("node: committed %s %x height %d tx %d: %w", role, blockID, height, i, err)
 		}

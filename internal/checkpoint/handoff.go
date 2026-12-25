@@ -11,10 +11,11 @@ import (
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
-// CheckHandoffStores requires the physical stores mapped by the mainnet
-// replay reader, including stores a particular admission probe might never
-// query. A valid empty table is different from a missing one. Portable probes
-// cannot establish table availability.
+// CheckHandoffStores requires the baseline physical stores for mainnet
+// handoff, including stores a particular admission probe might never query.
+// A valid empty table is different from a missing one. The conditional ABI
+// dependency of a hash refresh is proved separately by Snapshot.Get when
+// needed; portable probes cannot establish physical table availability.
 func (s *Snapshot) CheckHandoffStores() ([]string, error) {
 	if s.portable {
 		return nil, errors.New("handoff requires native LevelDB stores")

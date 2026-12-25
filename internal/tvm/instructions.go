@@ -83,6 +83,7 @@ func buildTable() {
 	reg(SHL, opShl, constGas(gasVeryLow), 2, 1)
 	reg(SHR, opShr, constGas(gasVeryLow), 2, 1)
 	reg(SAR, opSar, constGas(gasVeryLow), 2, 1)
+	reg(CLZ, opClz, constGas(gasLow), 1, 1)
 
 	// 0x20 — KECCAK256.
 	reg(KECCAK256, opKeccak256, gasKeccak256, 2, 1)
@@ -97,7 +98,7 @@ func buildTable() {
 	reg(CALLDATACOPY, opCalldatacopy, gasCopy, 3, 0)
 	reg(CODESIZE, opCodesize, constGas(gasBase), 0, 1)
 	reg(CODECOPY, opCodecopy, gasCopy, 3, 0)
-	reg(GASPRICE, opGasprice, constGas(gasBase), 0, 1)
+	reg(GASPRICE, opEnergyPrice, constGas(gasBase), 0, 1)
 	reg(RETURNDATASIZE, opReturndatasize, constGas(gasBase), 0, 1)
 	reg(RETURNDATACOPY, opReturndatacopy, gasReturndatacopy, 3, 0)
 
@@ -109,12 +110,16 @@ func buildTable() {
 	reg(SELFBALANCE, opSelfbalance, constGas(gasLow), 0, 1)
 
 	// 0x40 — block context.
+	reg(BLOCKHASH, opBlockHash, constGas(20), 1, 1)
 	reg(COINBASE, opCoinbase, constGas(gasBase), 0, 1)
 	reg(TIMESTAMP, opTimestamp, constGas(gasBase), 0, 1)
 	reg(NUMBER, opNumber, constGas(gasBase), 0, 1)
 	reg(DIFFICULTY, opZeroWord, constGas(gasBase), 0, 1) // TRON: always 0
 	reg(GASLIMIT, opZeroWord, constGas(gasBase), 0, 1)   // TRON: always 0
 	reg(CHAINID, opChainid, constGas(gasBase), 0, 1)
+	reg(BASEFEE, opEnergyPrice, constGas(gasBase), 0, 1)
+	reg(BLOBHASH, opBlobhash, constGas(gasVeryLow), 1, 1)
+	reg(BLOBBASEFEE, opZeroWord, constGas(gasBase), 0, 1)
 
 	// 0x50 — stack, memory, storage, flow.
 	reg(POP, opPop, constGas(gasBase), 1, 0)
@@ -129,6 +134,9 @@ func buildTable() {
 	reg(MSIZE, opMsize, constGas(gasBase), 0, 1)
 	reg(GAS, opGas, constGas(gasBase), 0, 1)
 	reg(JUMPDEST, opJumpdest, constGas(gasSpecial), 0, 0)
+	reg(TLOAD, opTload, constGas(100), 1, 1)
+	reg(TSTORE, opTstore, constGas(100), 2, 0)
+	reg(MCOPY, opMcopy, gasMcopy, 3, 0)
 	reg(PUSH0, opZeroWord, constGas(gasBase), 0, 1)
 
 	// 0x60–0x7f — PUSH1..PUSH32.
@@ -152,7 +160,7 @@ func buildTable() {
 	reg(TOKENBALANCE, opTokenbalance, constGas(20), 2, 1)
 	reg(CALLTOKENVALUE, opCalltokenvalue, constGas(gasBase), 0, 1)
 	reg(CALLTOKENID, opCalltokenid, constGas(gasBase), 0, 1)
-	reg(ISCONTRACT, opIscontract, constGas(gasBase), 1, 1)
+	reg(ISCONTRACT, opIscontract, constGas(20), 1, 1) // v37 EnergyCost.getBalanceCost
 
 	// 0xf0 — call frames, create, halts.
 	t[CREATE] = &operation{exec: opCreate, gas: gasCreate, pop: 3, push: 1}
@@ -174,13 +182,21 @@ func buildTable() {
 	gate := func(op OpCode, fn func(VMConfig) bool) { t[op].enabled = fn }
 	constantinople := func(c VMConfig) bool { return c.AllowConstantinople }
 	gate(PUSH0, func(c VMConfig) bool { return c.AllowShanghai })
+	noPreset := func(VMConfig) bool { return false } // require a native proposal reader
+	gate(CLZ, noPreset)
+	gate(BLOBHASH, noPreset)
+	gate(BLOBBASEFEE, noPreset)
+	gate(TLOAD, noPreset)
+	gate(TSTORE, noPreset)
+	gate(MCOPY, noPreset)
 	gate(SHL, constantinople)
 	gate(SHR, constantinople)
 	gate(SAR, constantinople)
 	gate(CREATE2, constantinople)
 	gate(EXTCODEHASH, constantinople)
-	gate(ISCONTRACT, func(c VMConfig) bool { return c.AllowSolidity059 })
+	gate(ISCONTRACT, noPreset)
 	gate(CHAINID, func(c VMConfig) bool { return c.AllowIstanbul })
+	gate(BASEFEE, func(c VMConfig) bool { return c.AllowLondon })
 	gate(SELFBALANCE, func(c VMConfig) bool { return c.AllowIstanbul })
 	transferTrc10 := func(c VMConfig) bool { return c.AllowTransferTrc10 }
 	gate(TOKENBALANCE, transferTrc10)
@@ -410,6 +426,13 @@ func opSar(in *interpreter, sc *scope) error {
 	return nil
 }
 
+func opClz(_ *interpreter, sc *scope) error {
+	word := sc.stack.peek(0)
+	// The unsigned bit length of zero is 0, so CLZ(0) is 256.
+	word.SetUint64(uint64(256 - word.BitLen()))
+	return nil
+}
+
 // ---- KECCAK256 ----
 
 func opKeccak256(in *interpreter, sc *scope) error {
@@ -487,9 +510,29 @@ func opCodecopy(in *interpreter, sc *scope) error {
 	return nil
 }
 
-func opGasprice(in *interpreter, sc *scope) error {
-	// M3.0: energy price modeling is deferred (M3.3); GASPRICE yields 0.
-	return sc.stack.push(uint256.Int{})
+// Optional execution-world hooks, not changes to the shared StateDB interface.
+// CALLCODE/DELEGATECALL run the destination's program in the caller's storage.
+type priceSource interface {
+	TVMLondon() (bool, error)
+	TVMPrice(op OpCode, codeAddr []byte) (uint64, error)
+}
+
+func opEnergyPrice(in *interpreter, sc *scope) error {
+	op := OpCode(sc.contract.Code[sc.pc])
+	source, ok := in.evm.state.(priceSource)
+	if !ok {
+		if op == GASPRICE {
+			return opZeroWord(in, sc) // standalone diagnostic world: no compatibility proposal
+		}
+		return errMissingPrice
+	}
+	price, err := source.TVMPrice(op, sc.contract.CodeAddr)
+	if err != nil {
+		return err
+	}
+	var w uint256.Int
+	w.SetUint64(price)
+	return sc.stack.push(w)
 }
 
 func opReturndatasize(in *interpreter, sc *scope) error {
@@ -516,6 +559,13 @@ func opNumber(in *interpreter, sc *scope) error {
 
 func opZeroWord(in *interpreter, sc *scope) error {
 	return sc.stack.push(uint256.Int{})
+}
+
+// v37 blobHashAction consumes the entire index and pushes zero. Replace
+// the checked top slot in place; no index conversion or blob lookup.
+func opBlobhash(_ *interpreter, sc *scope) error {
+	sc.stack.peek(0).Clear()
+	return nil
 }
 
 func opChainid(in *interpreter, sc *scope) error {
@@ -551,6 +601,21 @@ func opMstore8(in *interpreter, sc *scope) error {
 	off, _ := sc.stack.pop()
 	val, _ := sc.stack.pop()
 	sc.mem.set(off.Uint64(), []byte{byte(val.Uint64())})
+	return nil
+}
+
+func opMcopy(_ *interpreter, sc *scope) error {
+	dst, _ := sc.stack.pop()
+	src, _ := sc.stack.pop()
+	length, _ := sc.stack.pop()
+	if length.IsZero() {
+		return nil // offsets need not fit in uint64
+	}
+	// gasMcopy checked both ranges before charging. Grow once, then use
+	// Go's overlap-safe copy (equivalent to reading a snapshot first).
+	d, s, n := dst.Uint64(), src.Uint64(), length.Uint64()
+	sc.mem.resize(max(d, s) + n)
+	copy(sc.mem.store[d:d+n], sc.mem.store[s:s+n])
 	return nil
 }
 
@@ -671,6 +736,15 @@ func opBalance(in *interpreter, sc *scope) error {
 }
 
 func opSelfbalance(in *interpreter, sc *scope) error {
+	if src, ok := in.evm.state.(interface {
+		TVMSelfBalance([]byte, int) (*uint256.Int, error)
+	}); ok {
+		balance, err := src.TVMSelfBalance(sc.contract.Self, sc.pc)
+		if err != nil {
+			return err
+		}
+		return sc.stack.push(*balance)
+	}
 	return sc.stack.push(*in.evm.state.GetBalance(sc.contract.Self))
 }
 
@@ -682,11 +756,20 @@ func opExtcodesize(in *interpreter, sc *scope) error {
 
 func opExtcodehash(in *interpreter, sc *scope) error {
 	a := sc.stack.peek(0)
-	if !in.evm.state.Exist(wordToAddr(a)) {
+	addr := wordToAddr(a)
+	if src, ok := in.evm.state.(extCodeHashSource); ok {
+		h, err := src.TVMExtCodeHash(addr, sc.pc)
+		if err != nil {
+			return err
+		}
+		a.SetBytes(h[:])
+		return nil
+	}
+	if !in.evm.state.Exist(addr) {
 		a.Clear()
 		return nil
 	}
-	h := in.evm.state.GetCodeHash(wordToAddr(a))
+	h := in.evm.state.GetCodeHash(addr)
 	a.SetBytes(h[:])
 	return nil
 }
@@ -704,8 +787,16 @@ func opExtcodecopy(in *interpreter, sc *scope) error {
 }
 
 func opIscontract(in *interpreter, sc *scope) error {
+	src, ok := in.evm.state.(isContractSource)
+	if !ok {
+		return ErrInvalidOpcode
+	}
 	a := sc.stack.peek(0)
-	setBool(a, in.evm.state.GetCodeSize(wordToAddr(a)) > 0)
+	present, err := src.TVMIsContract(wordToAddr(a), sc.pc)
+	if err != nil {
+		return err
+	}
+	setBool(a, present)
 	return nil
 }
 

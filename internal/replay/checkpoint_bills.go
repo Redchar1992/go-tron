@@ -31,11 +31,51 @@ func (f *ContractBlockFixture) CheckpointOracles() (map[string]Receipt, *Receipt
 			return nil, nil, nil, e
 		}
 	}
+	if err := f.checkCheckpointEnergySplit(vm); err != nil {
+		return nil, nil, nil, err
+	}
 	bills := make([]ArchivedBill, len(f.blockInfos))
 	for i, r := range f.blockInfos {
-		bills[i] = ArchivedBill{r.ID, r.Fee, r.Resource.NetFee, r.Resource.NetUsage, r.Resource.EnergyUsageTotal}
+		bills[i] = ArchivedBill{r.ID, r.Fee, r.Resource.NetFee, r.Resource.NetUsage, cloneArchivedAmount(r.Resource.EnergyUsageTotal)}
 	}
 	return vm, cov, bills, nil
+}
+
+// checkCheckpointEnergySplit is a consistency check for receipts with a
+// bound historical price, not a calculation of who had energy available.
+func (f *ContractBlockFixture) checkCheckpointEnergySplit(vm map[string]Receipt) error {
+	if f.BandwidthEvidenceSHA256 == "" {
+		return nil
+	}
+	h, err := f.boundWireEvidence()
+	if err != nil {
+		return fmt.Errorf("checkpoint energy split: block %d: %w", f.Block.Number, err)
+	}
+	policy, err := h.policy(f.ParentHeader)
+	if err != nil {
+		return fmt.Errorf("checkpoint energy split: block %d: %w", f.Block.Number, err)
+	}
+	price := policy.EnergyPrice // policy rejects a nonpositive price
+	for i, row := range f.blockInfos {
+		r := row.Resource
+		if _, ok := vm[row.ID]; !ok || r.EnergyUsageTotal == nil {
+			continue
+		}
+		if r.EnergyFee%price != 0 {
+			return fmt.Errorf("checkpoint energy split: energy_fee is not divisible by historical energy price at block %d transaction %d", f.Block.Number, i)
+		}
+		// ResolvedReceipts already rejected negative operands. Subtract
+		// only after comparisons and do not count the penalty again.
+		remaining := *r.EnergyUsageTotal
+		if r.EnergyUsage <= remaining {
+			remaining -= r.EnergyUsage
+			if r.OriginEnergyUsage <= remaining && r.EnergyFee/price == remaining-r.OriginEnergyUsage {
+				continue
+			}
+		}
+		return fmt.Errorf("checkpoint energy split: energy split does not match energy_usage_total at block %d transaction %d", f.Block.Number, i)
+	}
+	return nil
 }
 
 // StorageCoverage describes expected deltas at checkpoint admission. It does

@@ -192,6 +192,69 @@ func checkIndexRows(b *core.Block, get func([]byte) ([]byte, error)) (*Transacti
 	}
 	return &TransactionIndexReport{Posted: len(ids), RecentSlot: hex.EncodeToString(slot), RecentSHA256: fmt.Sprintf("%x", sha256.Sum256(v))}, required, nil
 }
+
+// An existing capsule changed only by a lazy hash fill (and the native ABI
+// split) obligates a sidecar point even if the executor accidentally omitted
+// both the ABI read and its write. New deployments are not this transition.
+func checkHashFillABI(parent *checkpointOverlay, key, updated []byte) error {
+	var next core.SmartContract
+	if err := proto.Unmarshal(updated, &next); err != nil {
+		return err
+	}
+	if len(next.GetCodeHash()) != 32 {
+		return nil
+	}
+	before, err := parent.Snapshot.Get(key)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var prev core.SmartContract
+	if err := proto.Unmarshal(before, &prev); err != nil {
+		return err
+	}
+	if len(prev.GetCodeHash()) != 0 {
+		return nil
+	}
+	oldABI, retainedABI := prev.GetAbi(), next.GetAbi() != nil
+	prev.CodeHash, prev.Abi, next.Abi = next.CodeHash, nil, nil
+	if !proto.Equal(&prev, &next) {
+		return nil
+	}
+	addr := key[2:]
+	if retainedABI {
+		return fmt.Errorf("hash refresh retained embedded ABI for %x", addr)
+	}
+	k := "abi/" + string(addr)
+	if !parent.read[k] {
+		return fmt.Errorf("hash refresh lacks parent ABI observation for %x", addr)
+	}
+	_, err = parent.Snapshot.Get([]byte(k))
+	m, wrote := parent.writes[k]
+	if err == nil {
+		if wrote {
+			return fmt.Errorf("hash refresh rewrote existing ABI row for %x", addr)
+		}
+		return nil
+	}
+	if !errors.Is(err, db.ErrNotFound) {
+		return err
+	}
+	var expected []byte
+	if oldABI != nil {
+		expected, err = (proto.MarshalOptions{Deterministic: true}).Marshal(oldABI)
+		if err != nil {
+			return err
+		}
+	}
+	if !wrote || m.Delete || !bytes.Equal(m.Value, expected) {
+		return fmt.Errorf("hash refresh missing or wrong ABI insertion for %x", addr)
+	}
+	return nil
+}
+
 func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *checkpoint.Snapshot, indexKeys map[string]bool, feeProperties ...string) error {
 	keys := map[string]bool{}
 	feeKeys := map[string]string{}
@@ -234,6 +297,11 @@ func compareChild(report *CheckpointReport, parent *checkpointOverlay, child *ch
 	for _, key := range order {
 		k := []byte(key)
 		m, written := parent.writes[key]
+		if written && !m.Delete && parent.read[key] && bytes.HasPrefix(k, []byte("m/")) {
+			if err := checkHashFillABI(parent, k, m.Value); err != nil {
+				return err
+			}
+		}
 		got, present := m.Value, !m.Delete
 		if !written {
 			v, e := parent.Snapshot.Get(k)

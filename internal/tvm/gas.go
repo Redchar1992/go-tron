@@ -6,44 +6,43 @@ import "github.com/holiman/uint256"
 // java-tron, where one cost function = the op's whole energy), reading arguments from the
 // stack by peek (they are not yet popped — energy is charged before execution).
 
-// memSpecialTier is the SPECIAL_TIER (1) surcharge current mainnet adds to MLOAD/MSTORE/
-// MSTORE8 via getMloadCost2; the legacy schedule omits it.
-func (in *interpreter) memSpecialTier() uint64 {
-	if in.cfg.LegacyMemCost {
-		return 0
+// Only MLOAD, MSTORE and MSTORE8 use the v37 adjustMemOperations tier.
+// Return the combined intrinsic cost: the interpreter applies any dynamic
+// penalty once, to this sum, before executing the instruction.
+func gasMemoryWord(in *interpreter, sc *scope, width uint64) (uint64, error) {
+	end, err := memAccessSize(sc.stack.peek(0), uint256From(width))
+	if err != nil {
+		return 0, err
 	}
-	return gasSpecial
+	cost, err := memExpandCost(sc.mem, end)
+	if err != nil {
+		return 0, err
+	}
+	adjusted := !in.cfg.LegacyMemCost
+	if source, ok := in.evm.state.(interface {
+		TVMAdjustedMemory(OpCode, int, bool) (bool, error)
+	}); ok {
+		adjusted, err = source.TVMAdjustedMemory(OpCode(sc.contract.Code[sc.pc]), sc.pc, adjusted)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if adjusted {
+		cost += gasSpecial
+	}
+	return cost, nil
 }
 
-// gasMload: SPECIAL_TIER + memory expansion to cover [offset, offset+32).
 func gasMload(in *interpreter, sc *scope) (uint64, error) {
-	end, err := memAccessSize(sc.stack.peek(0), uint256From(32))
-	if err != nil {
-		return 0, err
-	}
-	exp, err := memExpandCost(sc.mem, end)
-	if err != nil {
-		return 0, err
-	}
-	return in.memSpecialTier() + exp, nil
+	return gasMemoryWord(in, sc, 32)
 }
 
-// gasMstore: identical access shape to MLOAD (32-byte word at offset).
 func gasMstore(in *interpreter, sc *scope) (uint64, error) {
-	return gasMload(in, sc)
+	return gasMemoryWord(in, sc, 32)
 }
 
-// gasMstore8: SPECIAL_TIER + expansion to cover [offset, offset+1).
 func gasMstore8(in *interpreter, sc *scope) (uint64, error) {
-	end, err := memAccessSize(sc.stack.peek(0), uint256From(1))
-	if err != nil {
-		return 0, err
-	}
-	exp, err := memExpandCost(sc.mem, end)
-	if err != nil {
-		return 0, err
-	}
-	return in.memSpecialTier() + exp, nil
+	return gasMemoryWord(in, sc, 1)
 }
 
 // gasKeccak256: 30 + 6*words(size) + memory expansion over [offset, offset+size).
@@ -83,6 +82,28 @@ func gasCopy(in *interpreter, sc *scope) (uint64, error) {
 		return 0, err
 	}
 	return exp + 3*wordsForBytes(l), nil
+}
+
+// Unlike data copies, MCOPY expands the source as well as the destination.
+// v37 getMCopyCost charges a single delta for the farther end, plus the
+// very-low base and three per copied word. No MLOAD/MSTORE surcharge.
+func gasMcopy(_ *interpreter, sc *scope) (uint64, error) {
+	dst, src, length := sc.stack.peek(0), sc.stack.peek(1), sc.stack.peek(2)
+	far := dst
+	if src.Gt(dst) {
+		far = src
+	}
+	end, err := memAccessSize(far, length)
+	if err != nil {
+		// Java adds unsigned words as BigIntegers. A non-representable
+		// range necessarily exceeds MEM_LIMIT; never truncate or wrap it.
+		return 0, ErrMemoryOverflow
+	}
+	expansion, err := memExpandCost(sc.mem, end)
+	if err != nil {
+		return 0, err
+	}
+	return gasVeryLow + expansion + 3*wordsForBytes(length.Uint64()), nil
 }
 
 // gasReturn: RETURN/REVERT — memory expansion over [offset, offset+size) (base STOP = 0).

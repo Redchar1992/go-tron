@@ -26,12 +26,16 @@ def sample(directory):
     for n in range(557):
         raw = n.to_bytes(4, "big")
         txid = targets.digest(raw)
-        txs.append(dict(txID=txid, rawDataHex=raw.hex(), signatures=["00" * 65] * (2 if n == 0 else 1)))
         bill = {}
         if n < 209:
             bill = dict(result="REVERT" if n == 0 else "SUCCESS", energy_usage_total=n, energy_penalty_total=0)
             receipts[txid] = dict(storageWrites={})
-        rows.append(dict(id=txid, receipt=bill, blockNumber=child["number"], blockTimeStamp=child["timestamp"]))
+        txs.append(dict(txID=txid, rawDataHex=raw.hex(), signatures=["00" * 65] * (2 if n == 0 else 1),
+                        ret=[{"contractRet": bill.get("result", "SUCCESS")}]))
+        row = dict(id=txid, receipt=bill, blockNumber=child["number"], blockTimeStamp=child["timestamp"])
+        if bill and bill["result"] != "SUCCESS":
+            row["result"] = "FAILED"
+        rows.append(row)
     ids = [tx["txID"] for tx in txs]
     recent = json.dumps(dict(num=child["number"], transactionIds=ids), separators=(",", ":")).encode()
     encoded = json.dumps(rows).encode()
