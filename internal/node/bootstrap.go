@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
@@ -159,6 +160,16 @@ func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, b
 	})
 	if err != nil {
 		return nil, true, err
+	}
+	prev := base.root
+	for _, b := range chain {
+		parentTS := prev.GetBlockHeader().GetRawData().GetTimestamp()
+		childTS := b.GetBlockHeader().GetRawData().GetTimestamp()
+		if childTS <= parentTS {
+			return nil, true, fmt.Errorf("node: canonical block %d timestamp %d <= parent %d timestamp %d: %w",
+				block.Number(b), childTS, block.Number(prev), parentTS, consensus.ErrTimestampInvalid)
+		}
+		prev = b
 	}
 	return chain, true, nil
 }
