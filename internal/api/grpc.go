@@ -2,14 +2,18 @@ package api
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Redchar1992/go-tron/internal/config"
 	apiProto "github.com/Redchar1992/go-tron/internal/proto/api"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
@@ -29,8 +33,8 @@ func (s *Server) listenGRPC() (*grpc.Server, string, error) {
 	}
 	server := grpc.NewServer()
 	impl := &walletGRPCServer{api: s}
-	server.RegisterService(&walletGRPCServiceDesc, impl)
-	server.RegisterService(&walletSolidityGRPCServiceDesc, impl)
+	server.RegisterService(s.walletGRPCDescriptor(), impl)
+	server.RegisterService(s.walletSolidityGRPCDescriptor(), impl)
 	go func() {
 		if err := server.Serve(ln); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			s.log.Error("api: grpc serve", "addr", ln.Addr().String(), "err", err)
@@ -39,116 +43,87 @@ func (s *Server) listenGRPC() (*grpc.Server, string, error) {
 	return server, ln.Addr().String(), nil
 }
 
+const (
+	walletGRPCName         = "protocol.Wallet"
+	walletSolidityGRPCName = "protocol.WalletSolidity"
+)
+
 var walletGRPCServiceDesc = grpc.ServiceDesc{
-	ServiceName: "protocol.Wallet",
+	ServiceName: walletGRPCName,
 	HandlerType: (*walletGRPCService)(nil),
-	Methods: []grpc.MethodDesc{
-		{MethodName: "GetNowBlock", Handler: grpcGetNowBlock},
-		{MethodName: "GetBlockByNum", Handler: grpcGetBlockByNum},
-		{MethodName: "GetBlockById", Handler: grpcGetBlockByID},
-		{MethodName: "GetTransactionById", Handler: grpcGetTransactionByID},
-		{MethodName: "GetTransactionInfoById", Handler: grpcGetTransactionInfoByID},
-		{MethodName: "GetAccount", Handler: grpcGetAccount},
-		{MethodName: "BroadcastTransaction", Handler: grpcBroadcastTransaction},
-		{MethodName: "GetNodeInfo", Handler: grpcGetNodeInfo},
-	},
+	Methods: append(walletReadMethods(walletGRPCName),
+		grpc.MethodDesc{MethodName: "BroadcastTransaction", Handler: grpcBroadcastTransaction},
+		grpc.MethodDesc{MethodName: "GetNodeInfo", Handler: grpcGetNodeInfo},
+	),
 }
 
 var walletSolidityGRPCServiceDesc = grpc.ServiceDesc{
-	ServiceName: "protocol.WalletSolidity",
+	ServiceName: walletSolidityGRPCName,
 	HandlerType: (*walletGRPCService)(nil),
-	Methods: []grpc.MethodDesc{
-		{MethodName: "GetNowBlock", Handler: grpcGetNowBlock},
-		{MethodName: "GetBlockByNum", Handler: grpcGetBlockByNum},
-		{MethodName: "GetBlockById", Handler: grpcGetBlockByID},
-		{MethodName: "GetTransactionById", Handler: grpcGetTransactionByID},
-		{MethodName: "GetTransactionInfoById", Handler: grpcGetTransactionInfoByID},
-		{MethodName: "GetAccount", Handler: grpcGetAccount},
-	},
+	Methods:     walletReadMethods(walletSolidityGRPCName),
 }
 
-func grpcGetNowBlock(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(apiProto.EmptyMessage)
-	if err := dec(in); err != nil {
-		return nil, err
+func walletReadMethods(service string) []grpc.MethodDesc {
+	return []grpc.MethodDesc{
+		walletReadMethod(service, "GetNowBlock", func(w *walletGRPCServer, ctx context.Context, _ *apiProto.EmptyMessage) (*core.Block, error) {
+			if service == walletSolidityGRPCName {
+				// The descriptor guard already rejected non-legacy Solidity.
+				return legacyWalletNowBlock(w.api.backendSnapshot())
+			}
+			return w.getNowBlock(ctx)
+		}),
+		walletReadMethod(service, "GetBlockByNum", (*walletGRPCServer).getBlockByNumber),
+		walletReadMethod(service, "GetBlockById", (*walletGRPCServer).getBlockByID),
+		walletReadMethod(service, "GetTransactionById", (*walletGRPCServer).getTransactionByID),
+		walletReadMethod(service, "GetTransactionInfoById", (*walletGRPCServer).getTransactionInfoByID),
+		walletReadMethod(service, "GetAccount", (*walletGRPCServer).getAccount),
 	}
-	handler := func(ctx context.Context, _ interface{}) (interface{}, error) {
-		return srv.(*walletGRPCServer).getNowBlock(ctx)
-	}
-	if interceptor == nil {
-		return handler(ctx, in)
-	}
-	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: "/protocol.Wallet/GetNowBlock"}, handler)
 }
 
-func grpcGetBlockByNum(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(apiProto.NumberMessage)
-	if err := dec(in); err != nil {
-		return nil, err
+func walletReadMethod[Req, Resp any](service, method string, read func(*walletGRPCServer, context.Context, *Req) (*Resp, error)) grpc.MethodDesc {
+	fullMethod := "/" + service + "/" + method
+	return grpc.MethodDesc{
+		MethodName: method,
+		Handler: func(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+			in := new(Req)
+			if err := dec(in); err != nil {
+				return nil, err
+			}
+			handler := func(ctx context.Context, req any) (any, error) {
+				w := srv.(*walletGRPCServer)
+				if service == walletSolidityGRPCName && !w.allowsLegacySolidityReads() {
+					return nil, status.Error(codes.Unavailable, "independent solid state is not available")
+				}
+				return read(w, ctx, req.(*Req))
+			}
+			if interceptor == nil {
+				return handler(ctx, in)
+			}
+			return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: fullMethod}, handler)
+		},
 	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(*walletGRPCServer).getBlockByNumber(ctx, req.(*apiProto.NumberMessage))
-	}
-	if interceptor == nil {
-		return handler(ctx, in)
-	}
-	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: "/protocol.Wallet/GetBlockByNum"}, handler)
 }
 
-func grpcGetBlockByID(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(apiProto.BytesMessage)
-	if err := dec(in); err != nil {
-		return nil, err
+// The existing Solidity aliases are only kept for the non-Nile surface. Nile
+// has no independent solid backend here. Match known Nile configuration
+// markers before any backend access; a mixed or invalid Nile profile must not
+// fall through merely because it fails full identity validation.
+func (s *walletGRPCServer) allowsLegacySolidityReads() bool {
+	if s.api == nil || s.api.cfg == nil {
+		return false
 	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(*walletGRPCServer).getBlockByID(ctx, req.(*apiProto.BytesMessage))
+	cfg := s.api.cfg
+	if strings.EqualFold(strings.TrimSpace(cfg.Network), "nile") ||
+		strings.EqualFold(strings.TrimSpace(cfg.ChainID), config.NileChainID) ||
+		cfg.Net.P2PVersion == config.NileP2PVersion {
+		return false
 	}
-	if interceptor == nil {
-		return handler(ctx, in)
+	if cfg.Genesis != nil {
+		if id, err := cfg.Genesis.BlockID(); err == nil && hex.EncodeToString(id) == config.NileGenesisID {
+			return false
+		}
 	}
-	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: "/protocol.Wallet/GetBlockById"}, handler)
-}
-
-func grpcGetAccount(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(core.Account)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(*walletGRPCServer).getAccount(ctx, req.(*core.Account))
-	}
-	if interceptor == nil {
-		return handler(ctx, in)
-	}
-	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: "/protocol.Wallet/GetAccount"}, handler)
-}
-
-func grpcGetTransactionByID(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(apiProto.BytesMessage)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(*walletGRPCServer).getTransactionByID(ctx, req.(*apiProto.BytesMessage))
-	}
-	if interceptor == nil {
-		return handler(ctx, in)
-	}
-	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: "/protocol.Wallet/GetTransactionById"}, handler)
-}
-
-func grpcGetTransactionInfoByID(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(apiProto.BytesMessage)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(*walletGRPCServer).getTransactionInfoByID(ctx, req.(*apiProto.BytesMessage))
-	}
-	if interceptor == nil {
-		return handler(ctx, in)
-	}
-	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: srv, FullMethod: "/protocol.Wallet/GetTransactionInfoById"}, handler)
+	return true
 }
 
 func grpcBroadcastTransaction(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -157,7 +132,15 @@ func grpcBroadcastTransaction(srv interface{}, ctx context.Context, dec func(int
 		return nil, err
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(*walletGRPCServer).broadcastTransaction(ctx, req.(*core.Transaction))
+		w := srv.(*walletGRPCServer)
+		if failure := w.api.transactionSubmissionError(); failure != nil {
+			code := codes.FailedPrecondition
+			if failure == errRPCNileReadOnly {
+				code = codes.PermissionDenied
+			}
+			return nil, status.Error(code, failure.message)
+		}
+		return w.broadcastTransaction(ctx, req.(*core.Transaction))
 	}
 	if interceptor == nil {
 		return handler(ctx, in)
@@ -180,7 +163,14 @@ func grpcGetNodeInfo(srv interface{}, ctx context.Context, dec func(interface{})
 }
 
 func (s *walletGRPCServer) getNowBlock(context.Context) (*core.Block, error) {
-	backend := s.api.backendSnapshot()
+	backend, revision := s.api.backendBinding()
+	if head, checked, failure := s.api.readNileWalletNowBlock(backend, revision); checked {
+		return head, walletBlockGRPCError(failure)
+	}
+	return legacyWalletNowBlock(backend)
+}
+
+func legacyWalletNowBlock(backend Backend) (*core.Block, error) {
 	if backend == nil {
 		return nil, status.Error(codes.Unavailable, "node state is not ready")
 	}
@@ -191,69 +181,118 @@ func (s *walletGRPCServer) getNowBlock(context.Context) (*core.Block, error) {
 }
 
 func (s *walletGRPCServer) getBlockByNumber(_ context.Context, req *apiProto.NumberMessage) (*core.Block, error) {
-	reader, ok := s.api.backendSnapshot().(blockBackend)
-	if !ok {
-		return nil, status.Error(codes.Unavailable, "block lookup is not available")
+	q, failure := s.api.walletBlockReader()
+	if failure != nil {
+		return nil, walletBlockGRPCError(failure)
 	}
-	block, err := reader.BlockByNumber(req.GetNum())
-	if err != nil {
-		return nil, status.Error(codes.NotFound, "block not found")
-	}
-	return block, nil
+	result, failure := q.byNumber(req.GetNum())
+	return result, walletBlockGRPCError(failure)
 }
 
 func (s *walletGRPCServer) getBlockByID(_ context.Context, req *apiProto.BytesMessage) (*core.Block, error) {
-	reader, ok := s.api.backendSnapshot().(blockBackend)
-	if !ok {
-		return nil, status.Error(codes.Unavailable, "block lookup is not available")
+	q, failure := s.api.walletBlockReader()
+	if failure != nil {
+		return nil, walletBlockGRPCError(failure)
 	}
-	block, err := reader.BlockByID(req.GetValue())
-	if err != nil {
-		return nil, status.Error(codes.NotFound, "block not found")
+	result, failure := q.byID(req.GetValue())
+	return result, walletBlockGRPCError(failure)
+}
+
+func walletBlockGRPCError(failure *walletBlockFailure) error {
+	if failure == nil {
+		return nil
 	}
-	return block, nil
+	code := codes.Unavailable
+	switch failure.httpCode {
+	case http.StatusBadRequest:
+		code = codes.InvalidArgument
+	case http.StatusBadGateway:
+		code = codes.DataLoss
+	case http.StatusNotFound:
+		code = codes.NotFound
+	}
+	return status.Error(code, failure.message)
 }
 
 func (s *walletGRPCServer) getAccount(_ context.Context, req *core.Account) (*core.Account, error) {
-	backend := s.api.backendSnapshot()
-	if backend == nil {
-		return nil, status.Error(codes.Unavailable, "node state is not ready")
+	q, failure := s.api.walletAccountReader()
+	if failure != nil {
+		return nil, walletAccountGRPCError(failure)
 	}
-	account, err := backend.Account(req.GetAddress())
-	if err != nil {
-		return nil, status.Error(codes.NotFound, "account not found")
+	account, failure := q.get(req.GetAddress())
+	return account, walletAccountGRPCError(failure)
+}
+
+func walletAccountGRPCError(failure *walletAccountFailure) error {
+	if failure == nil {
+		return nil
 	}
-	return account, nil
+	code := codes.Unavailable
+	switch failure.httpCode {
+	case http.StatusBadRequest:
+		code = codes.InvalidArgument
+	case http.StatusNotFound:
+		code = codes.NotFound
+	case http.StatusInternalServerError:
+		code = codes.Internal
+	case http.StatusBadGateway:
+		code = codes.DataLoss
+	}
+	return status.Error(code, failure.message)
 }
 
 func (s *walletGRPCServer) getTransactionByID(_ context.Context, req *apiProto.BytesMessage) (*core.Transaction, error) {
-	reader, ok := s.api.backendSnapshot().(transactionReader)
-	if !ok {
-		return nil, status.Error(codes.Unavailable, "transaction lookup is not available")
+	q, failure := s.api.walletTransactionReader()
+	if failure != nil {
+		return nil, walletTransactionGRPCError(failure)
 	}
-	if len(req.GetValue()) != 32 {
-		return nil, status.Error(codes.InvalidArgument, "transaction id must be 32 bytes")
+	tx, failure := q.get(req.GetValue())
+	return tx, walletTransactionGRPCError(failure)
+}
+
+func walletTransactionGRPCError(failure *walletTransactionFailure) error {
+	if failure == nil {
+		return nil
 	}
-	tx, _, err := reader.TransactionByID(req.GetValue())
-	if err != nil {
-		return nil, status.Error(codes.NotFound, "transaction not found")
+	code := codes.Unavailable
+	switch failure.httpCode {
+	case http.StatusBadRequest:
+		code = codes.InvalidArgument
+	case http.StatusNotFound:
+		code = codes.NotFound
+	case http.StatusInternalServerError:
+		code = codes.Internal
+	case http.StatusBadGateway:
+		code = codes.DataLoss
 	}
-	return tx, nil
+	return status.Error(code, failure.message)
 }
 
 func (s *walletGRPCServer) getTransactionInfoByID(_ context.Context, req *apiProto.BytesMessage) (*core.TransactionInfo, error) {
-	reader, ok := s.api.backendSnapshot().(transactionReader)
-	if !ok {
-		return nil, status.Error(codes.Unavailable, "transaction lookup is not available")
+	q, failure := s.api.walletReceiptReader()
+	if failure != nil {
+		return nil, walletReceiptGRPCError(failure)
 	}
-	if len(req.GetValue()) != 32 {
-		return nil, status.Error(codes.InvalidArgument, "transaction id must be 32 bytes")
+	info, failure := q.get(req.GetValue())
+	return info, walletReceiptGRPCError(failure)
+}
+
+func walletReceiptGRPCError(failure *walletReceiptFailure) error {
+	if failure == nil {
+		return nil
 	}
-	info, err := reader.TransactionInfoByID(req.GetValue())
-	if err != nil {
-		return nil, status.Error(codes.NotFound, "transaction info not found")
+	code := codes.Unavailable
+	switch failure.httpCode {
+	case http.StatusBadRequest:
+		code = codes.InvalidArgument
+	case http.StatusNotFound:
+		code = codes.NotFound
+	case http.StatusInternalServerError:
+		code = codes.Internal
+	case http.StatusBadGateway:
+		code = codes.DataLoss
 	}
-	return info, nil
+	return status.Error(code, failure.message)
 }
 
 func (s *walletGRPCServer) broadcastTransaction(_ context.Context, tx *core.Transaction) (*apiProto.Return, error) {
@@ -269,9 +308,16 @@ func (s *walletGRPCServer) broadcastTransaction(_ context.Context, tx *core.Tran
 }
 
 func (s *walletGRPCServer) getNodeInfo(_ context.Context) (*core.NodeInfo, error) {
+	b, revision := s.api.backendBinding()
+	if head, checked, err := s.api.readNileNowHead(b, revision); checked {
+		if err != nil {
+			return nil, walletBlockGRPCError(walletNowHeadFailure(err))
+		}
+		return &core.NodeInfo{Block: fmt.Sprintf("%d", head.GetBlockHeader().GetRawData().GetNumber())}, nil
+	}
 	result := &core.NodeInfo{}
-	if head := s.api.backendSnapshot(); head != nil {
-		if block := head.HeadBlock(); block != nil {
+	if b != nil {
+		if block := b.HeadBlock(); block != nil {
 			result.Block = fmt.Sprintf("%d", block.GetBlockHeader().GetRawData().GetNumber())
 		}
 	}
