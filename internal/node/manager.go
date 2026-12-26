@@ -376,16 +376,10 @@ func (m *Manager) blockByNumberLocked(number int64) (*core.Block, error) {
 			current = current.Parent
 			continue
 		}
-		if m.verifiedCanonicalIDs != nil && m.historicalBlock != nil && current.Num-number > 64 {
-			if id, ok := m.verifiedCanonicalIDs[number]; ok {
-				b, err := m.historicalBlock(id[:])
-				if err != nil {
-					return nil, err
-				}
-				if b != nil && block.Number(b) == number {
-					return proto.Clone(b).(*core.Block), nil
-				}
-			}
+		if b, _, err := m.indexedHistoryUnsafe(current.Num, number); err != nil {
+			return nil, err
+		} else if b != nil {
+			return proto.CloneOf(b), nil
 		}
 		parent, err := m.historicalQueryParentUnsafe(current, checkedHistory)
 		if err != nil {

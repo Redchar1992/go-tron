@@ -7,12 +7,40 @@ import (
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/db"
 	"github.com/Redchar1992/go-tron/internal/khaos"
+	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
 var (
 	errInvalidHistoricalQueryParent = errors.New("manager: invalid historical parent link")
 	errHistoricalQueryReadFailed    = errors.New("manager: historical parent read failed")
 )
+
+// indexedHistoryUnsafe returns a nil block without error only when the caller
+// should walk parents. Once a deep lookup hits the verified index, the reader
+// must supply that exact block. The caller holds chainMu.
+func (m *Manager) indexedHistoryUnsafe(from, height int64) (*core.Block, [block.HashLen]byte, error) {
+	var zero [block.HashLen]byte
+	if from-height <= 64 || m.historicalBlock == nil {
+		return nil, zero, nil
+	}
+	id, ok := m.verifiedCanonicalIDs[height]
+	if !ok {
+		return nil, zero, nil
+	}
+	lookup := id // The reader may reuse the selector as scratch space.
+	b, err := m.historicalBlock(lookup[:])
+	if err != nil {
+		return nil, zero, err
+	}
+	if b == nil || block.Number(b) != height {
+		return nil, zero, errInvalidHistoricalQueryParent
+	}
+	got, err := block.ID(b)
+	if err != nil || !bytes.Equal(got, id[:]) {
+		return nil, zero, errInvalidHistoricalQueryParent
+	}
+	return b, id, nil
+}
 
 // historicalQueryParentUnsafe walks one checked edge for the two canonical
 // read queries. The caller holds chainMu. A child returned by this helper is

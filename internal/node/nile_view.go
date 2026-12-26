@@ -176,21 +176,10 @@ func (v *managerNileView) canonicalIDLocked(height int64) ([block.HashLen]byte, 
 			current = current.Parent
 			continue
 		}
-		if m.verifiedCanonicalIDs != nil && m.historicalBlock != nil && current.Num-height > 64 {
-			if id, ok := m.verifiedCanonicalIDs[height]; ok {
-				b, err := m.historicalBlock(id[:])
-				if err != nil {
-					return zero, false, err
-				}
-				if b == nil || block.Number(b) != height {
-					return zero, false, errInvalidHistoricalQueryParent
-				}
-				gotID, err := block.ID(b)
-				if err != nil || !bytes.Equal(gotID, id[:]) {
-					return zero, false, errInvalidHistoricalQueryParent
-				}
-				return id, true, nil
-			}
+		if b, id, err := m.indexedHistoryUnsafe(current.Num, height); err != nil {
+			return zero, false, err
+		} else if b != nil {
+			return id, true, nil
 		}
 		parent, err := m.historicalQueryParentUnsafe(current, checkedHistory)
 		if err != nil {
