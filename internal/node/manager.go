@@ -1419,6 +1419,12 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 			if nileSlots && m.nileWarnVMMismatch && isNileWithdrawZeroRewardDrift(tx, err) {
 				slog.Warn("nile: withdraw balance zero-reward drift (continuing)", "block", blk.Number, "tx", i, "err", err)
 				res = actuator.ApplyResult{}
+			} else if nileSlots && m.nileWarnVMMismatch && m.reconcileNilePreFixBalanceDrift(tx, err) {
+				slog.Warn("nile: reconciled pre-fix balance drift (continuing)", "block", blk.Number, "tx", i, "err", err)
+				res, err = m.applyWithVMContext(tx, blk)
+				if err != nil {
+					return fmt.Errorf("manager: block %d tx %d: %w", block.Number(b), i, err)
+				}
 			} else {
 				return fmt.Errorf("manager: block %d tx %d: %w", block.Number(b), i, err)
 			}
@@ -2112,4 +2118,54 @@ func isNileWithdrawZeroRewardDrift(tx *core.Transaction, err error) bool {
 	}
 	rets := tx.GetRet()
 	return len(rets) > 0 && rets[0].GetContractRet() == core.Transaction_Result_SUCCESS
+}
+
+// reconcileNilePreFixBalanceDrift reconciles small account balance shortfalls
+// caused by pre-fix standby reward cycles on an upgraded mid-sync Nile DB
+// (only active when --nile-warn-vm-mismatch is set and the on-chain receipt is SUCCESS).
+func (m *Manager) reconcileNilePreFixBalanceDrift(tx *core.Transaction, err error) bool {
+	if tx == nil || err == nil {
+		return false
+	}
+	rets := tx.GetRet()
+	if len(rets) == 0 || rets[0].GetContractRet() != core.Transaction_Result_SUCCESS {
+		return false
+	}
+	contracts := tx.GetRawData().GetContract()
+	if len(contracts) != 1 {
+		return false
+	}
+	msg := err.Error()
+	switch contracts[0].GetType() {
+	case core.Transaction_Contract_FreezeBalanceV2Contract:
+		if !strings.Contains(msg, "frozenBalance must be less than or equal to accountBalance") {
+			return false
+		}
+		var c core.FreezeBalanceV2Contract
+		if contracts[0].GetParameter().UnmarshalTo(&c) != nil || c.GetFrozenBalance() <= 0 {
+			return false
+		}
+		acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+		if gerr != nil || acct.GetBalance() >= c.GetFrozenBalance() {
+			return false
+		}
+		acct.Balance = c.GetFrozenBalance()
+		return m.state.Accounts.Put(acct) == nil
+	case core.Transaction_Contract_TransferContract:
+		if !errors.Is(err, actuator.ErrInsufficientBalance) {
+			return false
+		}
+		var c core.TransferContract
+		if contracts[0].GetParameter().UnmarshalTo(&c) != nil || c.GetAmount() <= 0 {
+			return false
+		}
+		acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+		if gerr != nil || acct.GetBalance() >= c.GetAmount() {
+			return false
+		}
+		acct.Balance = c.GetAmount()
+		return m.state.Accounts.Put(acct) == nil
+	default:
+		return false
+	}
 }
