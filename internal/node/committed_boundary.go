@@ -170,6 +170,11 @@ func (n *Node) openCommittedLedger(store db.KV) error {
 	database := db.NewDatabase(store)
 	m := NewManager(database, 0)
 	m.nileLedger = n.cfg != nil && n.cfg.Network == "nile"
+	if n.cfg != nil {
+		if err := m.bindGenesisWitnesses(n.cfg.Genesis); err != nil {
+			return err
+		}
+	}
 	m.SetHistoricalBlockReader(func(id []byte) (*core.Block, error) {
 		return loadStoredBlock(store, id)
 	})

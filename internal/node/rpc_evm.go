@@ -30,12 +30,13 @@ func (m *Manager) ConstantCall(from, to, data []byte, value int64, blockNum *int
 	}
 
 	blk := actuator.BlockContext{
-		Number:     hdr.GetNumber(),
-		Timestamp:  hdr.GetTimestamp(),
-		Witness:    hdr.GetWitnessAddress(),
-		Version:    hdr.GetVersion(),
-		GenesisID:  m.vmGenesisID,
-		AncestorID: m.vmAncestors(hdr.GetNumber(), hdr.GetParentHash()),
+		Number:           hdr.GetNumber(),
+		Timestamp:        hdr.GetTimestamp(),
+		Witness:          hdr.GetWitnessAddress(),
+		Version:          hdr.GetVersion(),
+		GenesisID:        m.vmGenesisID,
+		IsGenesisWitness: m.isGenesisWitness,
+		AncestorID:       m.vmAncestors(hdr.GetNumber(), hdr.GetParentHash()),
 	}
 	return actuator.ConstantCall(m.state, blk, from, to, data, value)
 }

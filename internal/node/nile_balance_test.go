@@ -192,6 +192,7 @@ func replayNileAccount(t *testing.T, tr nileBalanceTrace) {
 	if cold == "" || archive == "" {
 		t.Fatal("both Nile replay inputs are required")
 	}
+	voteFixture := readNileVoteFixture(t)
 	blocks, err := pebble.Open(archive, &pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
 	if err != nil {
 		t.Fatal(err)
@@ -266,6 +267,9 @@ func replayNileAccount(t *testing.T, tr nileBalanceTrace) {
 		t.Fatal(err)
 	}
 	m := n.Manager()
+	if m.nileWarnVMMismatch {
+		t.Fatal("historical replay requires strict VM result checks")
+	}
 	m.SetSolidifyRetention(64)
 	var fees []bandwidth.Receipt
 	var calls []*actuator.Receipt
@@ -284,6 +288,7 @@ func replayNileAccount(t *testing.T, tr nileBalanceTrace) {
 				}
 				t.Fatalf("#%d execution: %v", h, err)
 			}
+			voteFixture.checkHistoricalCall(t, b, calls)
 			for pos < len(tr.Transactions) && tr.Transactions[pos].Height == h {
 				r := tr.Transactions[pos]
 				if r.BlockID != hex.EncodeToString(id) || r.Index < 0 || r.Index >= len(b.Transactions) || hex.EncodeToString(actuator.TxID(b.Transactions[r.Index])) != r.TxID {

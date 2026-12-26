@@ -52,11 +52,13 @@ func SortNativeWitnesses(ranked []*core.Witness, optimized bool) {
 		if optimized {
 			return bytes.Compare(a.Address, b.Address) > 0
 		}
-		return byteStringHash(a.Address) > byteStringHash(b.Address)
+		return ByteStringHash(a.Address) > ByteStringHash(b.Address)
 	})
 }
 
-func byteStringHash(addr []byte) int32 {
+// ByteStringHash is protobuf-java's signed-byte hash used for witness
+// ranking and the bucket order of TVM VoteWitnessProcessor.
+func ByteStringHash(addr []byte) int32 {
 	h := int32(len(addr))
 	for _, b := range addr {
 		h = 31*h + int32(int8(b))

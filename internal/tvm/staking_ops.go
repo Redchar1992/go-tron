@@ -15,7 +15,7 @@ import (
 //   - allowTvmFreezeV2 (Stake2.0, = supportUnfreezeDelay): FREEZEBALANCEV2, UNFREEZEBALANCEV2,
 //     CANCELALLUNFREEZEV2, WITHDRAWEXPIREUNFREEZE, DELEGATERESOURCE, UNDELEGATERESOURCE
 //
-// FREEZEBALANCEV2 uses the live ledger's activation and revocable state.
+// Votes, reward withdrawals and FREEZEBALANCEV2 use the revocable ledger.
 // Other unsupported operations retain their individual proposal gates.
 //
 // ErrStakingOpDeferred is returned by the staking/vote opcodes while their state machine is
@@ -38,6 +38,7 @@ func opFreezeBalanceV2(in *interpreter, sc *scope) error {
 	if !ok {
 		return ErrStakingOpDeferred
 	}
+	in.bumpStakingNonce(sc)
 	kind, _ := sc.stack.pop()
 	amount, _ := sc.stack.pop()
 	if !kind.IsUint64() || kind.Uint64() > 2 || !amount.IsUint64() || amount.Uint64() > math.MaxInt64 {

@@ -9,8 +9,10 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/actuator"
+	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/checkpoint"
+	"github.com/Redchar1992/go-tron/internal/genesis"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
@@ -58,6 +60,7 @@ func (m *Manager) seedVMRoot(root *core.Block, snapshotID []byte) error {
 // the Manager, not from caller-supplied transaction or block context fields.
 func (m *Manager) applyWithVMContext(tx *core.Transaction, blk actuator.BlockContext) (actuator.ApplyResult, error) {
 	blk.GenesisID = m.vmGenesisID
+	blk.IsGenesisWitness = m.isGenesisWitness
 	if m.checkpointAdmission && m.db.IsCheckpointView() {
 		// The native overlay is mainnet-only: checkpoint.Open/checkAnchor
 		// independently checked block-index[0] before it could be installed.
@@ -72,4 +75,26 @@ func (m *Manager) applyWithVMContext(tx *core.Transaction, blk actuator.BlockCon
 		blk.GenesisID = [block.HashLen]byte(id)
 	}
 	return actuator.Apply(m.state, tx, blk)
+}
+
+// The genesis header does not encode its witnesses. Bind the configured
+// set before journal replay as well as on initial chain creation.
+func (m *Manager) bindGenesisWitnesses(cfg *genesis.Config) error {
+	if cfg == nil || cfg.Witnesses == nil {
+		m.isGenesisWitness = nil
+		return nil
+	}
+	set := make(map[string]struct{}, len(cfg.Witnesses))
+	for i, w := range cfg.Witnesses {
+		addr, err := address.FromBase58(w.Address)
+		if err != nil {
+			return fmt.Errorf("genesis witness %d: %w", i, err)
+		}
+		set[string(addr.Bytes())] = struct{}{}
+	}
+	m.isGenesisWitness = func(addr []byte) bool {
+		_, ok := set[string(addr)]
+		return ok
+	}
+	return nil
 }

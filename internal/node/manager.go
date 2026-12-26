@@ -57,24 +57,25 @@ type appliedRef struct {
 
 // Manager drives the block/transaction pipeline over state + db + khaos.
 type Manager struct {
-	db                *db.Database
-	state             *state.State
-	khaos             *khaos.KhaosDB
-	vmGenesisID       [block.HashLen]byte // block zero survives Khaos pruning; never the current head
-	vmSnapshotID      [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
-	lowestRetained    int64               // proven lower bound for continuous canonical block reads
-	importHeight      int64               // snapshot state cannot be rolled back below this height
+	db                 *db.Database
+	state              *state.State
+	khaos              *khaos.KhaosDB
+	vmGenesisID        [block.HashLen]byte // block zero survives Khaos pruning; never the current head
+	isGenesisWitness   func([]byte) bool   // immutable withdrawal exclusions, independent of active SRs
+	vmSnapshotID       [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
+	lowestRetained     int64               // proven lower bound for continuous canonical block reads
+	importHeight       int64               // snapshot state cannot be rolled back below this height
 	nileLedger         bool                // named Nile, including journal replay before services start
 	nileWarnVMMismatch bool                // log instead of aborting on unimplemented TVM opcode result diffs during live sync
 	nileWriteErr       error               // a failed write can have reached disk; reopen to resolve
-	solidifyRetention int                 // memory policy, never a source of consensus finality
-	applied           []appliedRef        // head branch above the committed base; aligned with db sessions
-	lenient           bool                // replay-provisioning: auto-fund missing TransferContract owners
-	receiptSink       func(blockNum int64, receipts []*actuator.Receipt)
-	feeSink           func(blockNum int64, receipts []bandwidth.Receipt)
-	settlementSink    func(*CheckpointSettlement)
-	checkpointTx      *int // optional rejection position, -1 outside the included transaction loop
-	stateProvider     actuator.StateProvider
+	solidifyRetention  int                 // memory policy, never a source of consensus finality
+	applied            []appliedRef        // head branch above the committed base; aligned with db sessions
+	lenient            bool                // replay-provisioning: auto-fund missing TransferContract owners
+	receiptSink        func(blockNum int64, receipts []*actuator.Receipt)
+	feeSink            func(blockNum int64, receipts []bandwidth.Receipt)
+	settlementSink     func(*CheckpointSettlement)
+	checkpointTx       *int // optional rejection position, -1 outside the included transaction loop
+	stateProvider      actuator.StateProvider
 	// replayFilter narrows execution for a mid-chain differential fixture to the transactions
 	// whose historical pre-state was captured. Block roots are still checked over the complete
 	// transaction list; skipped transactions are an explicit scope choice, not a silent no-op.
@@ -1079,6 +1080,9 @@ func (m *Manager) InitGenesis(cfg *genesis.Config) error {
 	gb, err := cfg.Block()
 	if err != nil {
 		return fmt.Errorf("manager: build genesis block: %w", err)
+	}
+	if err := m.bindGenesisWitnesses(cfg); err != nil {
+		return err
 	}
 	if err := cfg.Load(m.state); err != nil {
 		return fmt.Errorf("manager: load genesis state: %w", err)

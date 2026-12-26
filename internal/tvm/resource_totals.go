@@ -32,19 +32,50 @@ type rewardSource interface {
 	TVMVoteEnabled() (bool, error)
 	TVMRewardBalance(addr []byte) (int64, error)
 	TVMTotalVotes(addr []byte) (int64, error)
+	TVMVotes(addr, witness []byte) (int64, error)
+	TVMWitnessVotes(addr []byte) (int64, bool, error)
 }
 
-type totalVotes struct{ source rewardSource }
+type voteQuery struct {
+	source   rewardSource
+	selector byte
+}
 
-func (totalVotes) RequiredEnergy([]byte) uint64 { return 20 }
-func (p totalVotes) Run(input []byte) ([]byte, error) {
-	out := make([]byte, 32)
-	if len(input) != 32 {
+func (p voteQuery) RequiredEnergy([]byte) uint64 {
+	if p.selector == 0x07 {
+		return 500
+	}
+	return 20
+}
+
+func (p voteQuery) Run(input []byte) ([]byte, error) {
+	out := make([]byte, wordSize)
+	width := wordSize
+	if p.selector == 0x07 {
+		width *= 2
+	}
+	if len(input) != width {
 		return out, nil
 	}
-	var addr uint256.Int
-	addr.SetBytes(input)
-	value, err := p.source.TVMTotalVotes(wordToAddr(&addr))
+	addr := toTronAddress(input[:wordSize])
+	var value int64
+	var err error
+	switch p.selector {
+	case 0x06: // isSrCandidate
+		var exists bool
+		_, exists, err = p.source.TVMWitnessVotes(addr)
+		if exists {
+			value = 1
+		}
+	case 0x07: // voteCount
+		value, err = p.source.TVMVotes(addr, toTronAddress(input[wordSize:]))
+	case 0x08: // usedVoteCount
+		value, err = p.source.TVMVotes(addr, nil)
+	case 0x09: // receivedVoteCount, as of the last tally
+		value, _, err = p.source.TVMWitnessVotes(addr)
+	case 0x0a: // totalVoteCount
+		value, err = p.source.TVMTotalVotes(addr)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +103,7 @@ func lookupResourcePrecompile(state StateDB, to, caller []byte) (Precompile, err
 	if len(to) != 21 {
 		return nil, nil
 	}
-	if (to[20] == 5 || to[20] == 0x0a) && string(to) == string(precompileAddr(0x1000000+uint64(to[20]))) {
+	if to[20] >= 5 && to[20] <= 0x0a && string(to) == string(precompileAddr(0x1000000+uint64(to[20]))) {
 		s, ok := state.(rewardSource)
 		if !ok {
 			return nil, nil
@@ -81,8 +112,8 @@ func lookupResourcePrecompile(state StateDB, to, caller []byte) (Precompile, err
 		if err != nil || !on {
 			return nil, err
 		}
-		if to[20] == 0x0a {
-			return totalVotes{s}, nil
+		if to[20] != 5 {
+			return voteQuery{source: s, selector: to[20]}, nil
 		}
 		return rewardBalance{source: s, caller: caller}, nil
 	}

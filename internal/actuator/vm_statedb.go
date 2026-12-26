@@ -84,6 +84,7 @@ type vmAccount struct {
 	codeDirty       bool
 	childMetadata   *core.SmartContract // immutable; staged with a nested CREATE's code
 	frozenV2        [2]int64            // new bandwidth and energy principal in this transaction
+	voting          *vmVoteState        // immutable once installed, replaced on the next successful action
 	destroyChild    bool                // removed on successful top-level finalization only
 	exists          bool
 }
@@ -101,6 +102,7 @@ func (a *vmAccount) clone() *vmAccount {
 		codeDirty:     a.codeDirty,
 		childMetadata: a.childMetadata,
 		frozenV2:      a.frozenV2,
+		voting:        a.voting,
 		destroyChild:  a.destroyChild,
 		exists:        a.exists,
 	}
@@ -407,15 +409,15 @@ func (s *vmStateDB) flushDirty() error {
 		if a.destroyChild {
 			// Nothing existed before CREATE. Suppress only the child's rows
 			// at finalization. Calls it made to other contracts still commit.
-			if !a.balance.IsZero() || a.frozenV2 != [2]int64{} || len(a.dirtySlot) != 0 || s.codeHashUpdates[k] != nil {
+			if !a.balance.IsZero() || a.frozenV2 != [2]int64{} || a.voting != nil || len(a.dirtySlot) != 0 || s.codeHashUpdates[k] != nil {
 				return errors.New("actuator: unsupported residual state for destroyed child")
 			}
 			continue
 		}
-		if a.balDirty {
+		if a.balDirty || a.voting != nil {
 			acct, err := s.st.Accounts.Get(addr)
 			if err != nil {
-				if !errors.Is(err, db.ErrNotFound) || a.frozenV2 != [2]int64{} {
+				if !errors.Is(err, db.ErrNotFound) || a.frozenV2 != [2]int64{} || (a.voting != nil && !a.balDirty) {
 					return fmt.Errorf("actuator: flush balance: %w", err)
 				}
 				acct = &core.Account{Address: addr, Type: core.AccountType_Normal}
@@ -431,6 +433,11 @@ func (s *vmStateDB) flushDirty() error {
 				old := weightV2(acct, kind)
 				addFrozenV2(acct, kind, amount)
 				if err := addResourceWeight(s.st.Properties, kind, weightV2(acct, kind)-old); err != nil {
+					return err
+				}
+			}
+			if a.voting != nil {
+				if err := a.voting.flush(s.st, acct); err != nil {
 					return err
 				}
 			}

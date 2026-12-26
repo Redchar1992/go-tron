@@ -43,6 +43,9 @@ type BlockContext struct {
 	// An explicit repository null is different from unknown history (error).
 	// Bound by the Manager to the executing block's parent, never the peer tip.
 	AncestorID func(height int64) (id [32]byte, knownEmpty bool, err error)
+	// Genesis witnesses cannot withdraw via TVM. Nil denotes an unavailable
+	// list, distinct from an explicitly configured empty list.
+	IsGenesisWitness func(addr []byte) bool
 }
 
 // Context carries the mutable state stores, the contract under execution, and the

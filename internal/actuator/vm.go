@@ -412,8 +412,8 @@ func vmResultKind(res *tvm.Result) string {
 		return "INVALID_CODE"
 	case errors.Is(res.Err, tvm.ErrInvalidOpcode):
 		return "ILLEGAL_OPERATION"
-	case res.FaultOp == byte(tvm.MCOPY) && errors.Is(res.Err, tvm.ErrMemoryOverflow):
-		// v37 RuntimeImpl maps MCOPY's memoryOverflow to OUT_OF_MEMORY.
+	case (res.FaultOp == byte(tvm.MCOPY) || res.FaultOp == byte(tvm.VOTEWITNESS)) && errors.Is(res.Err, tvm.ErrMemoryOverflow):
+		// RuntimeImpl maps memoryOverflow to OUT_OF_MEMORY.
 		return "OUT_OF_MEMORY"
 	case errors.Is(res.Err, tvm.ErrBadJumpDest):
 		return "BAD_JUMP_DESTINATION"

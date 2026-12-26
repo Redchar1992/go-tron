@@ -1,0 +1,61 @@
+{
+  "source": [
+    "nile.trongrid.io/wallet/getblockbynum",
+    "api.nileex.io/wallet/gettransactioninfobyblocknum"
+  ],
+  "owner": "41fe136b239af7f16a7eb7b0748a98c0d338fa90bd",
+  "freezeEnergySUN": 3083401,
+  "votes": [
+    {
+      "witness": "TJmka325yjJKeFpQDwKSQAoNwEyNGhsaEV",
+      "count": 4937458
+    },
+    {
+      "witness": "TKq6K1S2T1QSbNPXTRWaTAdBxxUvSWu63V",
+      "count": 4937458
+    },
+    {
+      "witness": "TBW2Zid35siEU8tWNmhgnJdKghYPLLi8bg",
+      "count": 4937458
+    },
+    {
+      "witness": "TGZw4WhCYJ93a2Lo2pc2vhdAarJTp15GqV",
+      "count": 4937459
+    }
+  ],
+  "withdrawSUN": 3438009,
+  "cases": [
+    {
+      "height": 73860602,
+      "blockID": "00000000046705fa9a1af874901c74c42ea8c1c9051b40ccedb42736140e8726",
+      "timestamp": 1798133973000,
+      "version": 41,
+      "index": 3,
+      "txID": "94736827d696d305569b252a445e91703bfba9991eb5797f929489eee4a53422",
+      "rawDataHex": "0a0205e72208a599ac323f45bbab40bfc08fc9aa345a6d081f12690a31747970652e676f6f676c65617069732e636f6d2f70726f746f636f6c2e54726967676572536d617274436f6e747261637412340a154165fa68800fff5a10346d1a3aa1fb2ce92f2e297112154126ae7105ab89aaa47bb4515b4e686a7f039af2e62204dd5117b070dfeb8bc9aa34900180e497d012",
+      "receipt": {
+        "energy_usage": 26747,
+        "energy_fee": 8141500,
+        "energy_usage_total": 108162,
+        "net_usage": 280,
+        "result": "SUCCESS"
+      }
+    },
+    {
+      "height": 73860613,
+      "blockID": "0000000004670605d10e7cace0cae156188f2cbd74e0f16c4628009677a366e4",
+      "timestamp": 1798134012000,
+      "version": 41,
+      "index": 0,
+      "txID": "7ace35906f25ca53a48cfe7546ef64cae3bdb63e57be6ec345d17edbb1d6bda2",
+      "rawDataHex": "0a0205f22208ae6ebb6dd26cb78540a3ef91c9aa345a6d081f12690a31747970652e676f6f676c65617069732e636f6d2f70726f746f636f6c2e54726967676572536d617274436f6e747261637412340a154165fa68800fff5a10346d1a3aa1fb2ce92f2e2971121541fe136b239af7f16a7eb7b0748a98c0d338fa90bd2204b9f412b070c39a8ec9aa34900180e1eb17",
+      "receipt": {
+        "energy_usage": 25592,
+        "energy_fee": 4573600,
+        "energy_usage_total": 71328,
+        "net_fee": 279000,
+        "result": "SUCCESS"
+      }
+    }
+  ]
+}

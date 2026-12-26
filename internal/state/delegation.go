@@ -60,6 +60,9 @@ func (s *DelegationStore) getInt64(key []byte, def int64) (int64, error) {
 		}
 		return 0, err
 	}
+	if len(b) != 8 {
+		return 0, errors.New("delegation: invalid int64 length")
+	}
 	return int64(binary.BigEndian.Uint64(b)), nil
 }
 

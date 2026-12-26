@@ -23,7 +23,7 @@ func (s *vmExecutionState) TVMStakingEnabled(op tvm.OpCode, pc int) (bool, error
 	case tvm.FREEZE, tvm.UNFREEZE, tvm.FREEZEEXPIRETIME:
 		active, err = s.flag("ALLOW_TVM_FREEZE", false)
 	case tvm.VOTEWITNESS, tvm.WITHDRAWREWARD:
-		active, err = s.TVMVoteEnabled()
+		return s.TVMVoteEnabled()
 	default:
 		active, err = s.TVMFreezeV2()
 	}
@@ -98,6 +98,10 @@ func (s *vmExecutionState) TVMVoteEnabled() (bool, error) {
 // VoteRewardUtil.queryReward is a read of the calling contract, including
 // allowance. Unlike the native withdrawal path it always uses Vi.
 func (s *vmExecutionState) TVMRewardBalance(addr []byte) (int64, error) {
+	if a := s.dirty[string(addr)]; a != nil && a.voting != nil {
+		// The first vote or withdrawal already settled this cycle.
+		return a.voting.allowance, nil
+	}
 	a, err := s.st.Accounts.Get(addr)
 	if errors.Is(err, db.ErrNotFound) && s.provider == nil {
 		return 0, nil
@@ -155,32 +159,38 @@ func (s *vmExecutionState) TVMFreezeBalanceV2(addr []byte, amount int64, resourc
 }
 
 func (s *vmExecutionState) TVMTotalVotes(addr []byte) (int64, error) {
-	a, err := s.st.Accounts.Get(addr)
-	if errors.Is(err, db.ErrNotFound) && s.provider == nil {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, s.failInput("total votes", err)
-	}
-	if !bytes.Equal(a.GetAddress(), addr) {
-		return 0, s.failInput("total votes", errors.New("mismatched account"))
-	}
-	v2, err := s.TVMFreezeV2()
-	if err != nil {
+	a, err := s.voteAccount(addr)
+	if err != nil || a == nil {
 		return 0, err
 	}
-	if v2 {
-		on, err := s.flag("ALLOW_NEW_RESOURCE_MODEL", false)
-		if err != nil {
-			return 0, s.failInput("total votes", err)
-		}
-		if on {
-			return 0, s.failInput("total votes", errors.New("new resource model unsupported"))
-		}
-	}
+	power, err := s.votePower(a)
+	return power / trxPrecision, err
+}
+
+// VoteWitnessProcessor and TotalVoteCount must see the same TRON power,
+// including a successful FREEZEBALANCEV2 in an earlier frame of this tx.
+func (s *vmExecutionState) votePower(a *core.Account) (int64, error) {
 	power := tronPower(a)
-	if pending := s.dirty[string(addr)]; pending != nil {
+	if pending := s.dirty[string(a.Address)]; pending != nil {
 		power += pending.frozenV2[0] + pending.frozenV2[1]
 	}
-	return power / trxPrecision, nil
+	v2, err := s.TVMFreezeV2()
+	if err != nil || !v2 {
+		return power, err
+	}
+	on, err := s.flag("ALLOW_NEW_RESOURCE_MODEL", false)
+	if err != nil {
+		return 0, s.failInput("TRON power", err)
+	}
+	if on {
+		switch a.GetOldTronPower() {
+		case -1:
+			power = 0
+		case 0: // Until migration all normal stake remains eligible.
+		default:
+			power = a.GetOldTronPower()
+		}
+		power += a.GetTronPower().GetFrozenBalance() + frozenV2Amount(a, core.ResourceCode_TRON_POWER)
+	}
+	return power, nil
 }

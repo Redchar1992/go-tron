@@ -205,7 +205,7 @@ func buildTable() {
 	gate(CALLTOKENID, transferTrc10)
 
 	// Match the proposal gates and stack arities in OperationRegistry.
-	// Only FREEZEBALANCEV2 has a stateful executor. See staking_ops.go.
+	// Keep the remaining unsupported operations on the deferred path.
 	regStaking := func(op OpCode, pop, push int, fn func(VMConfig) bool) {
 		t[op] = &operation{exec: opStakingDeferred, gas: constGas(gasZero), pop: pop, push: push, enabled: fn}
 	}
@@ -214,8 +214,8 @@ func buildTable() {
 	regStaking(UNFREEZE, 2, 1, tvmFreeze)
 	regStaking(FREEZEEXPIRETIME, 2, 1, tvmFreeze)
 	tvmVote := func(c VMConfig) bool { return c.AllowTvmVote }
-	regStaking(VOTEWITNESS, 4, 1, tvmVote)
-	regStaking(WITHDRAWREWARD, 0, 1, tvmVote)
+	t[VOTEWITNESS] = &operation{exec: opVoteWitness, gas: gasVoteWitness, pop: 4, push: 1, enabled: tvmVote}
+	t[WITHDRAWREWARD] = &operation{exec: opWithdrawReward, gas: constGas(20000), pop: 0, push: 1, enabled: tvmVote}
 	tvmFreezeV2 := func(c VMConfig) bool { return c.AllowTvmFreezeV2 }
 	t[FREEZEBALANCEV2] = &operation{exec: opFreezeBalanceV2, gas: constGas(10000), pop: 2, push: 1, enabled: tvmFreezeV2}
 	regStaking(UNFREEZEBALANCEV2, 2, 1, tvmFreezeV2)

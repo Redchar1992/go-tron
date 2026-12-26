@@ -50,6 +50,8 @@ func TestVMResourcePrecompiles(t *testing.T) {
 	}
 	off := query(0x14, in, -1)
 	query(5, nil, -1)
+	query(6, in[:32], -1)
+	unavailable := query(7, in, -1)
 	must(st.Properties.PutInt64([]byte("UNFREEZE_DELAY_DAYS"), 14))
 	must(st.Properties.PutInt64([]byte("ALLOW_TVM_VOTE"), 1))
 	on := query(0x14, in, 24)
@@ -68,6 +70,17 @@ func TestVMResourcePrecompiles(t *testing.T) {
 	query(0x14, in, 0)
 	query(0x14, in[:63], 0)
 	query(0x13, make([]byte, 64), 0)
+	must(st.Witnesses.Put(&core.Witness{Address: sr, VoteCount: 123}))
+	copy(in[44:], sr[1:])
+	query(6, in[:32], 0)
+	query(6, in[32:], 1)
+	if q := query(7, in, 2); q.Energy.EnergyUsageTotal-unavailable.Energy.EnergyUsageTotal != 500 {
+		t.Fatal("voteCount cost")
+	}
+	query(7, in[:63], 0)
+	query(8, in[:32], 2)
+	query(9, in[:32], 0)
+	query(9, in[32:], 123)
 	query(0x0a, in[:32], 3)
 	query(5, nil, 17) // 7 allowance + 2 votes x (6 - 1)
 	query(5, in, 17)
@@ -142,8 +155,6 @@ func TestVMDeferredStakeInChildCall(t *testing.T) {
 		name, flag string
 		op         tvm.OpCode
 	}{
-		{"vote", "ALLOW_TVM_VOTE", tvm.VOTEWITNESS},
-		{"withdraw", "ALLOW_TVM_VOTE", tvm.WITHDRAWREWARD},
 		{"freeze", "ALLOW_TVM_FREEZE", tvm.FREEZE},
 		{"unfreezeV2", "UNFREEZE_DELAY_DAYS", tvm.UNFREEZEBALANCEV2},
 	} {
