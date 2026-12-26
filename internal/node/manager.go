@@ -2037,6 +2037,7 @@ func (m *Manager) applyCanonicalSuffix(previousID []byte, branch []*khaos.KBlock
 	if m.consensusRules != nil {
 		previousSchedule = m.consensusRules.Witnesses
 	}
+	previousRanking := m.nileStandbyCache
 	var oldSolid int64
 	if m.nileLedger && drop > 0 {
 		var err error
@@ -2082,6 +2083,9 @@ func (m *Manager) applyCanonicalSuffix(previousID []byte, branch []*khaos.KBlock
 		return nil
 	})
 	if err != nil {
+		// ReplaceSessions rolled back the ledger. A rejected branch can
+		// have the same cycle number but a different maintenance tally.
+		m.nileStandbyCache = previousRanking
 		if m.consensusRules != nil {
 			m.consensusRules.Witnesses = previousSchedule
 		}
