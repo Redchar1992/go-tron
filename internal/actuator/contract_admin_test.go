@@ -142,3 +142,38 @@ func TestContractAdminActuators(t *testing.T) {
 		t.Fatalf("participant AssetV2[1000001] = %d, want 100", otherAcc.AssetV2["1000001"])
 	}
 }
+
+func TestAssetIssueUsesJavaTronTokenIDNumProperty(t *testing.T) {
+	issuer := addr21(0x81)
+	receiver := addr21(0x82)
+	st, _ := newState(t, issuer, 5_000_000_000)
+	_ = st.Properties.PutInt64([]byte("ALLOW_SAME_TOKEN_NAME"), 1)
+	_ = st.Properties.PutInt64([]byte("TOKEN_ID_NUM"), 1007543)
+
+	txIssue := wrapContractTx(t, core.Transaction_Contract_AssetIssueContract, &core.AssetIssueContract{
+		OwnerAddress: issuer, Name: []byte("Coin"), Abbr: []byte("COIN"),
+		TotalSupply: 1_000_000_000_000_000, TrxNum: 5_000_000, Num: 1_000_000,
+		StartTime: 10_000, EndTime: 70_000, Precision: 6,
+	})
+	if _, err := Apply(st, txIssue, BlockContext{Number: 10, Timestamp: 15_000}); err != nil {
+		t.Fatalf("AssetIssue: %v", err)
+	}
+	gotNum, ok, err := st.Properties.GetInt64([]byte("TOKEN_ID_NUM"))
+	if err != nil || !ok || gotNum != 1007544 {
+		t.Fatalf("TOKEN_ID_NUM = (%d, %v, %v), want 1007544", gotNum, ok, err)
+	}
+	issue, err := st.AssetIssues.Get([]byte("1007544"), true)
+	if err != nil || issue.Id != "1007544" {
+		t.Fatalf("AssetIssues.Get(1007544): issue=%+v err=%v", issue, err)
+	}
+	txXfer := wrapContractTx(t, core.Transaction_Contract_TransferAssetContract, &core.TransferAssetContract{
+		AssetName: []byte("1007544"), OwnerAddress: issuer, ToAddress: receiver, Amount: 10_000_000,
+	})
+	if _, err := Apply(st, txXfer, BlockContext{Number: 11, Timestamp: 18_000}); err != nil {
+		t.Fatalf("TransferAsset 1007544: %v", err)
+	}
+	recvAcc, err := st.Accounts.Get(receiver)
+	if err != nil || recvAcc.AssetV2["1007544"] != 10_000_000 {
+		t.Fatalf("receiver AssetV2[1007544] = %+v err=%v", recvAcc, err)
+	}
+}

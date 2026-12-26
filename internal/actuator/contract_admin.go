@@ -465,7 +465,7 @@ func (a assetIssueActuator) Execute(ctx *Context) error {
 	if acct.GetBalance() < fee {
 		return ErrInsufficientBalance
 	}
-	latestID, ok, err := props.GetInt64([]byte("LATEST_ASSET_ISSUE_ID"))
+	latestID, ok, err := props.GetInt64([]byte("TOKEN_ID_NUM"))
 	if err != nil {
 		return err
 	}
@@ -473,7 +473,7 @@ func (a assetIssueActuator) Execute(ctx *Context) error {
 		latestID = defaultLatestTokenID
 	}
 	tokenID := latestID + 1
-	if err := props.PutInt64([]byte("LATEST_ASSET_ISSUE_ID"), tokenID); err != nil {
+	if err := props.PutInt64([]byte("TOKEN_ID_NUM"), tokenID); err != nil {
 		return err
 	}
 
