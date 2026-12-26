@@ -86,6 +86,7 @@ type vmAccount struct {
 	frozenV2        [2]int64            // new bandwidth and energy principal in this transaction
 	voting          *vmVoteState        // immutable once installed, replaced on the next successful action
 	destroyChild    bool                // removed on successful top-level finalization only
+	sweptTo         []byte              // beneficiary receiving TRC10 assets from SELFDESTRUCT
 	exists          bool
 }
 
@@ -104,6 +105,7 @@ func (a *vmAccount) clone() *vmAccount {
 		frozenV2:      a.frozenV2,
 		voting:        a.voting,
 		destroyChild:  a.destroyChild,
+		sweptTo:       append([]byte(nil), a.sweptTo...),
 		exists:        a.exists,
 	}
 	if a.code != nil {
@@ -404,13 +406,104 @@ func (s *vmStateDB) Flush() error {
 }
 
 func (s *vmStateDB) flushDirty() error {
-	for k, a := range s.dirty {
+	dirtyKeys := make([]string, 0, len(s.dirty))
+	for k := range s.dirty {
+		dirtyKeys = append(dirtyKeys, k)
+	}
+	sort.Strings(dirtyKeys)
+
+	// Pass 1: sweep TRC10 assets for any SELFDESTRUCT accounts before balances
+	// are flushed or destroyed accounts are deleted.
+	for _, k := range dirtyKeys {
+		a := s.dirty[k]
+		if len(a.sweptTo) == 0 {
+			continue
+		}
+		addr := []byte(k)
+		srcAcct, err := s.st.Accounts.Get(addr)
+		if err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				continue
+			}
+			return fmt.Errorf("actuator: selfdestruct read source assets: %w", err)
+		}
+		hasAssets := false
+		for _, v := range srcAcct.AssetV2 {
+			if v > 0 {
+				hasAssets = true
+				break
+			}
+		}
+		if !hasAssets {
+			for _, v := range srcAcct.Asset {
+				if v > 0 {
+					hasAssets = true
+					break
+				}
+			}
+		}
+		if !hasAssets {
+			continue
+		}
+		dstAcct, err := s.st.Accounts.Get(a.sweptTo)
+		if err != nil {
+			if !errors.Is(err, db.ErrNotFound) {
+				return fmt.Errorf("actuator: selfdestruct read beneficiary: %w", err)
+			}
+			dstAcct = &core.Account{Address: append([]byte(nil), a.sweptTo...), Type: core.AccountType_Normal}
+		}
+		if len(srcAcct.AssetV2) > 0 {
+			if dstAcct.AssetV2 == nil {
+				dstAcct.AssetV2 = make(map[string]int64, len(srcAcct.AssetV2))
+			}
+			for id, v := range srcAcct.AssetV2 {
+				if v > 0 {
+					dstAcct.AssetV2[id] += v
+				}
+			}
+			srcAcct.AssetV2 = nil
+		}
+		if len(srcAcct.Asset) > 0 {
+			if dstAcct.Asset == nil {
+				dstAcct.Asset = make(map[string]int64, len(srcAcct.Asset))
+			}
+			for id, v := range srcAcct.Asset {
+				if v > 0 {
+					dstAcct.Asset[id] += v
+				}
+			}
+			srcAcct.Asset = nil
+		}
+		if err := s.st.Accounts.Put(dstAcct); err != nil {
+			return fmt.Errorf("actuator: selfdestruct credit beneficiary assets: %w", err)
+		}
+		if !a.destroyChild {
+			if err := s.st.Accounts.Put(srcAcct); err != nil {
+				return fmt.Errorf("actuator: selfdestruct clear source assets: %w", err)
+			}
+		}
+	}
+
+	for _, k := range dirtyKeys {
+		a := s.dirty[k]
 		addr := []byte(k)
 		if a.destroyChild {
-			// Nothing existed before CREATE. Suppress only the child's rows
-			// at finalization. Calls it made to other contracts still commit.
-			if !a.balance.IsZero() || a.frozenV2 != [2]int64{} || a.voting != nil || len(a.dirtySlot) != 0 || s.codeHashUpdates[k] != nil {
-				return errors.New("actuator: unsupported residual state for destroyed child")
+			if s.provider != nil {
+				return errors.New("actuator: selfdestruct delete unsupported with replay provider")
+			}
+			if err := s.st.Accounts.Delete(addr); err != nil {
+				return fmt.Errorf("actuator: selfdestruct delete account: %w", err)
+			}
+			if err := s.st.Contracts.DeleteCode(addr); err != nil {
+				return fmt.Errorf("actuator: selfdestruct delete code: %w", err)
+			}
+			if err := s.st.Contracts.DeleteMetadata(addr); err != nil {
+				return fmt.Errorf("actuator: selfdestruct delete metadata: %w", err)
+			}
+			for slot := range a.dirtySlot {
+				if err := s.st.Storage.Delete(addr, slot); err != nil {
+					return err
+				}
 			}
 			continue
 		}

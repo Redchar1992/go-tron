@@ -87,6 +87,11 @@ func (s *AccountStore) Has(addr []byte) (bool, error) {
 	return s.db.Has(nsKey(accountPrefix, addr))
 }
 
+// Delete removes the account at addr.
+func (s *AccountStore) Delete(addr []byte) error {
+	return s.db.Delete(nsKey(accountPrefix, addr))
+}
+
 // WitnessStore persists core.Witness keyed by 21-byte address.
 type WitnessStore struct{ db *db.Database }
 

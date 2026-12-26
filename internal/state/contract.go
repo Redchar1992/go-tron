@@ -46,6 +46,16 @@ func (s *ContractStore) Has(addr []byte) (bool, error) {
 	return s.db.Has(nsKey(codePrefix, addr))
 }
 
+// DeleteCode removes the runtime code at addr.
+func (s *ContractStore) DeleteCode(addr []byte) error {
+	return s.db.Delete(nsKey(codePrefix, addr))
+}
+
+// DeleteMetadata removes the SmartContract deployment metadata at addr.
+func (s *ContractStore) DeleteMetadata(addr []byte) error {
+	return s.db.Delete(nsKey(metaPrefix, addr))
+}
+
 // PutMetadata stores the deployment metadata used by TriggerSmartContract energy splitting.
 func (s *ContractStore) PutMetadata(meta *core.SmartContract) error {
 	if meta == nil || len(meta.GetContractAddress()) == 0 {

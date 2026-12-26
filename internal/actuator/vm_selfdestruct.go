@@ -3,51 +3,82 @@ package actuator
 import (
 	"bytes"
 	"errors"
-	"fmt"
 
 	"github.com/Redchar1992/go-tron/internal/db"
 )
 
-// For a live beneficiary EnergyCost.getSuicideCost3 is 5000. Earlier
-// schedules charge zero in this case. Creating a beneficiary requires
-// additional state and must not be mistaken for a transfer to a live one.
+// TVMSelfDestructCost mirrors java-tron EnergyCost.getSuicideCost3.
+// Under ALLOW_TVM_SELFDESTRUCT_RESTRICTION (TIP-650 / EIP-6780), base cost is
+// 5000 energy; creating a missing beneficiary adds 25000 energy.
 func (s *vmExecutionState) TVMSelfDestructCost(beneficiary []byte) (uint64, error) {
-	target, err := s.st.Accounts.Get(beneficiary)
-	if err != nil {
-		return 0, s.failInput("SELFDESTRUCT beneficiary", err)
-	}
-	if !bytes.Equal(target.GetAddress(), beneficiary) {
-		return 0, s.failInput("SELFDESTRUCT", errors.New("beneficiary address mismatch"))
-	}
 	restricted, err := s.flag("ALLOW_TVM_SELFDESTRUCT_RESTRICTION", false)
 	if err != nil {
 		return 0, s.failInput("SELFDESTRUCT", err)
 	}
+	var cost uint64
 	if restricted {
-		return 5000, nil
+		cost = 5000
 	}
-	return 0, nil
+	target, err := s.st.Accounts.Get(beneficiary)
+	if err != nil {
+		if !errors.Is(err, db.ErrNotFound) {
+			return 0, s.failInput("SELFDESTRUCT beneficiary", err)
+		}
+		if d := s.dirty[string(beneficiary)]; d == nil || !d.exists {
+			cost += 25000
+		}
+		return cost, nil
+	}
+	if !bytes.Equal(target.GetAddress(), beneficiary) {
+		return 0, s.failInput("SELFDESTRUCT", errors.New("beneficiary address mismatch"))
+	}
+	return cost, nil
 }
 
-// A nested constructor can call other contracts and destroy itself in
-// the same transaction. Program.suicide2 delegates this case to suicide.
-// Require proven absence in the parent so there are no inherited assets,
-// votes, allowances or frozen balances. Unsupported cases abort execution
-// instead of turning missing implementation into a billable child fault.
+// TVMSelfDestruct implements java-tron Program.suicide / Program.suicide2
+// (including TIP-650 / EIP-6780 ALLOW_TVM_SELFDESTRUCT_RESTRICTION):
+//   - Always sweeps owner's TRX balance and TRC10 assets to a distinct beneficiary.
+//   - Destroys the account, code, and metadata when created in the same transaction
+//     (childMetadata != nil) or when ALLOW_TVM_SELFDESTRUCT_RESTRICTION is disabled.
+//   - Under TIP-650 for pre-existing contracts, keeps account/code/storage intact
+//     and only transfers balances (leaving self-beneficiary unchanged).
 func (s *vmExecutionState) TVMSelfDestruct(owner, beneficiary []byte) error {
+	if s.provider != nil {
+		return s.failInput("SELFDESTRUCT", errors.New("not supported in read-only replay provider"))
+	}
+	restricted, err := s.flag("ALLOW_TVM_SELFDESTRUCT_RESTRICTION", false)
+	if err != nil {
+		return s.failInput("SELFDESTRUCT", err)
+	}
 	a := s.load(owner)
-	if s.provider != nil || a.childMetadata == nil || bytes.Equal(owner, beneficiary) || !a.balance.IsZero() || a.balanceErr != nil {
-		return s.failInput("SELFDESTRUCT", errors.New("requires an empty nested creation and distinct live beneficiary"))
+	if a.balanceErr != nil {
+		return s.failInput("SELFDESTRUCT", a.balanceErr)
 	}
-	if _, err := s.st.Accounts.Get(owner); !errors.Is(err, db.ErrNotFound) {
-		return s.failInput("SELFDESTRUCT", fmt.Errorf("no proof of absent parent account: %v", err))
+	destroy := a.childMetadata != nil || !restricted
+
+	if !bytes.Equal(owner, beneficiary) {
+		bal := a.balance
+		if !bal.IsZero() {
+			b := s.load(beneficiary)
+			if b.balanceErr != nil {
+				return s.failInput("SELFDESTRUCT beneficiary", b.balanceErr)
+			}
+			b.balance.Add(&b.balance, &bal)
+			b.balDirty = true
+			b.exists = true
+			a.balance.Clear()
+			a.balDirty = true
+		}
+		a.sweptTo = bytes.Clone(beneficiary)
+	} else if destroy {
+		if !a.balance.IsZero() {
+			a.balance.Clear()
+			a.balDirty = true
+		}
 	}
-	if _, err := s.st.Contracts.GetCode(owner); !errors.Is(err, db.ErrNotFound) {
-		return s.failInput("SELFDESTRUCT", fmt.Errorf("no proof of absent parent code: %v", err))
+
+	if destroy {
+		a.destroyChild = true
 	}
-	if _, err := s.st.Contracts.GetMetadata(owner); !errors.Is(err, db.ErrNotFound) {
-		return s.failInput("SELFDESTRUCT", fmt.Errorf("no proof of absent parent metadata: %v", err))
-	}
-	a.destroyChild = true
 	return nil
 }

@@ -53,18 +53,84 @@ func TestVMConstructorSelfDestruct(t *testing.T) {
 	if costs[1]-costs[0] != 5000 || costs[1] != costs[2] || costs[1] > 40000 {
 		t.Fatalf("unexpected charges %v", costs)
 	}
-	// Pre-existing state cannot be deleted by this narrow implementation.
-	if err := st.Accounts.Put(&core.Account{Address: child, Balance: 10}); err != nil {
+	// Pre-funded CREATE2 address (TRX + TRC10) must sweep balances to beneficiary
+	// and delete the destroyed child account (matching Nile block #73892500 tx 7).
+	if err := st.Accounts.Put(&core.Account{
+		Address: child,
+		Balance: 3_000_000,
+		AssetV2: map[string]int64{"1007488": 88_888_888, "1007445": 1_000_000},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	d.BuildSession()
-	_, err := Apply(st, triggerTx(t, owner, addr, nil), BlockContext{Number: 5, Timestamp: 15000, Version: 35})
-	d.Revoke()
-	if err == nil {
-		t.Fatal("unsupported child state turned into a billable result")
+	ownerBefore, err := st.Accounts.Get(owner)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if a, e := st.Accounts.Get(child); e != nil || a.Balance != 10 {
-		t.Fatal("changed a pre-existing child")
+	rSweep := applyInSession(t, st, d, triggerTx(t, owner, addr, nil), 5).Receipts[0]
+	if rSweep.Reverted {
+		t.Fatalf("pre-funded CREATE2 selfdestruct reverted: result=%s", rSweep.Result)
+	}
+	if _, e := st.Accounts.Get(child); !errors.Is(e, db.ErrNotFound) {
+		t.Fatalf("pre-funded destroyed child still exists: %v", e)
+	}
+	ownerAfter, err := st.Accounts.Get(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Owner paid energy+net fee (< 3,000,000 SUN) and received +3,000,000 SUN + TRC10 tokens.
+	if ownerAfter.AssetV2["1007488"] != 88_888_888 || ownerAfter.AssetV2["1007445"] != 1_000_000 {
+		t.Fatalf("beneficiary TRC10 mismatch: %+v", ownerAfter.AssetV2)
+	}
+	wantMinBal := ownerBefore.Balance + 3_000_000 - rSweep.Energy.EnergyFee - 500_000
+	if ownerAfter.Balance < wantMinBal {
+		t.Fatalf("beneficiary TRX sweep missing: before=%d after=%d energyFee=%d", ownerBefore.Balance, ownerAfter.Balance, rSweep.Energy.EnergyFee)
+	}
+}
+
+func TestVMPreExistingContractSelfDestructTIP650(t *testing.T) {
+	owner := addr21(0x52)
+	beneficiary := addr21(0x53)
+	st, d := newState(t, owner, 2_000_000_000)
+	if err := st.Accounts.Put(&core.Account{Address: beneficiary, Balance: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Properties.PutInt64([]byte("ALLOW_TVM_SELFDESTRUCT_RESTRICTION"), 1); err != nil {
+		t.Fatal(err)
+	}
+	// Runtime code: PUSH20 beneficiary, SELFDESTRUCT
+	runtime := append([]byte{0x73}, beneficiary[1:]...)
+	runtime = append(runtime, 0xff)
+	deploy := applyInSession(t, st, d, createTx(t, owner, deployer(runtime)), 1)
+	contractAddr := deploy.Receipts[0].ContractAddress
+	if err := st.Accounts.Put(&core.Account{
+		Address: contractAddr,
+		Type:    core.AccountType_Contract,
+		Balance: 5_000_000,
+		AssetV2: map[string]int64{"1000001": 777},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res := applyInSession(t, st, d, triggerTx(t, owner, contractAddr, nil), 2).Receipts[0]
+	if res.Reverted {
+		t.Fatalf("TIP-650 selfdestruct reverted: %s", res.Result)
+	}
+	// Under TIP-650, pre-existing contract keeps account & code, but sweeps TRX + TRC10 to beneficiary.
+	cAcct, err := st.Accounts.Get(contractAddr)
+	if err != nil {
+		t.Fatalf("TIP-650 deleted pre-existing contract account: %v", err)
+	}
+	if cAcct.Balance != 0 || len(cAcct.AssetV2) != 0 {
+		t.Fatalf("contract balances not swept: bal=%d assets=%v", cAcct.Balance, cAcct.AssetV2)
+	}
+	if code, err := st.Contracts.GetCode(contractAddr); err != nil || len(code) == 0 {
+		t.Fatalf("TIP-650 deleted pre-existing contract code: err=%v len=%d", err, len(code))
+	}
+	bAcct, err := st.Accounts.Get(beneficiary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bAcct.Balance != 5_000_100 || bAcct.AssetV2["1000001"] != 777 {
+		t.Fatalf("beneficiary did not receive TIP-650 sweep: bal=%d assets=%v", bAcct.Balance, bAcct.AssetV2)
 	}
 }
 
