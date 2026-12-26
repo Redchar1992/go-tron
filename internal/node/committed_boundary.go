@@ -169,6 +169,7 @@ func checkCommittedBlockIndex(store db.KV, role string, blockID []byte, b *core.
 func (n *Node) openCommittedLedger(store db.KV) error {
 	database := db.NewDatabase(store)
 	m := NewManager(database, 0)
+	m.nileLedger = n.cfg != nil && n.cfg.Network == "nile"
 	m.SetHistoricalBlockReader(func(id []byte) (*core.Block, error) {
 		return loadStoredBlock(store, id)
 	})
@@ -179,8 +180,30 @@ func (n *Node) openCommittedLedger(store db.KV) error {
 	if err := staged.bootstrapChain(); err != nil {
 		return err
 	}
+	if m.nileLedger {
+		// A journal may advance a valid older proof. It must never hide
+		// missing or impossible evidence in the committed parent state.
+		solid, err := m.state.Properties.RequireInt64(nileSolidProperty)
+		if err != nil {
+			return fmt.Errorf("node: invalid committed Nile solid: %w", err)
+		}
+		head := m.headUnsafe()
+		if head == nil || solid < 0 || solid > head.Num {
+			return fmt.Errorf("node: Nile solid #%d outside committed history (lowest #%d)", solid, m.lowestRetained)
+		}
+		if m.lowestRetained > 0 {
+			if err := m.validateNileParent(solid); err != nil {
+				return fmt.Errorf("node: cannot verify Nile parent: %w", err)
+			}
+		}
+	}
 	if err := staged.recoverJournal(); err != nil {
 		return err
+	}
+	if m.nileLedger {
+		if _, err := m.NileSyncView().Snapshot(); err != nil {
+			return fmt.Errorf("node: cannot resume Nile ledger: %w", err)
+		}
 	}
 	n.committed, n.database, n.manager = store, database, m
 	return nil

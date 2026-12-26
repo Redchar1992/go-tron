@@ -242,5 +242,22 @@ func (k *KhaosDB) prune() {
 	}
 }
 
+// DiscardBefore releases both the lookup entries and their parent links.
+// Only the owner can establish that older states are no longer revocable
+// and that canonical bodies remain readable from its durable store.
+// Keep ParentID intact at the boundary for verified historical reads.
+func (k *KhaosDB) DiscardBefore(floor int64) {
+	if k.head == nil || floor <= 0 || floor > k.head.Num {
+		return
+	}
+	for id, n := range k.blocks {
+		if n.Num < floor {
+			delete(k.blocks, id)
+		} else if n.Parent != nil && n.Parent.Num < floor {
+			n.Parent = nil
+		}
+	}
+}
+
 // Size reports the number of nodes retained (test helper).
 func (k *KhaosDB) Size() int { return len(k.blocks) }

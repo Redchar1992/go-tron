@@ -40,6 +40,33 @@ func ElectActiveWitnesses(witnesses []*core.Witness) [][]byte {
 	return out
 }
 
+// SortNativeWitnesses implements WitnessStore.sortWitness. The opt-in
+// comparison is descending hex address. Legacy ties use the signed Java
+// protobuf ByteString hash and stable store order.
+func SortNativeWitnesses(ranked []*core.Witness, optimized bool) {
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if a.VoteCount != b.VoteCount {
+			return a.VoteCount > b.VoteCount
+		}
+		if optimized {
+			return bytes.Compare(a.Address, b.Address) > 0
+		}
+		return byteStringHash(a.Address) > byteStringHash(b.Address)
+	})
+}
+
+func byteStringHash(addr []byte) int32 {
+	h := int32(len(addr))
+	for _, b := range addr {
+		h = 31*h + int32(int8(b))
+	}
+	if h == 0 {
+		return 1
+	}
+	return h
+}
+
 // ScheduledWitness returns the active witness assigned to a non-negative slot. A slot is
 // intentionally separate from wall-clock time so callers can apply java-tron's genesis/
 // maintenance offset before asking for the producer.

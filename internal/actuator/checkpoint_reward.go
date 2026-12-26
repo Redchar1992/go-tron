@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"math"
-	"sort"
 
 	"github.com/Redchar1992/go-tron/internal/consensus"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
@@ -87,16 +86,7 @@ func SettleCheckpointRewards(st *state.State, producer []byte, optimized bool) (
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(ranked, func(i, j int) bool {
-		a, b := ranked[i], ranked[j]
-		if a.VoteCount != b.VoteCount {
-			return a.VoteCount > b.VoteCount
-		}
-		if optimized {
-			return bytes.Compare(a.Address, b.Address) > 0
-		}
-		return byteStringHash(a.Address) > byteStringHash(b.Address)
-	})
+	consensus.SortNativeWitnesses(ranked, optimized)
 	r.Standby = min(len(ranked), consensus.MaxStandbyWitnesses)
 	ranked = ranked[:r.Standby]
 	for _, w := range ranked {
@@ -124,18 +114,6 @@ func SettleCheckpointRewards(st *state.State, producer []byte, optimized bool) (
 		r.StandbyPaidSun += share
 	}
 	return r, nil
-}
-
-// Java protobuf ByteString.hashCode uses signed bytes and int32 wraparound.
-func byteStringHash(addr []byte) int32 {
-	h := int32(len(addr))
-	for _, b := range addr {
-		h = 31*h + int32(int8(b))
-	}
-	if h == 0 {
-		return 1
-	}
-	return h
 }
 
 func (r *CheckpointRewards) split(st *state.State, addr []byte, amount int64) error {

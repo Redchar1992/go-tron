@@ -137,6 +137,17 @@ func computeReward(st *state.State, beginCycle, endCycle int64, votes []votePair
 		reward = r
 		beginCycle = oldEnd
 	}
+	vi, err := computeViReward(st, beginCycle, endCycle, votes)
+	if err != nil {
+		return 0, err
+	}
+	return reward + vi, nil
+}
+
+// TVM VoteRewardUtil uses Vi for the complete interval. MortgageService
+// uses it only for the part after the reward algorithm changed.
+func computeViReward(st *state.State, beginCycle, endCycle int64, votes []votePair) (int64, error) {
+	var reward int64
 	if beginCycle < endCycle {
 		for _, v := range votes {
 			beginVi, err := st.Delegation.GetWitnessVi(beginCycle-1, v.addr)
@@ -292,6 +303,10 @@ func queryReward(st *state.State, addr []byte) (int64, error) {
 	if err != nil {
 		return 0, nil // account == null → 0
 	}
+	return rewardBalanceOf(st, addr, acct, computeReward)
+}
+
+func rewardBalanceOf(st *state.State, addr []byte, acct *core.Account, calculate func(*state.State, int64, int64, []votePair) (int64, error)) (int64, error) {
 	beginCycle, err := st.Delegation.GetBeginCycle(addr)
 	if err != nil {
 		return 0, err
@@ -314,7 +329,7 @@ func queryReward(st *state.State, addr []byte) (int64, error) {
 			return 0, err
 		}
 		if av != nil {
-			reward, err = computeReward(st, beginCycle, endCycle, votePairsFromSnapshot(av))
+			reward, err = calculate(st, beginCycle, endCycle, votePairsFromSnapshot(av))
 			if err != nil {
 				return 0, err
 			}
@@ -326,7 +341,7 @@ func queryReward(st *state.State, addr []byte) (int64, error) {
 		return reward + acct.GetAllowance(), nil
 	}
 	if beginCycle < endCycle {
-		r, err := computeReward(st, beginCycle, endCycle, votePairsFromAccount(acct))
+		r, err := calculate(st, beginCycle, endCycle, votePairsFromAccount(acct))
 		if err != nil {
 			return 0, err
 		}

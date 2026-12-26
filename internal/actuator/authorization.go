@@ -28,6 +28,16 @@ type BlockPermissions struct {
 // the same parent, including payers funded by an earlier tx in the block.
 // Neither a prior replay nor a txID match can stand in for these signatures.
 func CheckBlockPermissions(st *state.State, txs []*core.Transaction) (*BlockPermissions, error) {
+	return checkBlockPermissions(st, txs, false)
+}
+
+// CheckNileBlockPermissions validates both signature channels against
+// the same parent permissions. Never infer authorization from fee sizing.
+func CheckNileBlockPermissions(st *state.State, txs []*core.Transaction) (*BlockPermissions, error) {
+	return checkBlockPermissions(st, txs, true)
+}
+
+func checkBlockPermissions(st *state.State, txs []*core.Transaction, nile bool) (*BlockPermissions, error) {
 	if len(txs) == 0 {
 		return &BlockPermissions{}, nil
 	}
@@ -44,12 +54,20 @@ func CheckBlockPermissions(st *state.State, txs []*core.Transaction) (*BlockPerm
 	}
 	r := &BlockPermissions{TotalSignNum: limit, DuplicateByAddress: byAddress}
 	for i, tx := range txs {
-		if err := checkParentPermission(st, tx, limit, byAddress); err != nil {
+		var extra [][]byte
+		if nile {
+			extra, err = nilePQSigners(st, tx, limit)
+			if err != nil {
+				return nil, fmt.Errorf("tx %d: permission: %w", i, err)
+			}
+		}
+		if err := checkParentPermission(st, tx, limit, byAddress, extra); err != nil {
 			return nil, fmt.Errorf("tx %d: permission: %w", i, err)
 		}
 		r.Transactions++
-		r.Signatures += len(tx.Signature)
-		if len(tx.Signature) > 1 {
+		count := len(tx.Signature) + len(extra)
+		r.Signatures += count
+		if count > 1 {
 			r.Multisigned++
 		}
 		if tx.RawData.Contract[0].PermissionId != 0 {
@@ -59,8 +77,9 @@ func CheckBlockPermissions(st *state.State, txs []*core.Transaction) (*BlockPerm
 	return r, nil
 }
 
-func checkParentPermission(st *state.State, tx *core.Transaction, limit int64, byAddress bool) error {
-	if len(tx.GetRawData().GetContract()) != 1 || len(tx.GetSignature()) == 0 || int64(len(tx.Signature)) > limit {
+func checkParentPermission(st *state.State, tx *core.Transaction, limit int64, byAddress bool, extra [][]byte) error {
+	count := len(tx.GetSignature()) + len(extra)
+	if len(tx.GetRawData().GetContract()) != 1 || count == 0 || int64(count) > limit {
 		return fmt.Errorf("expected one contract and 1..%d signatures", limit)
 	}
 	owner, err := TransactionOwner(tx)
@@ -111,23 +130,31 @@ func checkParentPermission(st *state.State, tx *core.Transaction, limit int64, b
 			return fmt.Errorf("permission %d operations do not allow %v", id, c.Type)
 		}
 	}
-	return checkKeyWeights(tx, p, byAddress)
+	return checkKeyWeights(tx, p, byAddress, extra)
 }
 
-func checkKeyWeights(tx *core.Transaction, p *core.Permission, byAddress bool) error {
-	if len(tx.Signature) > len(p.Keys) {
+func checkKeyWeights(tx *core.Transaction, p *core.Permission, byAddress bool, extra [][]byte) error {
+	count := len(tx.Signature) + len(extra)
+	if count > len(p.Keys) {
 		return errors.New("more signatures than permission keys")
 	}
 	if p.Threshold <= 0 {
 		return errors.New("invalid permission threshold")
 	}
-	seen := make(map[string]bool, len(tx.Signature))
+	seen := make(map[string]bool, count)
 	hash := TxID(tx)
 	var total int64
-	for i, sig := range tx.Signature {
-		key, err := crypto.RecoverTransactionAddress(hash, sig)
-		if err != nil {
-			return fmt.Errorf("signature %d: %w", i, err)
+	for i := 0; i < count; i++ {
+		var key, sig []byte
+		if i < len(tx.Signature) {
+			sig = tx.Signature[i]
+			var err error
+			key, err = crypto.RecoverTransactionAddress(hash, sig)
+			if err != nil {
+				return fmt.Errorf("signature %d: %w", i, err)
+			}
+		} else {
+			key = extra[i-len(tx.Signature)]
 		}
 		var weight int64
 		for _, k := range p.Keys {
@@ -142,7 +169,7 @@ func checkKeyWeights(tx *core.Transaction, p *core.Permission, byAddress bool) e
 		// Until VERSION_4_7_1, checkWeight deduplicated the compact signature
 		// rather than the signer. Compare the bytes underlying its Base64 key.
 		identity := string(key)
-		if !byAddress {
+		if !byAddress && len(extra) == 0 {
 			v := sig[64]
 			if v < 27 {
 				v += 27

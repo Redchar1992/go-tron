@@ -26,6 +26,9 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 	if !ok {
 		return fmt.Errorf("checkpoint: missing ALLOW_MULTI_SIGN")
 	}
+	if flag != 0 && flag != 1 {
+		return fmt.Errorf("checkpoint: invalid ALLOW_MULTI_SIGN %d", flag)
+	}
 	if flag == 1 {
 		a, e := m.state.Accounts.Get(declared)
 		if e != nil {
@@ -36,6 +39,18 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 		}
 		if keys := a.GetWitnessPermission().GetKeys(); len(keys) > 0 {
 			key = keys[0].GetAddress() // AccountCapsule.getWitnessPermissionAddress
+		}
+	}
+	if m.nileLedger {
+		signer, err := actuator.NilePQWitness(m.state, h)
+		if err != nil {
+			return fmt.Errorf("Nile witness: %w", err)
+		}
+		if signer != nil {
+			if !bytes.Equal(key, signer) {
+				return consensus.ErrSignatureInvalid
+			}
+			return m.checkCheckpointTransferAddresses(b)
 		}
 	}
 	if err := consensus.VerifyWitnessSignature(h, key, crypto.VerifyWitnessKey); err != nil {
@@ -99,6 +114,32 @@ func (m *Manager) checkNativeSchedule(h *core.BlockHeaderRaw, p block.InclusionP
 	}
 	if !bytes.Equal(want, h.WitnessAddress) {
 		return fmt.Errorf("checkpoint: unscheduled producer %x, expected %x", h.WitnessAddress, want)
+	}
+	return nil
+}
+
+// On an imported Nile branch compare the actual VM outcome before the
+// session, its fee debits and the journal can be accepted. A matching
+// REVERT or OUT_OF_ENERGY still pays its independently computed bill.
+func checkNileVMResult(tx *core.Transaction, receipts []*actuator.Receipt) error {
+	contracts := tx.GetRawData().GetContract()
+	if len(contracts) != 1 {
+		return fmt.Errorf("Nile result requires one contract")
+	}
+	switch contracts[0].GetType() {
+	case core.Transaction_Contract_CreateSmartContract, core.Transaction_Contract_TriggerSmartContract:
+	default:
+		return nil
+	}
+	if len(receipts) != 1 || receipts[0] == nil || len(tx.GetRet()) != 1 {
+		return fmt.Errorf("missing or ambiguous Nile VM result")
+	}
+	result := tx.Ret[0].GetContractRet()
+	name, known := core.Transaction_ResultContractResult_name[int32(result)]
+	r := receipts[0]
+	if !known || result == core.Transaction_Result_DEFAULT || result == core.Transaction_Result_UNKNOWN ||
+		r.Result != name || r.Reverted != (result != core.Transaction_Result_SUCCESS) {
+		return fmt.Errorf("Nile VM result mismatch: local %s, block %v, energy %d, fee %d SUN, pc %d op 0x%02x", r.Result, result, r.Energy.EnergyUsageTotal, r.Energy.EnergyFee, r.FaultPC, r.FaultOp)
 	}
 	return nil
 }

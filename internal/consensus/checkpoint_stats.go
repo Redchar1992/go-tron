@@ -107,15 +107,28 @@ func RecordCheckpointSlots(st *state.State, raw []byte, h *core.BlockHeaderRaw, 
 // AdvanceCheckpointSolid runs after maintenance, using updated active heights.
 // A lower candidate does not roll the previous solid block back.
 func AdvanceCheckpointSolid(st *state.State, raw []byte, head int64) (int64, error) {
-	if err := checkScheduleRow(raw); err != nil {
-		return 0, err
-	}
 	old, err := st.Properties.RequireInt64("LATEST_SOLIDIFIED_BLOCK_NUM")
 	if err != nil {
 		return 0, err
 	}
 	if old < 0 || old >= head {
 		return 0, fmt.Errorf("invalid parent solid height %d", old)
+	}
+	candidate, err := CheckpointSolidCandidate(st, raw, head)
+	if err != nil {
+		return 0, err
+	}
+	if candidate < old {
+		return old, nil
+	}
+	return candidate, st.Properties.PutInt64([]byte("LATEST_SOLIDIFIED_BLOCK_NUM"), candidate)
+}
+
+// CheckpointSolidCandidate computes the committee threshold without changing
+// the ledger. The persisted watermark can be higher after a committee change.
+func CheckpointSolidCandidate(st *state.State, raw []byte, head int64) (int64, error) {
+	if err := checkScheduleRow(raw); err != nil {
+		return 0, err
 	}
 	var heights []int64
 	for i := 0; i < len(raw); i += 21 {
@@ -130,9 +143,5 @@ func AdvanceCheckpointSolid(st *state.State, raw []byte, head int64) (int64, err
 	}
 	slices.Sort(heights)
 	threshold := float64(70) / 100
-	candidate := heights[int(float64(len(heights))*(1-threshold))]
-	if candidate < old {
-		return old, nil
-	}
-	return candidate, st.Properties.PutInt64([]byte("LATEST_SOLIDIFIED_BLOCK_NUM"), candidate)
+	return heights[int(float64(len(heights))*(1-threshold))], nil
 }

@@ -61,5 +61,5 @@ func (m *Manager) historicalQueryParentUnsafe(current *khaos.KBlock, checkedChil
 	if err != nil || !bytes.Equal(id, expected[:]) {
 		return nil, errInvalidHistoricalQueryParent
 	}
-	return &khaos.KBlock{Block: parent, Num: height}, nil
+	return &khaos.KBlock{Block: parent, Num: height, ID: id, ParentID: bytes.Clone(header.GetParentHash())}, nil
 }

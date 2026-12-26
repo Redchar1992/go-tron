@@ -66,13 +66,13 @@ type NileClientConfig struct {
 // NileClientStatus is a thread-safe diagnostic snapshot of NileSyncClient.
 type NileClientStatus struct {
 	Running           bool
-	Mode              string // "catching-up" | "following"
+	Mode              string // "catching-up" | "following" | "disconnected"
 	CurrentPeer       string
 	PeerVersion       int32
 	PeerCodeVersion   string
 	PeerSolid         int64
 	PeerHead          int64
-	SyncedBlocks      int64
+	SyncedBlocks      int64 // net verified head growth across completed batches
 	LiveBlocksApplied int64
 	CompletedRounds   int
 	LastError         string
@@ -351,6 +351,7 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 		c.setActiveConn(nil)
 		c.mu.Lock()
 		c.status.CurrentPeer = ""
+		c.status.Mode = "disconnected"
 		c.mu.Unlock()
 	}()
 
@@ -436,6 +437,7 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 	// Round 1 uses the already-prepared paired exchange; subsequent rounds reuse
 	// the same persistent TCP connection with a fresh NileInitialSync instance
 	// pinned to the newly advanced local chain revision.
+	var progress *NileChainSnapshot
 	roundSync := initial
 	roundSource := source
 	for round := 0; ctx.Err() == nil; round++ {
@@ -453,15 +455,15 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 		if err != nil {
 			var admitErr *NileAdmissionError
 			if errors.As(err, &admitErr) && admitErr.Reason == NilePeerNotAhead {
-				// Caught up to peer's advertised head: stay connected and follow
-				// real-time 0x06 INVENTORY block announcements and 0x02 BLOCK frames.
-				if followErr := c.followLiveHead(ctx, wire, addr, round > 0); followErr != nil {
-					if errors.Is(followErr, errNileGapDetected) {
-						return followErr // reconnect/refresh summary to bridge gap
-					}
-					return followErr
+				peer, err := InspectNileHello(appHelloBytes)
+				if err != nil {
+					return err
 				}
-				return nil
+				snap, err := c.liveAnchor(*peer, progress)
+				if err != nil {
+					return err
+				}
+				return c.followLiveHead(ctx, wire, addr, snap)
 			}
 			return fmt.Errorf("build SYNC_BLOCK_CHAIN: %w", err)
 		}
@@ -486,22 +488,33 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 
 		// Drain the entire validated inventory in batches of BatchSize on this
 		// persistent connection before sending another SYNC_BLOCK_CHAIN.
-		expectedParent := plan.Anchor.ID
+		snap, err := c.backend.Snapshot()
+		if err != nil {
+			return err
+		}
+		if snap.Revision != plan.ViewRevision {
+			return ErrNileViewStale
+		}
+		anchor := plan.Anchor
 		for offset := 0; offset < len(plan.IDs) && ctx.Err() == nil; {
 			if c.reachedMaxRounds() {
 				return nil
 			}
-			end := offset + c.cfg.BatchSize
-			if end > len(plan.IDs) {
-				end = len(plan.IDs)
+			// A fork needs enough children to overtake the old head before
+			// it can be verified. Bound the overlap to one fetch window.
+			need := snap.Head.Number - anchor.Number + 1
+			if need <= 0 || need > nileFetchMaxBlocks {
+				return fmt.Errorf("Nile fork exceeds fetch window")
 			}
-			slice := plan.IDs[offset:end]
-			applied, lastNum, lastID, err := c.fetchAndApplySlice(ctx, wire, slice, expectedParent)
+			end := min(offset+max(c.cfg.BatchSize, int(need)), len(plan.IDs))
+			after, err := c.fetchAndApplySlice(ctx, wire, plan.IDs[offset:end], snap, anchor)
 			if err != nil {
 				return err
 			}
-			expectedParent = lastID
-			offset = end
+			applied := int(after.Head.Number - snap.Head.Number)
+			lastNum, lastID := after.Head.Number, after.Head.ID
+			progress = &after
+			snap, anchor, offset = after, after.Head, end
 
 			c.mu.Lock()
 			c.status.SyncedBlocks += int64(applied)
@@ -522,27 +535,51 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 	return ctx.Err()
 }
 
-func (c *NileSyncClient) fetchAndApplySlice(ctx context.Context, wire *nilewire.OutboundTransport, slice []PeerBlock, expectedParent [block.HashLen]byte) (int, int64, [block.HashLen]byte, error) {
-	var zeroID [block.HashLen]byte
+func (c *NileSyncClient) fetchAndApplySlice(ctx context.Context, wire *nilewire.OutboundTransport, slice []PeerBlock, snap NileChainSnapshot, anchor NileChainPoint) (NileChainSnapshot, error) {
+	var empty NileChainSnapshot
+	if len(slice) == 0 || len(slice) > nileFetchMaxBlocks {
+		return empty, fmt.Errorf("invalid Nile fetch length %d", len(slice))
+	}
+	var blocks []*core.Block
+	for len(slice) > 0 {
+		if err := c.backend.CheckRevision(snap.Revision); err != nil {
+			return empty, err
+		}
+		n := min(len(slice), c.cfg.BatchSize)
+		part, err := c.fetchNileBlocks(ctx, wire, slice[:n])
+		if err != nil {
+			return empty, err
+		}
+		blocks = append(blocks, part...)
+		slice = slice[n:]
+	}
+	if err := ctx.Err(); err != nil {
+		return empty, err
+	}
+	return c.applyNileBatch(snap, anchor, blocks)
+}
+
+func (c *NileSyncClient) fetchNileBlocks(ctx context.Context, wire *nilewire.OutboundTransport, slice []PeerBlock) ([]*core.Block, error) {
 	inv := &core.Inventory{Type: core.Inventory_BLOCK, Ids: make([][]byte, 0, len(slice))}
 	wantSlot := make(map[[block.HashLen]byte]int, len(slice))
-	wantIDs := make([][block.HashLen]byte, len(slice))
 	for i, item := range slice {
 		raw, err := hex.DecodeString(item.ID)
 		if err != nil || len(raw) != block.HashLen {
-			return 0, 0, zeroID, fmt.Errorf("invalid planned block ID %q", item.ID)
+			return nil, fmt.Errorf("invalid planned block ID %q", item.ID)
 		}
 		id := [block.HashLen]byte(raw)
-		wantIDs[i] = id
+		if _, dup := wantSlot[id]; dup || !nileLocalIDAt(id, item.Number) {
+			return nil, fmt.Errorf("invalid or duplicate planned ID at #%d", item.Number)
+		}
 		wantSlot[id] = i
 		inv.Ids = append(inv.Ids, raw)
 	}
 	reqBody, err := proto.Marshal(inv)
 	if err != nil {
-		return 0, 0, zeroID, fmt.Errorf("marshal FETCH_INV_DATA: %w", err)
+		return nil, fmt.Errorf("marshal FETCH_INV_DATA: %w", err)
 	}
 	if err := wire.WriteUpperPayloadUntil(append([]byte{nileFetchInvData}, reqBody...), time.Now().Add(c.cfg.IOTimeout)); err != nil {
-		return 0, 0, zeroID, fmt.Errorf("write FETCH_INV_DATA: %w", err)
+		return nil, fmt.Errorf("write FETCH_INV_DATA: %w", err)
 	}
 
 	receivedBlocks := make([]*core.Block, len(slice))
@@ -550,18 +587,18 @@ func (c *NileSyncClient) fetchAndApplySlice(ctx context.Context, wire *nilewire.
 	for receivedCount < len(slice) {
 		msg, err := c.readUpperTag(ctx, wire, nileBlockMessage)
 		if err != nil {
-			return 0, 0, zeroID, fmt.Errorf("read BLOCK (%d/%d): %w", receivedCount, len(slice), err)
+			return nil, fmt.Errorf("read BLOCK (%d/%d): %w", receivedCount, len(slice), err)
 		}
 		if len(msg) < 2 || len(msg) > nileFetchMaxBlockBytes {
-			return 0, 0, zeroID, fmt.Errorf("block frame size %d out of bounds", len(msg))
+			return nil, fmt.Errorf("block frame size %d out of bounds", len(msg))
 		}
 		var blk core.Block
 		if err := proto.Unmarshal(msg[1:], &blk); err != nil {
-			return 0, 0, zeroID, fmt.Errorf("unmarshal BLOCK: %w", err)
+			return nil, fmt.Errorf("unmarshal BLOCK: %w", err)
 		}
 		rawID, err := block.ID(&blk)
 		if err != nil || len(rawID) != block.HashLen {
-			return 0, 0, zeroID, fmt.Errorf("compute BLOCK ID: %w", err)
+			return nil, fmt.Errorf("compute BLOCK ID: %w", err)
 		}
 		id := [block.HashLen]byte(rawID)
 		slot, ok := wantSlot[id]
@@ -573,33 +610,19 @@ func (c *NileSyncClient) fetchAndApplySlice(ctx context.Context, wire *nilewire.
 			continue // duplicate delivery
 		}
 		if block.Number(&blk) != slice[slot].Number {
-			return 0, 0, zeroID, fmt.Errorf("block height mismatch: got %d want %d", block.Number(&blk), slice[slot].Number)
+			return nil, fmt.Errorf("block height mismatch: got %d want %d", block.Number(&blk), slice[slot].Number)
 		}
 		root, err := block.CalcTxTrieRoot(blk.GetTransactions())
 		if err != nil || !bytes.Equal(root, blk.GetBlockHeader().GetRawData().GetTxTrieRoot()) {
-			return 0, 0, zeroID, fmt.Errorf("block %d txTrieRoot mismatch", slice[slot].Number)
+			return nil, fmt.Errorf("block %d txTrieRoot mismatch", slice[slot].Number)
 		}
 		if err := txidentity.CheckUnique(blk.GetTransactions()); err != nil {
-			return 0, 0, zeroID, fmt.Errorf("block %d duplicate transaction identity: %w", slice[slot].Number, err)
+			return nil, fmt.Errorf("block %d duplicate transaction identity: %w", slice[slot].Number, err)
 		}
 		receivedBlocks[slot] = &blk
 		receivedCount++
 	}
-
-	parent := expectedParent
-	var lastNum int64
-	var lastID [block.HashLen]byte
-	for i, blk := range receivedBlocks {
-		if !bytes.Equal(block.ParentHash(blk), parent[:]) {
-			return 0, 0, zeroID, fmt.Errorf("block %d parent %x != expected %x", slice[i].Number, block.ParentHash(blk), parent)
-		}
-		if err := c.backend.PushBlock(blk); err != nil {
-			return 0, 0, zeroID, fmt.Errorf("apply block %d (%x): %w", slice[i].Number, wantIDs[i], err)
-		}
-		parent = wantIDs[i]
-		lastNum, lastID = slice[i].Number, wantIDs[i]
-	}
-	return len(receivedBlocks), lastNum, lastID, nil
+	return receivedBlocks, nil
 }
 
 // readUpperTag reads post-handshake frames until one with upper tag wantTag
@@ -640,10 +663,9 @@ var errNileGapDetected = errors.New("live announcement ahead of local head; need
 // current solid+head locator. java-tron SyncBlockChainMsgHandler only flips
 // peer.setNeedSyncFromUs(false) — enabling live 0x06 INVENTORY broadcasts —
 // once it receives a SYNC_BLOCK_CHAIN whose lost-block response has size == 1.
-func (c *NileSyncClient) sendHeadSyncConfirm(wire *nilewire.OutboundTransport) error {
-	snap, err := c.backend.Snapshot()
-	if err != nil {
-		return fmt.Errorf("snapshot for sync confirm: %w", err)
+func (c *NileSyncClient) sendHeadSyncConfirm(wire *nilewire.OutboundTransport, snap NileChainSnapshot) error {
+	if err := c.backend.CheckRevision(snap.Revision); err != nil {
+		return err
 	}
 	inv := &core.BlockInventory{Type: core.BlockInventory_SYNC}
 	if snap.Solid.Number > 0 && snap.Solid.Number < snap.Head.Number {
@@ -666,17 +688,14 @@ func (c *NileSyncClient) sendHeadSyncConfirm(wire *nilewire.OutboundTransport) e
 // followLiveHead stays connected after catching up to the peer's advertised
 // head, subscribing to live 0x06 INVENTORY block announcements (fetching via
 // 0x07 FETCH_INV_DATA) and direct 0x02 BLOCK pushes while answering Pings.
-func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.OutboundTransport, addr string, confirmSync bool) error {
+func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.OutboundTransport, addr string, initial NileChainSnapshot) error {
+	if err := c.sendHeadSyncConfirm(wire, initial); err != nil {
+		return fmt.Errorf("follow live head sync confirm: %w", err)
+	}
 	c.mu.Lock()
 	c.status.Mode = "following"
 	c.mu.Unlock()
 	c.log.Info("nile-sync: caught up, following live announcements", "peer", addr)
-
-	if confirmSync {
-		if err := c.sendHeadSyncConfirm(wire); err != nil {
-			return fmt.Errorf("follow live head sync confirm: %w", err)
-		}
-	}
 
 	followTimeout := max(c.cfg.IOTimeout, 30*time.Second)
 	for ctx.Err() == nil {
@@ -705,40 +724,48 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 			if err := (proto.UnmarshalOptions{RecursionLimit: 16}).Unmarshal(body[1:], &inv); err != nil {
 				continue
 			}
-			if len(inv.Ids) <= 1 {
-				// Peer confirmed blockIds.size() == 1 -> needSyncFromUs is now false!
-				continue
-			}
 			snap, err := c.backend.Snapshot()
 			if err != nil {
 				return fmt.Errorf("snapshot on live inventory: %w", err)
 			}
+			if len(inv.Ids) == 0 || len(inv.Ids) > nileSyncBatch+1 {
+				return fmt.Errorf("invalid live inventory length %d", len(inv.Ids))
+			}
+			first, ok := nileInventoryPoint(inv.Ids[0])
+			if !ok || first.Number > snap.Head.Number {
+				return errNileGapDetected
+			}
 			var slice []PeerBlock
-			for _, item := range inv.Ids {
-				if item.GetNumber() <= snap.Head.Number || len(item.GetHash()) != block.HashLen {
+			for i, item := range inv.Ids {
+				p, ok := nileInventoryPoint(item)
+				if !ok || p.Number != first.Number+int64(i) || p.Number > c.cfg.MaxHeight {
+					return errNileGapDetected
+				}
+				if p.Number <= snap.Head.Number {
+					if err := requireNilePoint(c.backend, snap.Revision, p); err != nil {
+						return err
+					}
 					continue
 				}
-				slice = append(slice, PeerBlock{
-					Number: item.GetNumber(),
-					ID:     hex.EncodeToString(item.GetHash()),
-				})
+				slice = append(slice, PeerBlock{Number: p.Number, ID: hex.EncodeToString(p.ID[:])})
 			}
-			if len(slice) > 0 {
-				if slice[0].Number != snap.Head.Number+1 {
-					return fmt.Errorf("%w: inventory starts at #%d while local head is #%d", errNileGapDetected, slice[0].Number, snap.Head.Number)
-				}
-				applied, lastNum, lastID, err := c.fetchAndApplySlice(ctx, wire, slice, snap.Head.ID)
+			if len(slice) == 0 {
+				continue
+			}
+			for len(slice) > 0 {
+				n := min(len(slice), c.cfg.BatchSize)
+				after, err := c.fetchAndApplySlice(ctx, wire, slice[:n], snap, snap.Head)
 				if err != nil {
 					return fmt.Errorf("fetch trailing blocks: %w", err)
 				}
-				c.recordLiveBlock(addr, applied, lastNum, lastID)
+				c.recordLiveBlock(addr, n, after.Head.Number, after.Head.ID)
+				snap, slice = after, slice[n:]
 				if c.reachedMaxRounds() {
 					return nil
 				}
-				// Re-confirm head so the peer flips needSyncFromUs=false.
-				if err := c.sendHeadSyncConfirm(wire); err != nil {
-					return fmt.Errorf("follow live head re-confirm: %w", err)
-				}
+			}
+			if err := c.sendHeadSyncConfirm(wire, snap); err != nil {
+				return fmt.Errorf("follow live head re-confirm: %w", err)
 			}
 		case nileBlockAnnouncement:
 			points, err := decodeNileAnnouncement(body, c.cfg.MaxHeight)
@@ -752,20 +779,23 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 			}
 			for _, pt := range points {
 				if pt.Number <= snap.Head.Number {
+					if pt.Number == snap.Head.Number && pt.ID != snap.Head.ID {
+						return errNileGapDetected
+					}
 					continue
 				}
 				if pt.Number > snap.Head.Number+1 {
 					return fmt.Errorf("%w: announced #%d while local head is #%d", errNileGapDetected, pt.Number, snap.Head.Number)
 				}
-				applied, lastNum, lastID, err := c.fetchAndApplySlice(ctx, wire, []PeerBlock{{
+				after, err := c.fetchAndApplySlice(ctx, wire, []PeerBlock{{
 					Number: pt.Number,
 					ID:     hex.EncodeToString(pt.ID[:]),
-				}}, snap.Head.ID)
+				}}, snap, snap.Head)
 				if err != nil {
 					return fmt.Errorf("fetch announced block #%d: %w", pt.Number, err)
 				}
-				c.recordLiveBlock(addr, applied, lastNum, lastID)
-				snap.Head = NileChainPoint{Number: lastNum, ID: lastID}
+				c.recordLiveBlock(addr, 1, after.Head.Number, after.Head.ID)
+				snap = after
 				if c.reachedMaxRounds() {
 					return nil
 				}
@@ -783,17 +813,17 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 				return fmt.Errorf("snapshot on live block: %w", err)
 			}
 			num := block.Number(&blk)
-			if num <= snap.Head.Number {
+			if num < snap.Head.Number {
 				continue
 			}
 			if num > snap.Head.Number+1 {
 				return fmt.Errorf("%w: pushed #%d while local head is #%d", errNileGapDetected, num, snap.Head.Number)
 			}
-			if !bytes.Equal(block.ParentHash(&blk), snap.Head.ID[:]) {
-				continue
-			}
-			rawID, err := block.ID(&blk)
-			if err != nil || len(rawID) != block.HashLen {
+			if num == snap.Head.Number {
+				id, err := block.ID(&blk)
+				if err != nil || !bytes.Equal(id, snap.Head.ID[:]) {
+					return errNileGapDetected
+				}
 				continue
 			}
 			root, err := block.CalcTxTrieRoot(blk.GetTransactions())
@@ -803,10 +833,11 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 			if err := txidentity.CheckUnique(blk.GetTransactions()); err != nil {
 				return fmt.Errorf("live block #%d duplicate tx identity: %w", num, err)
 			}
-			if err := c.backend.PushBlock(&blk); err != nil {
+			after, err := c.applyNileBatch(snap, snap.Head, []*core.Block{&blk})
+			if err != nil {
 				return fmt.Errorf("apply live block #%d: %w", num, err)
 			}
-			c.recordLiveBlock(addr, 1, num, [block.HashLen]byte(rawID))
+			c.recordLiveBlock(addr, 1, after.Head.Number, after.Head.ID)
 		}
 	}
 	return ctx.Err()

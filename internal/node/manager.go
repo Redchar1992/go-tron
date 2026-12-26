@@ -11,9 +11,8 @@
 // Invariant: len(m.applied) == m.db.Depth() == number of blocks applied above the
 // committed base, and m.applied is exactly the current head's branch above that base.
 //
-// M2 scope: live solidification/flush-to-base (driven by the DPoS solid block) is deferred,
-// so applied blocks stay in revoking sessions during normal operation rather than flushing to
-// the base KV. A clean Node shutdown can explicitly commit that branch for restart persistence.
+// A named Nile node checkpoints only its proven solid prefix and keeps
+// its later canonical suffix in the journal for replay.
 // Manager now charges transaction-wide bandwidth/account-creation fees for live processing;
 // VM energy remains in the VM actuator receipt path. The consensus property M2 verifies is
 // ROOT equivalence: our recomputed txTrieRoot and block id equal the real mainnet block's,
@@ -62,8 +61,11 @@ type Manager struct {
 	khaos             *khaos.KhaosDB
 	vmGenesisID       [block.HashLen]byte // block zero survives Khaos pruning; never the current head
 	vmSnapshotID      [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
-	lowestRetained    int64               // lowest retained canonical block height (0 for genesis-booted chains)
-	solidifyRetention int                 // when > 0, periodically flush sessions older than this many blocks to base
+	lowestRetained    int64               // proven lower bound for continuous canonical block reads
+	importHeight      int64               // snapshot state cannot be rolled back below this height
+	nileLedger        bool                // named Nile, including journal replay before services start
+	nileWriteErr      error               // a failed write can have reached disk; reopen to resolve
+	solidifyRetention int                 // memory policy, never a source of consensus finality
 	applied           []appliedRef        // head branch above the committed base; aligned with db sessions
 	lenient           bool                // replay-provisioning: auto-fund missing TransferContract owners
 	receiptSink       func(blockNum int64, receipts []*actuator.Receipt)
@@ -184,7 +186,10 @@ func (m *Manager) SetBlockJournalSink(fn func(previousID []byte, accepted []*cor
 // prunes older ancestry. The reader must return db.ErrNotFound for an unknown id; it is kept
 // behind a callback so Manager remains usable with in-memory databases and deterministic tests.
 func (m *Manager) SetHistoricalBlockReader(fn func([]byte) (*core.Block, error)) {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
 	m.historicalBlock = fn
+	m.chainRevision++
 }
 
 // SetTransactionSink registers the best-effort network relay hook. It is called after a
@@ -774,11 +779,12 @@ func (m *Manager) ChainFrom(id []byte, limit int) ([]*core.Block, error) {
 	return batch, nil
 }
 
-// CommitApplied flushes the canonical branch's open revoking sessions into the committed
-// database. A live Manager keeps these sessions open so fork switching can revoke them; a
-// clean Node shutdown calls this after services stop, making the current head's state durable
-// before its block header is persisted. It is deliberately not called by PushBlock.
+// CommitApplied is for callers without a Node journal. Nile checkpoints
+// must go through checkpointJournal to preserve the revocable suffix.
 func (m *Manager) CommitApplied() error {
+	if m.nileLedger {
+		return errors.New("manager: Nile state requires a journal checkpoint")
+	}
 	if err := m.db.CommitAllAtomic(nil); err != nil {
 		return fmt.Errorf("manager: commit applied state: %w", err)
 	}
@@ -796,6 +802,13 @@ func (m *Manager) CommitAppliedWithHead(head *core.Block) error {
 // CommitAppliedWithHeadAndMutations extends the clean checkpoint with caller-supplied
 // cleanup mutations (the block journal compaction in Node.Stop).
 func (m *Manager) CommitAppliedWithHeadAndMutations(head *core.Block, extra []db.Mutation) error {
+	if m.nileLedger {
+		return errors.New("manager: Nile state requires a journal checkpoint")
+	}
+	return m.commitAppliedWithHeadUnsafe(head, extra)
+}
+
+func (m *Manager) commitAppliedWithHeadUnsafe(head *core.Block, extra []db.Mutation) error {
 	if head == nil {
 		if err := m.db.CommitAllAtomic(extra); err != nil {
 			return fmt.Errorf("manager: commit applied state: %w", err)
@@ -869,16 +882,16 @@ func (m *Manager) restoreCanonicalUnsafe(blocks []*core.Block) error {
 	return nil
 }
 
-// restoreImported seeds Manager from an imported native snapshot anchor S > 0
-// while preserving the verified network genesis identity for TVM/P2P checks.
-func (m *Manager) restoreImported(genesisID [block.HashLen]byte, anchor *core.Block, blocks []*core.Block) error {
+// Older committed ancestors of the starting block may be on disk. The
+// import anchor bounds rollback. A verified cold suffix may extend reads.
+func (m *Manager) restoreImported(genesisID [block.HashLen]byte, lowest int64, start *core.Block, blocks []*core.Block) error {
 	m.chainMu.Lock()
 	defer m.chainMu.Unlock()
-	if err := m.seedVMRoot(anchor, nil); err != nil {
+	if err := m.seedVMRoot(start, nil); err != nil {
 		return err
 	}
 	m.vmGenesisID = genesisID
-	m.lowestRetained = block.Number(anchor)
+	m.importHeight, m.lowestRetained = lowest, lowest
 	if len(blocks) == 0 {
 		return nil
 	}
@@ -988,10 +1001,19 @@ func (m *Manager) runMaintenanceUnsafe() error {
 		}
 		w, err := m.state.Witnesses.Get([]byte(addrStr))
 		if err != nil {
+			if m.nileLedger && !errors.Is(err, db.ErrNotFound) {
+				return fmt.Errorf("node: read Nile vote candidate: %w", err)
+			}
 			continue // candidate is not (or no longer) a witness — skip, as java-tron does
 		}
 		w.VoteCount += delta
 		if err := m.state.Witnesses.Put(w); err != nil {
+			return err
+		}
+	}
+
+	if m.nileLedger && m.lowestRetained > 0 && len(deltas) != 0 {
+		if err := m.updateNileSchedule(); err != nil {
 			return err
 		}
 	}
@@ -1081,6 +1103,23 @@ func (m *Manager) pushBlockUnsafe(b *core.Block) error {
 	if err != nil {
 		return err
 	}
+	if m.nileLedger {
+		view := managerNileView{m: m}
+		snap, err := view.snapshotLocked()
+		if err != nil {
+			return err
+		}
+		if block.Number(b) <= max(snap.Solid.Number, m.importHeight) {
+			known, ok, err := view.canonicalIDLocked(block.Number(b))
+			if err != nil {
+				return err
+			}
+			if !ok || !bytes.Equal(id, known[:]) {
+				return fmt.Errorf("node: conflicting Nile block #%d (solid #%d, import #%d)", block.Number(b), snap.Solid.Number, m.importHeight)
+			}
+			return nil
+		}
+	}
 	if m.khaos.Contains(id) { // de-dup
 		return nil
 	}
@@ -1114,7 +1153,21 @@ func (m *Manager) maybeSolidifyUnsafe() error {
 	if m.db.Depth() != len(m.applied) {
 		return nil
 	}
-	flushN := len(m.applied) - m.solidifyRetention
+	return m.flushAppliedPrefixUnsafe(len(m.applied) - m.solidifyRetention)
+}
+
+// State above solid must remain recoverable, even after orderly shutdown.
+func (m *Manager) flushAppliedPrefixUnsafe(flushN int) error {
+	if m.nileLedger {
+		snap, err := (&managerNileView{m: m}).snapshotLocked()
+		if err != nil {
+			return err
+		}
+		flushN = min(flushN, len(m.applied)-int(snap.Head.Number-snap.Solid.Number))
+	}
+	if flushN <= 0 {
+		return nil
+	}
 	baseRef := m.applied[flushN-1]
 	tipRef := m.applied[len(m.applied)-1]
 
@@ -1129,7 +1182,7 @@ func (m *Manager) maybeSolidifyUnsafe() error {
 		baseBlock = b
 	}
 	if baseBlock == nil {
-		return nil
+		return errors.New("manager: missing block at flush boundary")
 	}
 	encodedHead, err := deterministicProto.Marshal(baseBlock)
 	if err != nil {
@@ -1145,9 +1198,14 @@ func (m *Manager) maybeSolidifyUnsafe() error {
 		})
 	}
 	if err := m.db.CommitBottomAtomic(flushN, extra); err != nil {
+		m.stopNileOnWriteError(err)
 		return fmt.Errorf("manager: flush solidified sessions: %w", err)
 	}
 	m.applied = append([]appliedRef(nil), m.applied[flushN:]...)
+	if m.nileLedger && m.historicalBlock != nil && m.journalSink != nil {
+		m.khaos.DiscardBefore(baseRef.num)
+		m.chainRevision++
+	}
 	return nil
 }
 
@@ -1185,7 +1243,10 @@ func (m *Manager) publishBlock(out blockDelivery) {
 }
 
 func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) error {
-	if m.checkpointAdmission {
+	// A native Nile import has an ordered parent schedule and witness
+	// state. An identity-only genesis cannot certify subsequent solids.
+	nileSlots := m.nileLedger && m.lowestRetained > 0
+	if m.checkpointAdmission || nileSlots {
 		if err := m.checkCheckpointAdmission(b); err != nil {
 			return err
 		}
@@ -1233,7 +1294,7 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 	var inclusion block.InclusionPolicy
 	// Native validBlock bypasses the schedule only for the first child of genesis.
 	checkSchedule := hdr.Number > 1
-	if m.checkpointAdmission && (checkSchedule || len(b.GetTransactions()) != 0) {
+	if (m.checkpointAdmission || nileSlots) && (checkSchedule || len(b.GetTransactions()) != 0) {
 		var err error
 		inclusion, err = m.checkpointInclusionPolicy(checkSchedule)
 		if err != nil {
@@ -1247,14 +1308,21 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 	}
 	var history *CheckpointHistoryWrite
 	var permissions *actuator.BlockPermissions
-	if m.checkpointAdmission {
+	if m.checkpointAdmission || nileSlots {
 		var err error
 		// A received block is prevalidated against the parent, before
 		// the history overwrite, transaction index checks or any fee debit.
-		permissions, err = actuator.CheckBlockPermissions(m.state, b.Transactions)
+		if nileSlots {
+			permissions, err = actuator.CheckNileBlockPermissions(m.state, b.Transactions)
+		} else {
+			permissions, err = actuator.CheckBlockPermissions(m.state, b.Transactions)
+		}
 		if err != nil {
 			return fmt.Errorf("block %d: %w", blk.Number, err)
 		}
+	}
+	if m.checkpointAdmission {
+		var err error
 		history, err = m.writeCheckpointHistory(hdr)
 		if err != nil {
 			return fmt.Errorf("block %d TIP-2935: %w", hdr.Number, err)
@@ -1273,7 +1341,7 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 			}
 		}
 		var indexedID []byte
-		if m.checkpointAdmission {
+		if m.checkpointAdmission || nileSlots {
 			if err := inclusion.CheckCounts(tx); err != nil {
 				return fmt.Errorf("block %d tx %d: %w", blk.Number, i, err)
 			}
@@ -1313,6 +1381,11 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 			return fmt.Errorf("manager: block %d tx %d contains %d unsupported contract(s)",
 				block.Number(b), i, res.Unhandled)
 		}
+		if nileSlots {
+			if err := checkNileVMResult(tx, res.Receipts); err != nil {
+				return fmt.Errorf("manager: block %d tx %d (%x): %w", blk.Number, i, indexedID, err)
+			}
+		}
 		for _, vm := range res.Receipts {
 			if err := ledger.energy(vm.Energy.EnergyFee); err != nil {
 				return fmt.Errorf("manager: block %d tx %d energy fee ledger: %w", blk.Number, i, err)
@@ -1324,7 +1397,7 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 			if err := m.state.IndexTransaction(blk.Number, indexedID); err != nil {
 				return fmt.Errorf("block %d tx %d index %x: %w", blk.Number, i, indexedID, err)
 			}
-			if m.checkpointAdmission {
+			if m.checkpointAdmission || nileSlots {
 				indexedIDs = append(indexedIDs, indexedID)
 			}
 		}
@@ -1353,6 +1426,15 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 		}
 		if err = actuator.PayBlockReward(m.state, hdr.WitnessAddress, pay); err != nil {
 			return fmt.Errorf("manager: block %d block-reward: %w", hdr.Number, err)
+		}
+	}
+	if nileSlots {
+		raw, err := m.db.Get([]byte(activeScheduleKey))
+		if err != nil {
+			return err
+		}
+		if _, err := consensus.RecordCheckpointSlots(m.state, raw, hdr, inclusion.ParentMS, inclusion.Optimized, inclusion.AfterMaintenance); err != nil {
+			return fmt.Errorf("manager: Nile block %d slot statistics: %w", hdr.Number, err)
 		}
 	}
 	// DPoS maintenance / vote tally: when this block crosses NEXT_MAINTENANCE_TIME, apply the
@@ -1384,17 +1466,20 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 			return err
 		}
 	}
-	if m.checkpointAdmission {
-		if settlement != nil {
-			raw, e := m.db.Get([]byte(activeScheduleKey))
-			if e != nil {
-				return e
-			}
-			settlement.Stats.SolidHeight, e = consensus.AdvanceCheckpointSolid(m.state, raw, hdr.Number)
-			if e != nil {
-				return fmt.Errorf("manager: block %d solid height: %w", hdr.Number, e)
-			}
+	if settlement != nil || nileSlots {
+		raw, err := m.db.Get([]byte(activeScheduleKey))
+		if err != nil {
+			return err
 		}
+		solid, err := consensus.AdvanceCheckpointSolid(m.state, raw, hdr.Number)
+		if err != nil {
+			return fmt.Errorf("manager: block %d solid height: %w", hdr.Number, err)
+		}
+		if settlement != nil {
+			settlement.Stats.SolidHeight = solid
+		}
+	}
+	if m.checkpointAdmission || nileSlots {
 		id, err := block.ID(b)
 		if err != nil {
 			return err
@@ -1572,7 +1657,15 @@ func (m *Manager) planTransactionFee(tx *core.Transaction, resultContext bandwid
 			return nil, err
 		}
 	}
-	if len(tx.GetSignature()) > 1 {
+	signatures := len(tx.GetSignature())
+	if m.nileLedger && m.lowestRetained > 0 {
+		pq, _, err := block.WalkNilePQ(tx, nil)
+		if err != nil {
+			return nil, err
+		}
+		signatures += pq
+	}
+	if signatures > 1 {
 		plan.multiSignFee, err = m.state.Properties.MultiSignFee()
 		if err != nil {
 			return nil, err
@@ -1811,6 +1904,16 @@ func (m *Manager) switchFork(newHead, oldHead *khaos.KBlock) error {
 		return fmt.Errorf("manager: switchFork branch: %w", err)
 	}
 
+	if m.nileLedger {
+		solid, err := m.state.Properties.RequireInt64(nileSolidProperty)
+		if err != nil {
+			return err
+		}
+		if oldHead.Num-int64(len(oldBr)) < solid {
+			return fmt.Errorf("manager: fork would replace solid Nile block #%d", solid)
+		}
+	}
+
 	// Only open canonical overlays can be switched. A retained block below
 	// the committed boundary is not by itself a reversible parent state.
 	base := len(m.applied) - len(oldBr)
@@ -1844,6 +1947,14 @@ func (m *Manager) applyCanonicalSuffix(previousID []byte, branch []*khaos.KBlock
 	if m.consensusRules != nil {
 		previousSchedule = m.consensusRules.Witnesses
 	}
+	var oldSolid int64
+	if m.nileLedger && drop > 0 {
+		var err error
+		oldSolid, err = m.state.Properties.RequireInt64(nileSolidProperty)
+		if err != nil {
+			return err
+		}
+	}
 	err := m.db.ReplaceSessions(drop, func() error {
 		for _, node := range branch {
 			if recovering {
@@ -1862,12 +1973,19 @@ func (m *Manager) applyCanonicalSuffix(previousID []byte, branch []*khaos.KBlock
 				return err
 			}
 		}
+		if oldSolid > 0 {
+			solid, err := m.state.Properties.RequireInt64(nileSolidProperty)
+			if err != nil || solid < oldSolid {
+				return fmt.Errorf("manager: Nile reorg lost proof of solid #%d", oldSolid)
+			}
+		}
 		if !recovering && m.journalSink != nil {
 			accepted := make([]*core.Block, len(branch))
 			for i, node := range branch {
 				accepted[i] = node.Block
 			}
 			if err := m.journalSink(previousID, accepted); err != nil {
+				m.stopNileOnWriteError(err)
 				return fmt.Errorf("manager: accept block %x in journal: %w", branch[len(branch)-1].ID, err)
 			}
 		}

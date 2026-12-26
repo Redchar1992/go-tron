@@ -59,7 +59,7 @@ type VMConfig struct {
 	// Staking / voting TVM opcode gates (0xd5..0xdf, see staking_ops.go). Each is a
 	// chain-parameter proposal, off by default and on a from-genesis chain (so the opcode
 	// faults as invalid, matching java-tron). Not version-derivable, so VMConfigForVersion
-	// leaves them false; execution is deferred (fail-closed) even when enabled.
+	// leaves them false. A ledger-backed VM reads the executing state's gates.
 	AllowTvmFreeze   bool // #52, min VERSION_4_2: FREEZE, UNFREEZE, FREEZEEXPIRETIME
 	AllowTvmVote     bool // #59, min VERSION_4_3: VOTEWITNESS, WITHDRAWREWARD
 	AllowTvmFreezeV2 bool // Stake2.0 (supportUnfreezeDelay): FREEZEBALANCEV2..UNDELEGATERESOURCE
@@ -107,6 +107,20 @@ type extCodeHashSource interface {
 // Standalone worlds retain their config and injected word. Never modify
 // the shared operation table or enable unrelated version-dependent costs.
 func (in *interpreter) checkGate(op OpCode, o *operation, pc int) error {
+	if op >= FREEZE && op <= UNDELEGATERESOURCE {
+		if src, ok := in.evm.state.(interface {
+			TVMStakingEnabled(OpCode, int) (bool, error)
+		}); ok {
+			enabled, err := src.TVMStakingEnabled(op, pc)
+			if err != nil {
+				return err
+			}
+			if !enabled {
+				return ErrInvalidOpcode
+			}
+			return nil
+		}
+	}
 	if op == EXTCODEHASH {
 		if src, ok := in.evm.state.(extCodeHashSource); ok {
 			active, err := src.TVMExtCodeHashEnabled(pc)

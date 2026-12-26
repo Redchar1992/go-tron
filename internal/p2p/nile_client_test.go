@@ -422,8 +422,22 @@ func TestNileSyncClientRotatesPeersHandlesPBFTAndSyncsMultipleRounds(t *testing.
 }
 
 func TestNileSyncClientCatchesUpAndFollowsLiveAnnouncements(t *testing.T) {
+	t.Run("catch up", func(t *testing.T) { testNileLiveAnnouncement(t, false) })
+	t.Run("initial match", func(t *testing.T) { testNileLiveAnnouncement(t, true) })
+}
+
+func testNileLiveAnnouncement(t *testing.T, matched bool) {
 	chain, ids := loadNileFirstThreeBlocks(t)
 	backend := newMemNileSyncBackend(t)
+	wantSynced := int64(3)
+	if matched {
+		for _, b := range chain[:2] {
+			if err := backend.PushBlock(b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wantSynced = 1
+	}
 
 	dial := func(ctx context.Context, addr string) (net.Conn, error) {
 		clientConn, serverConn := net.Pipe()
@@ -484,28 +498,30 @@ func TestNileSyncClientCatchesUpAndFollowsLiveAnnouncements(t *testing.T) {
 			if writeV1(append([]byte{0x20}, appHello...)) != nil {
 				return
 			}
-			// Serve initial SYNC_BLOCK_CHAIN (#0 -> #1, #2).
-			if msg, err := readV1(); err != nil || len(msg) == 0 || msg[0] != nileSyncBlockChain {
-				return
-			}
-			invBody, _ := proto.Marshal(&core.ChainInventory{
-				Ids: []*core.ChainInventory_BlockId{
-					{Hash: genesisRaw, Number: 0},
-					{Hash: ids[0][:], Number: 1},
-					{Hash: ids[1][:], Number: 2},
-				},
-			})
-			if writeV1(append([]byte{nileBlockChainInventory}, invBody...)) != nil {
-				return
-			}
-			// Serve FETCH_INV_DATA for #1, #2.
-			if msg, err := readV1(); err != nil || len(msg) == 0 || msg[0] != nileFetchInvData {
-				return
-			}
-			for _, blk := range chain[:2] {
-				b, _ := proto.Marshal(blk)
-				if writeV1(append([]byte{nileBlockMessage}, b...)) != nil {
+			if !matched {
+				// Serve initial SYNC_BLOCK_CHAIN (#0 -> #1, #2).
+				if msg, err := readV1(); err != nil || len(msg) == 0 || msg[0] != nileSyncBlockChain {
 					return
+				}
+				invBody, _ := proto.Marshal(&core.ChainInventory{
+					Ids: []*core.ChainInventory_BlockId{
+						{Hash: genesisRaw, Number: 0},
+						{Hash: ids[0][:], Number: 1},
+						{Hash: ids[1][:], Number: 2},
+					},
+				})
+				if writeV1(append([]byte{nileBlockChainInventory}, invBody...)) != nil {
+					return
+				}
+				// Serve FETCH_INV_DATA for #1, #2.
+				if msg, err := readV1(); err != nil || len(msg) == 0 || msg[0] != nileFetchInvData {
+					return
+				}
+				for _, blk := range chain[:2] {
+					b, _ := proto.Marshal(blk)
+					if writeV1(append([]byte{nileBlockMessage}, b...)) != nil {
+						return
+					}
 				}
 			}
 			// Now client is caught up at #2 and enters followLiveHead!
@@ -572,7 +588,149 @@ func TestNileSyncClientCatchesUpAndFollowsLiveAnnouncements(t *testing.T) {
 	if snap.Head.Number != 3 || snap.Head.ID != ids[2] {
 		t.Fatalf("live-followed head mismatch: got #%d %x, want #3 %x (status=%+v)", snap.Head.Number, snap.Head.ID, ids[2], st)
 	}
-	if st.LiveBlocksApplied != 1 || st.SyncedBlocks != 3 {
+	if st.LiveBlocksApplied != 1 || st.SyncedBlocks != wantSynced {
 		t.Fatalf("unexpected live follow status: %+v", st)
+	}
+}
+
+// Model the distinct outcomes of delivering a batch. A nil PushBlock
+// result is also the normal result for a stored, shorter side branch.
+type nileProgressBackend struct {
+	*memNileSyncBackend
+	fault string
+}
+
+func (b *nileProgressBackend) PushBlock(blk *core.Block) error {
+	if b.fault == "side branch" {
+		return nil
+	}
+	if b.fault == "partial" && block.Number(blk) == 2 {
+		return errors.New("second block failed")
+	}
+	if err := b.memNileSyncBackend.PushBlock(blk); err != nil {
+		return err
+	}
+	if b.fault == "lost ack" && block.Number(blk) == 3 {
+		return errors.New("lost last acknowledgement")
+	}
+	return nil
+}
+
+func (b *nileProgressBackend) CanonicalID(rev uint64, height int64) ([block.HashLen]byte, bool, error) {
+	id, ok, err := b.memNileSyncBackend.CanonicalID(rev, height)
+	if rev == 4 && height == 1 && b.fault == "changed middle" {
+		id[31] ^= 1
+	}
+	if rev == 4 && height == 0 && b.fault == "changed anchor" {
+		id[31] ^= 1
+	}
+	return id, ok, err
+}
+
+func (b *nileProgressBackend) CheckRevision(rev uint64) error {
+	if rev == 4 && b.fault == "stale" {
+		return ErrNileViewStale
+	}
+	return b.memNileSyncBackend.CheckRevision(rev)
+}
+
+func TestNileCanonicalProgress(t *testing.T) {
+	chain, ids := loadNileFirstThreeBlocks(t)
+	for fault, head := range map[string]int64{
+		"side branch": 0, "partial": 1, "lost ack": 3, "changed middle": 3, "changed anchor": 3, "stale": 3,
+	} {
+		t.Run(fault, func(t *testing.T) {
+			backend := &nileProgressBackend{newMemNileSyncBackend(t), fault}
+			done := make(chan struct{})
+			client := NewNileSyncClient(backend, NileClientConfig{
+				BatchSize: 3, MaxSyncRounds: 1, IOTimeout: 2 * time.Second,
+				Dial: func(context.Context, string) (net.Conn, error) {
+					a, b := net.Pipe()
+					go func() {
+						defer close(done)
+						serveMockNileJavaTronPeer(t, b, nilewire.HelloNormal, chain, ids, nil)
+					}()
+					return a, nil
+				},
+				OnBatch: func(string, int, int64, [block.HashLen]byte) { t.Error("reported an incomplete batch") },
+			}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := client.syncWithPeer(ctx, "one:18888", 1)
+			<-done
+			st := client.Status()
+			snap, _ := backend.Snapshot()
+			if err == nil || snap.Head.Number != head || st.SyncedBlocks != 0 || st.CompletedRounds != 0 {
+				t.Fatalf("local head #%d status %+v: %v", snap.Head.Number, st, err)
+			}
+			if fault == "stale" && !errors.Is(err, ErrNileViewStale) {
+				t.Fatalf("missed final revision change: %v", err)
+			}
+			if fault == "partial" {
+				backend.fault = ""
+				if _, err := client.applyNileBatch(snap, snap.Head, chain[1:]); err != nil {
+					t.Fatal("cannot resume from verified prefix:", err)
+				}
+			}
+		})
+	}
+}
+
+func TestNileCanonicalProgressOverlap(t *testing.T) {
+	chain, ids := loadNileFirstThreeBlocks(t)
+	b := newMemNileSyncBackend(t)
+	c := NewNileSyncClient(b, NileClientConfig{}, nil)
+	first, _ := b.Snapshot()
+	if err := b.PushBlock(chain[0]); err != nil {
+		t.Fatal(err)
+	}
+	now, _ := b.Snapshot()
+	if _, err := c.applyNileBatch(first, first.Head, chain); !errors.Is(err, ErrNileViewStale) {
+		t.Fatal("stale plan accepted", err)
+	}
+	if _, err := c.applyNileBatch(now, first.Head, chain[:1]); err == nil {
+		t.Fatal("duplicate counted as progress")
+	}
+	if _, err := c.applyNileBatch(now, now.Head, []*core.Block{chain[1], chain[1]}); err == nil {
+		t.Fatal("broken parent chain accepted")
+	}
+	// A planned overlap must skip the existing #1, then accept #2 and #3.
+	final, err := c.applyNileBatch(now, first.Head, chain)
+	if err != nil || final.Head.ID != ids[2] || final.Head.Number-now.Head.Number != 2 {
+		t.Fatalf("overlap: %+v %v", final, err)
+	}
+}
+
+func TestNileLiveAnchor(t *testing.T) {
+	chain, ids := loadNileFirstThreeBlocks(t)
+	b := newMemNileSyncBackend(t)
+	c := NewNileSyncClient(b, NileClientConfig{}, nil)
+	for _, blk := range chain {
+		if err := b.PushBlock(blk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := func(n int64) PeerBlock { return PeerBlock{Number: n, ID: hex.EncodeToString(ids[n-1][:])} }
+	now, _ := b.Snapshot()
+	peer := PeerChain{Solid: p(1), Head: p(2)}
+	if _, err := c.liveAnchor(peer, nil); err == nil {
+		t.Fatal("initial peer behind")
+	}
+	if _, err := c.liveAnchor(peer, &now); err != nil {
+		t.Fatal("older hello after progress", err)
+	}
+	peer.Head = p(3)
+	wrong := ids[2]
+	wrong[31] ^= 1
+	peer.Head.ID = hex.EncodeToString(wrong[:])
+	if _, err := c.liveAnchor(peer, nil); err == nil {
+		t.Fatal("different ID at same height")
+	}
+	peer.Head = p(3)
+	wrong = ids[0]
+	wrong[31] ^= 1
+	peer.Solid.ID = hex.EncodeToString(wrong[:])
+	if _, err := c.liveAnchor(peer, nil); err == nil {
+		t.Fatal("higher peer solid conflicts with local ancestry")
 	}
 }

@@ -83,6 +83,8 @@ type vmAccount struct {
 	balDirty        bool
 	codeDirty       bool
 	childMetadata   *core.SmartContract // immutable; staged with a nested CREATE's code
+	frozenV2        [2]int64            // new bandwidth and energy principal in this transaction
+	destroyChild    bool                // removed on successful top-level finalization only
 	exists          bool
 }
 
@@ -98,6 +100,8 @@ func (a *vmAccount) clone() *vmAccount {
 		balDirty:      a.balDirty,
 		codeDirty:     a.codeDirty,
 		childMetadata: a.childMetadata,
+		frozenV2:      a.frozenV2,
+		destroyChild:  a.destroyChild,
 		exists:        a.exists,
 	}
 	if a.code != nil {
@@ -400,13 +404,35 @@ func (s *vmStateDB) Flush() error {
 func (s *vmStateDB) flushDirty() error {
 	for k, a := range s.dirty {
 		addr := []byte(k)
+		if a.destroyChild {
+			// Nothing existed before CREATE. Suppress only the child's rows
+			// at finalization. Calls it made to other contracts still commit.
+			if !a.balance.IsZero() || a.frozenV2 != [2]int64{} || len(a.dirtySlot) != 0 || s.codeHashUpdates[k] != nil {
+				return errors.New("actuator: unsupported residual state for destroyed child")
+			}
+			continue
+		}
 		if a.balDirty {
 			acct, err := s.st.Accounts.Get(addr)
 			if err != nil {
+				if !errors.Is(err, db.ErrNotFound) || a.frozenV2 != [2]int64{} {
+					return fmt.Errorf("actuator: flush balance: %w", err)
+				}
 				acct = &core.Account{Address: addr, Type: core.AccountType_Normal}
 			}
 			if len(a.code) > 0 {
 				acct.Type = core.AccountType_Contract
+			}
+			for i, amount := range a.frozenV2 {
+				if amount == 0 {
+					continue
+				}
+				kind := core.ResourceCode(i)
+				old := weightV2(acct, kind)
+				addFrozenV2(acct, kind, amount)
+				if err := addResourceWeight(s.st.Properties, kind, weightV2(acct, kind)-old); err != nil {
+					return err
+				}
 			}
 			acct.Balance = int64(a.balance.Uint64())
 			if err := s.st.Accounts.Put(acct); err != nil {

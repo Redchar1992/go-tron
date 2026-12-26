@@ -1,12 +1,18 @@
 package node
 
 import (
+	"bytes"
+	"encoding/hex"
+	"errors"
 	"fmt"
 
 	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/p2p"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
+
+const nileSolidProperty = "LATEST_SOLIDIFIED_BLOCK_NUM"
 
 // managerNileView adapts Manager to p2p.NileSyncBackend so live Nile peer sync
 // reads revision-pinned canonical snapshots and commits blocks serially through
@@ -25,30 +31,65 @@ func (v *managerNileView) Snapshot() (p2p.NileChainSnapshot, error) {
 	m.chainMu.RLock()
 	defer m.chainMu.RUnlock()
 
-	head := m.headUnsafe()
-	if head == nil || head.Block == nil || len(head.ID) != block.HashLen {
-		return p2p.NileChainSnapshot{}, fmt.Errorf("node: manager has no bootstrapped head")
+	return v.snapshotLocked()
+}
+
+// On a lost write acknowledgement neither the old nor the new in-memory
+// cursor can determine the durable decision. Reopen before another batch.
+func (m *Manager) stopNileOnWriteError(err error) {
+	if m.nileLedger && err != nil {
+		m.nileWriteErr = err
+		m.chainRevision++
 	}
-	var zero [block.HashLen]byte
-	if m.vmGenesisID == zero {
-		return p2p.NileChainSnapshot{}, fmt.Errorf("node: manager has no genesis identity")
+}
+
+// The height, its canonical ID, the ledger tip and its rollback boundary
+// must all describe the same revision. A disk flush proves no DPoS votes.
+func (v *managerNileView) snapshotLocked() (p2p.NileChainSnapshot, error) {
+	m := v.m
+	var empty p2p.NileChainSnapshot
+	if m.nileWriteErr != nil {
+		return empty, fmt.Errorf("node: reopen Nile ledger after uncertain write: %w", m.nileWriteErr)
 	}
-	headPoint := p2p.NileChainPoint{Number: head.Num, ID: [block.HashLen]byte(head.ID)}
-	// Treat the committed base (head minus uncommitted revocable sessions) as
-	// our conservative solid anchor when available; otherwise use genesis or head.
-	solidPoint := headPoint
-	if applied := int64(len(m.applied)); applied > 0 && head.Num >= applied {
-		solidNum := head.Num - applied
-		if id, ok, err := v.canonicalIDLocked(solidNum); err == nil && ok {
-			solidPoint = p2p.NileChainPoint{Number: solidNum, ID: id}
-		}
+	head, err := m.localLedgerHeadLocked()
+	if err != nil {
+		return empty, err
+	}
+	if head == nil || hex.EncodeToString(m.vmGenesisID[:]) != config.NileGenesisID {
+		return empty, errors.New("node: no verified Nile ledger")
+	}
+	if err := m.requireLocalTxIndex(head); err != nil {
+		return empty, err
+	}
+	solid, err := m.state.Properties.RequireInt64(nileSolidProperty)
+	if err != nil {
+		return empty, fmt.Errorf("node: read Nile solid: %w", err)
+	}
+	if m.nileLedger && m.lowestRetained == 0 && solid != 0 {
+		return empty, errors.New("node: no Nile committee for a non-genesis solid")
+	}
+	base := head.Num - int64(len(m.applied))
+	// Only the original import can have a proven read-only prefix below
+	// its base. Every base subsequently written here needs a covering
+	// solid after journal recovery, regardless of previously retained IDs.
+	coldBase := base == m.importHeight && m.lowestRetained < m.importHeight
+	if m.lowestRetained < 0 || base < max(m.lowestRetained, m.importHeight) ||
+		solid < m.lowestRetained || (solid < base && !coldBase) || solid > head.Num || m.db.Depth() != len(m.applied) {
+		return empty, fmt.Errorf("node: inconsistent Nile lowest/base/solid/head %d/%d/%d/%d", m.lowestRetained, base, solid, head.Num)
+	}
+	id, ok, err := v.canonicalIDLocked(solid)
+	if err != nil {
+		return empty, fmt.Errorf("node: read Nile solid #%d: %w", solid, err)
+	}
+	if !ok {
+		return empty, fmt.Errorf("node: missing Nile solid #%d", solid)
 	}
 	return p2p.NileChainSnapshot{
 		Revision:  m.chainRevision,
 		GenesisID: m.vmGenesisID,
 		Lowest:    m.lowestRetained,
-		Solid:     solidPoint,
-		Head:      headPoint,
+		Solid:     p2p.NileChainPoint{Number: solid, ID: id},
+		Head:      p2p.NileChainPoint{Number: head.Num, ID: [block.HashLen]byte(head.ID)},
 	}, nil
 }
 
@@ -83,25 +124,11 @@ func (v *managerNileView) HasRetainedBlocks(revision uint64, lowest, head int64)
 		return false, p2p.ErrNileViewStale
 	}
 	cur := m.headUnsafe()
-	if cur == nil || lowest < 0 || head < lowest || cur.Num < head {
+	if cur == nil || lowest < m.lowestRetained || head < lowest || cur.Num < head {
 		return false, nil
 	}
-	checkedHistory := false
-	for cur != nil && cur.Num > lowest {
-		if cur.Block == nil {
-			return false, nil
-		}
-		if cur.Parent != nil {
-			cur = cur.Parent
-			continue
-		}
-		parent, err := m.historicalQueryParentUnsafe(cur, checkedHistory)
-		if err != nil {
-			return false, nil
-		}
-		cur, checkedHistory = parent, true
-	}
-	return cur != nil && cur.Num == lowest && cur.Block != nil, nil
+	_, ok, err := v.canonicalIDLocked(lowest)
+	return ok, err
 }
 
 func (v *managerNileView) PushBlock(b *core.Block) error {
@@ -118,29 +145,42 @@ func (v *managerNileView) canonicalIDLocked(height int64) ([block.HashLen]byte, 
 	if current == nil || height > current.Num {
 		return zero, false, nil
 	}
-	if height == 0 && m.vmGenesisID != zero {
+	if height == 0 && m.lowestRetained > 0 && m.vmGenesisID != zero {
+		// The separately verified genesis is an identity, not a retention claim.
 		return m.vmGenesisID, true, nil
+	}
+	if height < m.lowestRetained {
+		return zero, false, nil
 	}
 	checkedHistory := false
 	for current != nil {
+		if current.Block == nil || block.Number(current.Block) != current.Num || len(current.ID) != block.HashLen {
+			return zero, false, errInvalidHistoricalQueryParent
+		}
+		if current == m.headUnsafe() || current.Num == height {
+			id, err := block.ID(current.Block)
+			if err != nil || !bytes.Equal(id, current.ID) {
+				return zero, false, errInvalidHistoricalQueryParent
+			}
+		}
 		if current.Num == height {
-			if len(current.ID) != block.HashLen {
-				return zero, false, fmt.Errorf("node: invalid block ID length at height %d", height)
+			if height == 0 && !bytes.Equal(current.ID, m.vmGenesisID[:]) {
+				return zero, false, errInvalidHistoricalQueryParent
 			}
 			return [block.HashLen]byte(current.ID), true, nil
 		}
-		if current.Num < height {
-			break
-		}
 		if current.Parent != nil {
+			if current.Parent.Num != current.Num-1 || !bytes.Equal(block.ParentHash(current.Block), current.Parent.ID) {
+				return zero, false, errInvalidHistoricalQueryParent
+			}
 			current = current.Parent
 			continue
 		}
 		parent, err := m.historicalQueryParentUnsafe(current, checkedHistory)
 		if err != nil {
-			return zero, false, nil
+			return zero, false, err
 		}
 		current, checkedHistory = parent, true
 	}
-	return zero, false, nil
+	return zero, false, fmt.Errorf("node: gap in retained Nile history at #%d", height)
 }

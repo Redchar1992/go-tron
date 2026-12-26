@@ -151,6 +151,15 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 
 	// Precompiled contract: run natively instead of as bytecode.
 	pc := lookupPrecompile(to, evm.cfg, evm.perm)
+	if pc == nil {
+		var err error
+		pc, err = lookupResourcePrecompile(evm.state, to, child.Caller)
+		if err != nil {
+			evm.state.RevertToSnapshot(snap)
+			evm.logs = evm.logs[:logMark]
+			return err
+		}
+	}
 	if pc == nil && !evm.cfg.AllowOsaka && string(to) == string(precompileAddr(0x0100)) {
 		if src, ok := evm.state.(interface{ TVMP256Verify(int) (bool, error) }); ok {
 			active, err := src.TVMP256Verify(sc.pc)

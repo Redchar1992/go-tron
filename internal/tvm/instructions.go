@@ -172,6 +172,7 @@ func buildTable() {
 	t[RETURN] = &operation{exec: opReturn, gas: gasReturn, pop: 2, halts: true}
 	t[REVERT] = &operation{exec: opRevert, gas: gasReturn, pop: 2, halts: true}
 	t[INVALID] = &operation{exec: opInvalid, gas: constGas(gasZero)}
+	t[SELFDESTRUCT] = &operation{exec: opSelfDestruct, gas: gasSelfDestruct, pop: 1, halts: true}
 
 	// 0xa0..0xa4 — LOG0..LOG4: pop offset+size and n topics (2+n), push nothing (see logs.go).
 	for n := 0; n <= 4; n++ {
@@ -203,9 +204,8 @@ func buildTable() {
 	gate(CALLTOKENVALUE, transferTrc10)
 	gate(CALLTOKENID, transferTrc10)
 
-	// Staking / voting opcodes (0xd5..0xdf): registered with java-tron's stack arity but a
-	// deferred, fail-closed executor (see staking_ops.go). Each is gated by its proposal
-	// flag; off by default, so on the from-genesis target they fault as invalid.
+	// Match the proposal gates and stack arities in OperationRegistry.
+	// Only FREEZEBALANCEV2 has a stateful executor. See staking_ops.go.
 	regStaking := func(op OpCode, pop, push int, fn func(VMConfig) bool) {
 		t[op] = &operation{exec: opStakingDeferred, gas: constGas(gasZero), pop: pop, push: push, enabled: fn}
 	}
@@ -217,7 +217,7 @@ func buildTable() {
 	regStaking(VOTEWITNESS, 4, 1, tvmVote)
 	regStaking(WITHDRAWREWARD, 0, 1, tvmVote)
 	tvmFreezeV2 := func(c VMConfig) bool { return c.AllowTvmFreezeV2 }
-	regStaking(FREEZEBALANCEV2, 2, 1, tvmFreezeV2)
+	t[FREEZEBALANCEV2] = &operation{exec: opFreezeBalanceV2, gas: constGas(10000), pop: 2, push: 1, enabled: tvmFreezeV2}
 	regStaking(UNFREEZEBALANCEV2, 2, 1, tvmFreezeV2)
 	regStaking(CANCELALLUNFREEZEV2, 0, 1, tvmFreezeV2)
 	regStaking(WITHDRAWEXPIREUNFREEZE, 0, 1, tvmFreezeV2)

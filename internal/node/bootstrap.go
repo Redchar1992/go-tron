@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
@@ -126,6 +128,12 @@ func loadStoredBlock(store db.KV, id []byte) (*core.Block, error) {
 // An explicitly anchored pre-retention checkpoint may lack bodies; that
 // fallback is not available to a checkpoint claiming local coverage.
 func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, bool, error) {
+	return readCanonicalBlocks(store, base, true)
+}
+
+// A Nile import can reopen at the checked committed tip. Verify all links,
+// clocks, bodies and index rows but avoid holding the entire suffix in RAM.
+func readCanonicalBlocks(store db.KV, base *committedBoundary, keep bool) ([]*core.Block, bool, error) {
 	root, err := loadStoredBlock(store, base.rootID)
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		return nil, false, fmt.Errorf("node: load retained chain root %x: %w", base.rootID, err)
@@ -158,7 +166,23 @@ func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, b
 		}
 		return nil, false, nil
 	}
-	chain, err := loadStoredSuffix(store, suffixBaseID, base.headID, func(id []byte, current *core.Block) error {
+	var newer *core.Block
+	checkClock := func(parent *core.Block) error {
+		parentTS := parent.GetBlockHeader().GetRawData().GetTimestamp()
+		childTS := newer.GetBlockHeader().GetRawData().GetTimestamp()
+		if childTS <= parentTS {
+			return fmt.Errorf("node: canonical block %d timestamp %d <= parent %d timestamp %d: %w",
+				block.Number(newer), childTS, block.Number(parent), parentTS, consensus.ErrTimestampInvalid)
+		}
+		return nil
+	}
+	chain, err := loadStoredSuffix(store, suffixBaseID, base.headID, keep, func(id []byte, current *core.Block) error {
+		if newer != nil {
+			if err := checkClock(current); err != nil {
+				return err
+			}
+		}
+		newer = current
 		if bytes.Equal(id, base.headID) {
 			if !proto.Equal(current, base.head) {
 				return fmt.Errorf("node: persisted head %x differs from retained body", base.headID)
@@ -173,15 +197,8 @@ func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, b
 	if err != nil {
 		return nil, true, err
 	}
-	prev := suffixBaseBlock
-	for _, b := range chain {
-		parentTS := prev.GetBlockHeader().GetRawData().GetTimestamp()
-		childTS := b.GetBlockHeader().GetRawData().GetTimestamp()
-		if childTS <= parentTS {
-			return nil, true, fmt.Errorf("node: canonical block %d timestamp %d <= parent %d timestamp %d: %w",
-				block.Number(b), childTS, block.Number(prev), parentTS, consensus.ErrTimestampInvalid)
-		}
-		prev = b
+	if err := checkClock(suffixBaseBlock); err != nil {
+		return nil, true, err
 	}
 	return chain, true, nil
 }
@@ -190,7 +207,7 @@ func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, b
 // every step. Never sort candidate rows or accept an equal-height substitute.
 // If supplied, visit sees each validated body once, from tip towards (but
 // excluding) base, before that body can be handed to the Manager.
-func loadStoredSuffix(store db.KV, base, tip []byte, visit func([]byte, *core.Block) error) ([]*core.Block, error) {
+func loadStoredSuffix(store db.KV, base, tip []byte, keep bool, visit func([]byte, *core.Block) error) ([]*core.Block, error) {
 	baseNum := block.NumberFromID(base)
 	if len(base) != block.HashLen || len(tip) != block.HashLen || baseNum < 0 || block.NumberFromID(tip) <= baseNum {
 		return nil, fmt.Errorf("node: invalid canonical suffix %x -> %x", base, tip)
@@ -214,7 +231,9 @@ func loadStoredSuffix(store db.KV, base, tip []byte, visit func([]byte, *core.Bl
 				return nil, err
 			}
 		}
-		reverse = append(reverse, current)
+		if keep {
+			reverse = append(reverse, current)
+		}
 		id = parent
 	}
 	slices.Reverse(reverse)
@@ -242,12 +261,22 @@ func (n *Node) bootstrapChain() error {
 				return fmt.Errorf("node: configured genesis does not match persisted chain root (got %x want %x)", base.rootID, wantID)
 			}
 		}
-		canonical, available, err := loadCanonicalBlocks(n.committed, base)
+		// Recovery tools may reopen a persisted ledger with no network
+		// label. The checked genesis still determines its checkpoint rules.
+		if hex.EncodeToString(base.rootID) == config.NileGenesisID {
+			n.manager.nileLedger = true
+		}
+		diskHistory := n.manager.nileLedger && base.importBlock != nil && base.indexed && n.manager.historicalBlock != nil
+		canonical, available, err := readCanonicalBlocks(n.committed, base, !diskHistory)
 		if err != nil {
 			return err
 		}
 		if base.importBlock != nil && len(base.importID) == block.HashLen {
-			if err := n.manager.restoreImported([block.HashLen]byte(base.rootID), base.importBlock, canonical); err != nil {
+			start := base.importBlock
+			if diskHistory {
+				start = base.head
+			}
+			if err := n.manager.restoreImported([block.HashLen]byte(base.rootID), block.Number(base.importBlock), start, canonical); err != nil {
 				return fmt.Errorf("node: restore imported chain: %w", err)
 			}
 		} else {
@@ -295,6 +324,13 @@ func (n *Node) bootstrapChain() error {
 	}
 	if err := n.manager.InitGenesis(n.cfg.Genesis); err != nil {
 		return fmt.Errorf("node: initialize genesis: %w", err)
+	}
+	// Only a newly created, identity-checked genesis can start at zero.
+	// Never synthesize a missing solid property on a restored database.
+	if n.manager.nileLedger {
+		if err := n.manager.state.Properties.PutInt64([]byte(nileSolidProperty), 0); err != nil {
+			return fmt.Errorf("node: initialize Nile solid height: %w", err)
+		}
 	}
 	root := n.manager.Head().Block
 	if err := persistChainRoot(n.committed, root); err != nil {

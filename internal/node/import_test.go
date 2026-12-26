@@ -82,6 +82,13 @@ func TestImportNileNativeSnapshotBootStorageAndAdvance(t *testing.T) {
 		[]byte("latest_block_header_number"), be64(2),
 		[]byte("latest_block_header_hash"), tipID,
 		[]byte("latest_block_header_timestamp"), be64(tip.GetBlockHeader().GetRawData().GetTimestamp()),
+		[]byte("LATEST_SOLIDIFIED_BLOCK_NUM"), be64(2),
+		[]byte("CONSENSUS_LOGIC_OPTIMIZATION"), be64(1),
+		[]byte("ALLOW_MULTI_SIGN"), be64(0),
+		[]byte("state_flag"), be64(0),
+		[]byte("BLOCK_FILLED_SLOTS"), bytes.Repeat([]byte("1"), 128),
+		[]byte("BLOCK_FILLED_SLOTS_INDEX"), be64(0),
+		[]byte("NEXT_MAINTENANCE_TIME"), be64(chain[2].BlockHeader.RawData.Timestamp+60000),
 		[]byte("ALLOW_ASSET_OPTIMIZATION"), be64(1),
 		[]byte("ALLOW_TVM_SHANGHAI"), be64(1),
 		[]byte("ENERGY_FEE"), be64(420),
@@ -98,14 +105,23 @@ func TestImportNileNativeSnapshotBootStorageAndAdvance(t *testing.T) {
 	writeNativeStore(t, srcDir, "account", acctAddr, acctBytes)
 	writeNativeStore(t, srcDir, "account-asset", append(bytes.Clone(acctAddr), []byte("1000016")...), be64(555_000))
 
-	// Witness + active witness schedule.
-	witAddr := tip.GetBlockHeader().GetRawData().GetWitnessAddress()
-	witBytes, _ := (proto.MarshalOptions{Deterministic: true}).Marshal(&core.Witness{
-		Address:   witAddr,
-		VoteCount: 1000,
-	})
-	writeNativeStore(t, srcDir, "witness", witAddr, witBytes)
-	writeNativeStore(t, srcDir, "witness_schedule", []byte("active_witnesses"), witAddr)
+	// Controlled full committee from the next 27 signed headers. A partial
+	// native table must not change the denominator used by DPoS.
+	signed := signedNileBlocks(t)
+	order := make([]byte, 27*21)
+	var rows [][]byte
+	for _, b := range signed[3:30] {
+		h := b.BlockHeader.RawData
+		copy(order[21*(h.Timestamp/3000%27):], h.WitnessAddress)
+		w, err := proto.Marshal(&core.Witness{Address: h.WitnessAddress, VoteCount: 1000, IsJobs: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, h.WitnessAddress, w)
+	}
+	writeNativeStore(t, srcDir, "witness", rows...)
+	writeNativeStore(t, srcDir, "witness_schedule", []byte("active_witnesses"), order)
+	writeNativeStore(t, srcDir, "recent-block", tipID[6:8], tipID[8:16])
 
 	// Contract metadata + runtime code + native physical storage-row!
 	contractAddr := append([]byte{0x41}, bytes.Repeat([]byte{0x34}, 20)...)
@@ -248,9 +264,17 @@ func TestImportNileNativeSnapshotBootStorageAndAdvance(t *testing.T) {
 		t.Fatalf("imported NileSyncView snapshot mismatch: %+v err=%v", snap, err)
 	}
 
+	if err := n1.Manager().PushBlock(chain[2]); err == nil {
+		t.Fatal("unsigned child accepted on imported Nile state")
+	}
+	chain[2].BlockHeader.WitnessSignature = signed[3].BlockHeader.WitnessSignature
 	// Advance chain by pushing real Nile block #3 on top of imported #2, then stop & restart!
 	if err := n1.Manager().PushBlock(chain[2]); err != nil {
 		t.Fatalf("PushBlock(#3) on imported snapshot: %v", err)
+	}
+	before, err := n1.Manager().NileSyncView().Snapshot()
+	if err != nil || before.Head.ID != ids[2] || before.Solid.ID != ids[1] {
+		t.Fatalf("before Stop want head #3 solid #2: %+v, %v", before, err)
 	}
 	if err := n1.Stop(); err != nil {
 		t.Fatalf("n1.Stop: %v", err)
@@ -261,6 +285,10 @@ func TestImportNileNativeSnapshotBootStorageAndAdvance(t *testing.T) {
 		t.Fatalf("n2.Start after imported advance: %v", err)
 	}
 	defer n2.Stop()
+	after, err := n2.Manager().NileSyncView().Snapshot()
+	if err != nil || after.Head != before.Head || after.Solid != before.Solid || after.Lowest != before.Lowest {
+		t.Fatalf("restart changed head/solid/lowest: head #%d solid #%d lowest #%d: %v", after.Head.Number, after.Solid.Number, after.Lowest, err)
+	}
 	head2 := n2.Manager().Head()
 	if head2 == nil || head2.Num != 3 || !bytes.Equal(head2.ID, ids[2][:]) {
 		t.Fatalf("restarted imported node head mismatch: %+v", head2)

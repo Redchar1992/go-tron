@@ -170,7 +170,7 @@ func (n *Node) recoverJournal() error {
 	}
 	// The committed prefix was audited by bootstrap. This suffix has not
 	// produced durable txi rows; replay checks and creates its own overlays.
-	chain, err := loadStoredSuffix(n.committed, j.base, j.tip, nil)
+	chain, err := loadStoredSuffix(n.committed, j.base, j.tip, true, nil)
 	if err != nil {
 		return fmt.Errorf("node: recover canonical journal: %w", err)
 	}
@@ -242,5 +242,23 @@ func (n *Node) checkpointJournal() error {
 	if _, ok := n.committed.(db.AtomicKV); !ok {
 		return errors.New("node: canonical checkpoint requires atomic batch storage")
 	}
-	return m.CommitAppliedWithHeadAndMutations(head.Block, []db.Mutation{{Key: canonicalJournalKey, Delete: true}})
+	if m.nileLedger {
+		snap, err := (&managerNileView{m: m}).snapshotLocked()
+		if err != nil {
+			return err
+		}
+		if snap.Solid.Number < snap.Head.Number {
+			if j == nil && head.Num == m.importHeight && len(m.applied) == 0 {
+				// Unchanged cold import. There are no applied sessions to flush.
+				return nil
+			}
+			if j == nil || int64(len(m.applied)) != head.Num-block.NumberFromID(base) || len(m.applied) != m.db.Depth() {
+				return errors.New("node: no recoverable Nile journal for revocable suffix")
+			}
+			return m.flushAppliedPrefixUnsafe(len(m.applied))
+		}
+	}
+	err = m.commitAppliedWithHeadUnsafe(head.Block, []db.Mutation{{Key: canonicalJournalKey, Delete: true}})
+	m.stopNileOnWriteError(err)
+	return err
 }
