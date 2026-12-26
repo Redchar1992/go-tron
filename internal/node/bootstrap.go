@@ -128,43 +128,53 @@ func loadStoredBlock(store db.KV, id []byte) (*core.Block, error) {
 // An explicitly anchored pre-retention checkpoint may lack bodies; that
 // fallback is not available to a checkpoint claiming local coverage.
 func loadCanonicalBlocks(store db.KV, base *committedBoundary) ([]*core.Block, bool, error) {
-	return readCanonicalBlocks(store, base, true)
+	chain, ok, _, err := readCanonicalBlocks(store, base, true)
+	return chain, ok, err
 }
 
 // A Nile import can reopen at the checked committed tip. Verify all links,
 // clocks, bodies and index rows but avoid holding the entire suffix in RAM.
-func readCanonicalBlocks(store db.KV, base *committedBoundary, keep bool) ([]*core.Block, bool, error) {
+func readCanonicalBlocks(store db.KV, base *committedBoundary, keep bool) ([]*core.Block, bool, map[int64][block.HashLen]byte, error) {
 	root, err := loadStoredBlock(store, base.rootID)
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
-		return nil, false, fmt.Errorf("node: load retained chain root %x: %w", base.rootID, err)
+		return nil, false, nil, fmt.Errorf("node: load retained chain root %x: %w", base.rootID, err)
 	}
 	if root != nil && !proto.Equal(root, base.root) {
-		return nil, false, fmt.Errorf("node: retained chain root %x differs from committed genesis", base.rootID)
+		return nil, false, nil, fmt.Errorf("node: retained chain root %x differs from committed genesis", base.rootID)
 	}
 	if bytes.Equal(base.rootID, base.headID) {
-		return nil, true, nil
+		return nil, true, nil, nil
 	}
 	suffixBaseID := base.rootID
 	suffixBaseBlock := base.root
 	if len(base.importID) == block.HashLen && base.importBlock != nil {
 		if bytes.Equal(base.importID, base.headID) {
 			if !proto.Equal(base.importBlock, base.head) {
-				return nil, false, fmt.Errorf("node: imported snapshot anchor %x differs from persisted head", base.importID)
+				return nil, false, nil, fmt.Errorf("node: imported snapshot anchor %x differs from persisted head", base.importID)
 			}
-			return nil, true, nil
+			var ids map[int64][block.HashLen]byte
+			if !keep {
+				ids = map[int64][block.HashLen]byte{block.Number(base.importBlock): [block.HashLen]byte(base.importID)}
+			}
+			return nil, true, ids, nil
 		}
 		suffixBaseID = base.importID
 		suffixBaseBlock = base.importBlock
 	}
 	have, err := store.Has(storedBlockKey(base.headID))
 	if err != nil {
-		return nil, false, fmt.Errorf("node: inspect persisted head block: %w", err)
+		return nil, false, nil, fmt.Errorf("node: inspect persisted head block: %w", err)
 	}
 	if !have {
 		if base.indexed {
-			return nil, false, fmt.Errorf("node: indexed checkpoint is missing retained head %x", base.headID)
+			return nil, false, nil, fmt.Errorf("node: indexed checkpoint is missing retained head %x", base.headID)
 		}
-		return nil, false, nil
+		return nil, false, nil, nil
+	}
+	var verifiedIDs map[int64][block.HashLen]byte
+	if !keep {
+		verifiedIDs = make(map[int64][block.HashLen]byte)
+		verifiedIDs[block.Number(suffixBaseBlock)] = [block.HashLen]byte(suffixBaseID)
 	}
 	var newer *core.Block
 	checkClock := func(parent *core.Block) error {
@@ -183,6 +193,9 @@ func readCanonicalBlocks(store db.KV, base *committedBoundary, keep bool) ([]*co
 			}
 		}
 		newer = current
+		if verifiedIDs != nil {
+			verifiedIDs[block.Number(current)] = [block.HashLen]byte(id)
+		}
 		if bytes.Equal(id, base.headID) {
 			if !proto.Equal(current, base.head) {
 				return fmt.Errorf("node: persisted head %x differs from retained body", base.headID)
@@ -195,12 +208,12 @@ func readCanonicalBlocks(store db.KV, base *committedBoundary, keep bool) ([]*co
 		return nil // an explicitly unindexed legacy checkpoint remains read-only
 	})
 	if err != nil {
-		return nil, true, err
+		return nil, true, nil, err
 	}
 	if err := checkClock(suffixBaseBlock); err != nil {
-		return nil, true, err
+		return nil, true, nil, err
 	}
-	return chain, true, nil
+	return chain, true, verifiedIDs, nil
 }
 
 // Follow full IDs, validating retained bodies and decreasing height at
@@ -267,9 +280,12 @@ func (n *Node) bootstrapChain() error {
 			n.manager.nileLedger = true
 		}
 		diskHistory := n.manager.nileLedger && base.importBlock != nil && base.indexed && n.manager.historicalBlock != nil
-		canonical, available, err := readCanonicalBlocks(n.committed, base, !diskHistory)
+		canonical, available, verifiedIDs, err := readCanonicalBlocks(n.committed, base, !diskHistory)
 		if err != nil {
 			return err
+		}
+		if diskHistory && verifiedIDs != nil {
+			n.manager.verifiedCanonicalIDs = verifiedIDs
 		}
 		if base.importBlock != nil && len(base.importID) == block.HashLen {
 			start := base.importBlock

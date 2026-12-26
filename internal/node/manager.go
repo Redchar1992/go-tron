@@ -92,8 +92,10 @@ type Manager struct {
 	txMu                sync.Mutex
 	pending             map[string]*core.Transaction
 	transactionSink     func(*core.Transaction)
-	journalSink         func(previousID []byte, accepted []*core.Block) error
-	historicalBlock     func([]byte) (*core.Block, error)
+	journalSink          func(previousID []byte, accepted []*core.Block) error
+	historicalBlock      func([]byte) (*core.Block, error)
+	verifiedCanonicalIDs map[int64][block.HashLen]byte // O(1) index of cryptographically verified committed heights
+	nileStandbyCache     *actuator.StandbyRanking      // per-maintenance-cycle top-127 standby ranking cache
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
@@ -373,6 +375,17 @@ func (m *Manager) blockByNumberLocked(number int64) (*core.Block, error) {
 		if current.Parent != nil {
 			current = current.Parent
 			continue
+		}
+		if m.verifiedCanonicalIDs != nil && m.historicalBlock != nil && current.Num-number > 64 {
+			if id, ok := m.verifiedCanonicalIDs[number]; ok {
+				b, err := m.historicalBlock(id[:])
+				if err != nil {
+					return nil, err
+				}
+				if b != nil && block.Number(b) == number {
+					return proto.Clone(b).(*core.Block), nil
+				}
+			}
 		}
 		parent, err := m.historicalQueryParentUnsafe(current, checkedHistory)
 		if err != nil {
@@ -1060,6 +1073,7 @@ func (m *Manager) runMaintenanceUnsafe() error {
 	// The next slot must use the post-maintenance vote ranking. This snapshot is updated
 	// while PushBlock holds the manager write lock, so network validation and production see
 	// one coherent schedule until the next maintenance window.
+	m.nileStandbyCache = nil
 	m.refreshConsensusScheduleUnsafe()
 	return nil
 }
@@ -1219,6 +1233,13 @@ func (m *Manager) flushAppliedPrefixUnsafe(flushN int) error {
 	if err := m.db.CommitBottomAtomic(flushN, extra); err != nil {
 		m.stopNileOnWriteError(err)
 		return fmt.Errorf("manager: flush solidified sessions: %w", err)
+	}
+	if m.verifiedCanonicalIDs != nil {
+		for _, ref := range m.applied[:flushN] {
+			if len(ref.id) == block.HashLen {
+				m.verifiedCanonicalIDs[ref.num] = [block.HashLen]byte(ref.id)
+			}
+		}
 	}
 	m.applied = append([]appliedRef(nil), m.applied[flushN:]...)
 	if m.nileLedger && m.historicalBlock != nil && m.journalSink != nil {
@@ -1463,7 +1484,18 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 		if _, hasStandby, err := m.state.Properties.GetInt64([]byte("WITNESS_127_PAY_PER_BLOCK")); err != nil {
 			return fmt.Errorf("manager: block %d standby-pay property: %w", hdr.Number, err)
 		} else if hasStandby {
-			if _, err := actuator.SettleCheckpointRewards(m.state, hdr.WitnessAddress, inclusion.Optimized); err != nil {
+			cycle, err := m.state.Properties.CurrentCycleNumber()
+			if err != nil {
+				return fmt.Errorf("manager: block %d current-cycle: %w", hdr.Number, err)
+			}
+			if m.nileStandbyCache == nil || m.nileStandbyCache.Cycle != cycle || m.nileStandbyCache.Optimized != inclusion.Optimized {
+				cached, err := actuator.ComputeStandbyRanking(m.state, cycle, inclusion.Optimized)
+				if err != nil {
+					return fmt.Errorf("manager: block %d standby-ranking: %w", hdr.Number, err)
+				}
+				m.nileStandbyCache = cached
+			}
+			if _, err := actuator.SettleCheckpointRewardsWithRanking(m.state, hdr.WitnessAddress, m.nileStandbyCache); err != nil {
 				return fmt.Errorf("manager: block %d nile-rewards: %w", hdr.Number, err)
 			}
 		} else {
@@ -1956,6 +1988,7 @@ func (m *Manager) provisionVote(c *core.Transaction_Contract) error {
 // branch in ancestor-first order. If the new branch fails to apply, the old branch is
 // restored so the node never lands in a half-applied state.
 func (m *Manager) switchFork(newHead, oldHead *khaos.KBlock) error {
+	m.nileStandbyCache = nil
 	newBr, oldBr, err := m.khaos.GetBranch(newHead.ID, oldHead.ID)
 	if err != nil {
 		return fmt.Errorf("manager: switchFork branch: %w", err)

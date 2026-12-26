@@ -30,9 +30,75 @@ type CheckpointRewards struct {
 	VoterSun         int64 `json:"voterSun"`
 }
 
+// StandbyRanking caches the immutable top-127 standby witness vote ranking for
+// a single maintenance cycle (witness VoteCounts only change at RunMaintenance).
+type StandbyRanking struct {
+	Cycle      int64
+	Optimized  bool
+	Candidates int
+	Ranked     []StandbyWitness
+	TotalVotes int64
+}
+
+type StandbyWitness struct {
+	Address   []byte
+	VoteCount int64
+}
+
+// ComputeStandbyRanking ranks all candidates with positive votes for a cycle,
+// matching v37 WitnessStore.getWitnessStandby.
+func ComputeStandbyRanking(st *state.State, cycle int64, optimized bool) (*StandbyRanking, error) {
+	var ranked []*core.Witness
+	candidates := 0
+	err := st.Witnesses.Each(func(w *core.Witness) error {
+		candidates++
+		if w.VoteCount > 0 {
+			ranked = append(ranked, w)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	consensus.SortNativeWitnesses(ranked, optimized)
+	n := min(len(ranked), consensus.MaxStandbyWitnesses)
+	ranked = ranked[:n]
+	out := &StandbyRanking{
+		Cycle:      cycle,
+		Optimized:  optimized,
+		Candidates: candidates,
+		Ranked:     make([]StandbyWitness, 0, n),
+	}
+	for _, w := range ranked {
+		if w.VoteCount > math.MaxInt64-out.TotalVotes {
+			return nil, fmt.Errorf("standby vote sum overflow")
+		}
+		out.TotalVotes += w.VoteCount
+		out.Ranked = append(out.Ranked, StandbyWitness{
+			Address:   append([]byte(nil), w.Address...),
+			VoteCount: w.VoteCount,
+		})
+	}
+	return out, nil
+}
+
 // SettleCheckpointRewards runs inside the block's revocable session, after
 // transactions and before maintenance. The strict fee ledger excludes fee pools.
 func SettleCheckpointRewards(st *state.State, producer []byte, optimized bool) (*CheckpointRewards, error) {
+	return settleCheckpointRewards(st, producer, optimized, nil)
+}
+
+// SettleCheckpointRewardsWithRanking settles producer + top-127 standby rewards
+// using a caller-maintained per-cycle StandbyRanking cache (invalidated on
+// maintenance and fork switches).
+func SettleCheckpointRewardsWithRanking(st *state.State, producer []byte, ranking *StandbyRanking) (*CheckpointRewards, error) {
+	if ranking == nil {
+		return nil, fmt.Errorf("nil standby ranking")
+	}
+	return settleCheckpointRewards(st, producer, ranking.Optimized, ranking)
+}
+
+func settleCheckpointRewards(st *state.State, producer []byte, optimized bool, ranking *StandbyRanking) (*CheckpointRewards, error) {
 	read := st.Properties.RequireInt64
 	flag, err := read("CHANGE_DELEGATION")
 	if err != nil {
@@ -73,28 +139,15 @@ func SettleCheckpointRewards(st *state.State, producer []byte, optimized bool) (
 		return nil, err
 	}
 
-	// v37 WitnessStore.getWitnessStandby ranks ALL candidates, not just the
-	// active schedule. Filtering nonpositive votes first gives the same top set.
-	var ranked []*core.Witness
-	err = st.Witnesses.Each(func(w *core.Witness) error {
-		r.Candidates++
-		if w.VoteCount > 0 {
-			ranked = append(ranked, w)
+	if ranking == nil || ranking.Cycle != r.Cycle || ranking.Optimized != optimized {
+		ranking, err = ComputeStandbyRanking(st, r.Cycle, optimized)
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	consensus.SortNativeWitnesses(ranked, optimized)
-	r.Standby = min(len(ranked), consensus.MaxStandbyWitnesses)
-	ranked = ranked[:r.Standby]
-	for _, w := range ranked {
-		if w.VoteCount > math.MaxInt64-r.Votes {
-			return nil, fmt.Errorf("standby vote sum overflow")
-		}
-		r.Votes += w.VoteCount
-	}
+	r.Candidates = ranking.Candidates
+	r.Standby = len(ranking.Ranked)
+	r.Votes = ranking.TotalVotes
 	if r.Votes == 0 {
 		return r, nil
 	}
@@ -106,9 +159,9 @@ func SettleCheckpointRewards(st *state.State, producer []byte, optimized bool) (
 	}
 	// Preserve the JVM double division before multiplication (no dust sweep).
 	perVote := float64(r.StandbyBudgetSun) / float64(r.Votes)
-	for _, w := range ranked {
-		share := int64(float64(w.VoteCount) * perVote)
-		if err = r.split(st, w.Address, share); err != nil {
+	for _, sw := range ranking.Ranked {
+		share := int64(float64(sw.VoteCount) * perVote)
+		if err = r.split(st, sw.Address, share); err != nil {
 			return nil, err
 		}
 		r.StandbyPaidSun += share
