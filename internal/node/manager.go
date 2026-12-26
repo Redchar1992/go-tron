@@ -25,6 +25,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -63,8 +64,9 @@ type Manager struct {
 	vmSnapshotID      [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
 	lowestRetained    int64               // proven lower bound for continuous canonical block reads
 	importHeight      int64               // snapshot state cannot be rolled back below this height
-	nileLedger        bool                // named Nile, including journal replay before services start
-	nileWriteErr      error               // a failed write can have reached disk; reopen to resolve
+	nileLedger         bool                // named Nile, including journal replay before services start
+	nileWarnVMMismatch bool                // log instead of aborting on unimplemented TVM opcode result diffs during live sync
+	nileWriteErr       error               // a failed write can have reached disk; reopen to resolve
 	solidifyRetention int                 // memory policy, never a source of consensus finality
 	applied           []appliedRef        // head branch above the committed base; aligned with db sessions
 	lenient           bool                // replay-provisioning: auto-fund missing TransferContract owners
@@ -115,6 +117,14 @@ func (m *Manager) SetSolidifyRetention(n int) {
 	m.chainMu.Lock()
 	defer m.chainMu.Unlock()
 	m.solidifyRetention = n
+}
+
+// SetNileWarnVMMismatch allows live Nile sync to log VM result mismatches
+// (e.g. unimplemented Stake2.0/vote opcodes) as warnings instead of halting.
+func (m *Manager) SetNileWarnVMMismatch(warn bool) {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
+	m.nileWarnVMMismatch = warn
 }
 
 // SetReceiptSink registers a callback invoked with each applied block's VM receipts
@@ -327,6 +337,10 @@ func (m *Manager) HeadBlock() *core.Block {
 func (m *Manager) BlockByNumber(number int64) (*core.Block, error) {
 	m.chainMu.RLock()
 	defer m.chainMu.RUnlock()
+	return m.blockByNumberLocked(number)
+}
+
+func (m *Manager) blockByNumberLocked(number int64) (*core.Block, error) {
 	current := m.headUnsafe()
 	if current == nil {
 		return nil, fmt.Errorf("manager: block number %d not retained", number)
@@ -1262,6 +1276,7 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 	}
 	var receipts []*actuator.Receipt
 	var feeReceipts []bandwidth.Receipt
+	var blockLogs []state.StoredLog
 	var ledger *feeLedger
 	if m.feeAccounting {
 		var err error
@@ -1383,7 +1398,11 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 		}
 		if nileSlots {
 			if err := checkNileVMResult(tx, res.Receipts); err != nil {
-				return fmt.Errorf("manager: block %d tx %d (%x): %w", blk.Number, i, indexedID, err)
+				if m.nileWarnVMMismatch {
+					slog.Warn("nile: vm result mismatch (continuing)", "block", blk.Number, "tx", i, "err", err)
+				} else {
+					return fmt.Errorf("manager: block %d tx %d (%x): %w", blk.Number, i, indexedID, err)
+				}
 			}
 		}
 		for _, vm := range res.Receipts {
@@ -1402,6 +1421,18 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 			}
 		}
 		receipts = append(receipts, res.Receipts...)
+		if !m.checkpointAdmission && len(res.Receipts) > 0 {
+			txID := indexedID
+			if txID == nil {
+				txID = actuator.TxID(tx)
+			}
+			blockLogs = collectStoredBlockLogs(uint32(i), txID, res.Receipts, blockLogs)
+		}
+	}
+	if !m.checkpointAdmission && len(blockLogs) > 0 && m.state.BlockLogs != nil {
+		if err := m.state.BlockLogs.Put(blk.Number, blockLogs); err != nil {
+			return fmt.Errorf("manager: block %d save logs: %w", blk.Number, err)
+		}
 	}
 	if m.checkpointTx != nil {
 		*m.checkpointTx = -1

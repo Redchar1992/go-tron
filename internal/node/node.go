@@ -39,8 +39,9 @@ const (
 type Options struct {
 	Mode          Mode
 	P2PDisabled   bool
-	AllowNileSync bool
-	NileDial      func(ctx context.Context, addr string) (net.Conn, error)
+	AllowNileSync      bool
+	NileWarnVMMismatch bool
+	NileDial           func(ctx context.Context, addr string) (net.Conn, error)
 	NileBatchSize int
 	NileMaxRounds int
 }
@@ -131,6 +132,9 @@ func (n *Node) Start(ctx context.Context) error {
 		if useNileSync {
 			// Retain at least 64 sessions. Only DPoS can authorize a deeper flush.
 			n.manager.SetSolidifyRetention(64)
+			if n.opts.NileWarnVMMismatch {
+				n.manager.SetNileWarnVMMismatch(true)
+			}
 			client := p2p.NewNileSyncClient(n.manager.NileSyncView(), p2p.NileClientConfig{
 				Peers:         n.cfg.Net.Peers,
 				LocalPort:     uint16(n.cfg.Net.P2PPort),

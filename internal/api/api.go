@@ -1572,6 +1572,10 @@ func (s *Server) rpcResult(method string, params []json.RawMessage) (any, error)
 		return s.nileRPCEnergyPrice(b, revision, identity)
 	case "eth_getCode":
 		return s.rpcRuntimeCode(b, revision, params)
+	case "eth_call":
+		return s.rpcEthCall(b, params)
+	case "eth_getLogs":
+		return s.rpcEthGetLogs(b, params)
 	case "eth_getBalance":
 		if len(params) == 0 {
 			return nil, errors.New("invalid params: missing address")

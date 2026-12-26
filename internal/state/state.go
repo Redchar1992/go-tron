@@ -35,6 +35,7 @@ type State struct {
 	DelegatedIndex *DelegatedResourceIndexStore
 	Votes          *VotesStore
 	Delegation     *DelegationStore
+	BlockLogs      *BlockLogStore
 }
 
 // New builds the store set over the given database.
@@ -52,6 +53,7 @@ func New(d *db.Database) *State {
 		DelegatedIndex: &DelegatedResourceIndexStore{d},
 		Votes:          &VotesStore{d},
 		Delegation:     &DelegationStore{d},
+		BlockLogs:      &BlockLogStore{d},
 	}
 }
 
