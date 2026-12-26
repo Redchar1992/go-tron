@@ -84,14 +84,14 @@ type Manager struct {
 	feeAccounting bool
 	// consensusRules is nil for diagnostic replay and legacy callers. A live node may
 	// install it before accepting network blocks to enforce parent/slot/witness invariants.
-	checkpointAdmission bool // require native parent witness permission and TAPOS ring; not diagnostic provisioning
-	consensusRules      *consensus.Rules
-	shadow              *consensus.Shadow
-	chainMu             sync.RWMutex
-	chainRevision       uint64
-	txMu                sync.Mutex
-	pending             map[string]*core.Transaction
-	transactionSink     func(*core.Transaction)
+	checkpointAdmission  bool // require native parent witness permission and TAPOS ring; not diagnostic provisioning
+	consensusRules       *consensus.Rules
+	shadow               *consensus.Shadow
+	chainMu              sync.RWMutex
+	chainRevision        uint64
+	txMu                 sync.Mutex
+	pending              map[string]*core.Transaction
+	transactionSink      func(*core.Transaction)
 	journalSink          func(previousID []byte, accepted []*core.Block) error
 	historicalBlock      func([]byte) (*core.Block, error)
 	verifiedCanonicalIDs map[int64][block.HashLen]byte // O(1) index of cryptographically verified committed heights

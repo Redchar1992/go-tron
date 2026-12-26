@@ -37,13 +37,13 @@ const (
 
 // Options are run-time toggles resolved from CLI flags.
 type Options struct {
-	Mode          Mode
-	P2PDisabled   bool
+	Mode               Mode
+	P2PDisabled        bool
 	AllowNileSync      bool
 	NileWarnVMMismatch bool
 	NileDial           func(ctx context.Context, addr string) (net.Conn, error)
-	NileBatchSize int
-	NileMaxRounds int
+	NileBatchSize      int
+	NileMaxRounds      int
 }
 
 // Node wires configuration and subsystems together.
