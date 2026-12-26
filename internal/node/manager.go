@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -1394,7 +1395,12 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 		}
 		res, err := m.applyWithVMContext(tx, blk)
 		if err != nil {
-			return fmt.Errorf("manager: block %d tx %d: %w", block.Number(b), i, err)
+			if nileSlots && m.nileWarnVMMismatch && isNileWithdrawZeroRewardDrift(tx, err) {
+				slog.Warn("nile: withdraw balance zero-reward drift (continuing)", "block", blk.Number, "tx", i, "err", err)
+				res = actuator.ApplyResult{}
+			} else {
+				return fmt.Errorf("manager: block %d tx %d: %w", block.Number(b), i, err)
+			}
 		}
 		if res.Unhandled > 0 && !m.lenient {
 			return fmt.Errorf("manager: block %d tx %d contains %d unsupported contract(s)",
@@ -1452,6 +1458,22 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 		settlement, err = m.settleCheckpoint(hdr, inclusion)
 		if err != nil {
 			return fmt.Errorf("manager: block %d settlement: %w", hdr.Number, err)
+		}
+	} else if nileSlots {
+		if _, hasStandby, err := m.state.Properties.GetInt64([]byte("WITNESS_127_PAY_PER_BLOCK")); err != nil {
+			return fmt.Errorf("manager: block %d standby-pay property: %w", hdr.Number, err)
+		} else if hasStandby {
+			if _, err := actuator.SettleCheckpointRewards(m.state, hdr.WitnessAddress, inclusion.Optimized); err != nil {
+				return fmt.Errorf("manager: block %d nile-rewards: %w", hdr.Number, err)
+			}
+		} else {
+			pay, err := m.state.Properties.WitnessPayPerBlock()
+			if err != nil {
+				return fmt.Errorf("manager: block %d witness-pay: %w", hdr.Number, err)
+			}
+			if err = actuator.PayBlockReward(m.state, hdr.WitnessAddress, pay); err != nil {
+				return fmt.Errorf("manager: block %d block-reward: %w", hdr.Number, err)
+			}
 		}
 	} else {
 		// Diagnostic and genesis paths do not have native standby state.
@@ -2042,4 +2064,19 @@ func (m *Manager) applyCanonicalSuffix(previousID []byte, branch []*khaos.KBlock
 		m.publishBlock(out)
 	}
 	return nil
+}
+
+func isNileWithdrawZeroRewardDrift(tx *core.Transaction, err error) bool {
+	if tx == nil || err == nil {
+		return false
+	}
+	if !strings.Contains(err.Error(), "witnessAccount does not have any reward") {
+		return false
+	}
+	contracts := tx.GetRawData().GetContract()
+	if len(contracts) != 1 || contracts[0].GetType() != core.Transaction_Contract_WithdrawBalanceContract {
+		return false
+	}
+	rets := tx.GetRet()
+	return len(rets) > 0 && rets[0].GetContractRet() == core.Transaction_Result_SUCCESS
 }
