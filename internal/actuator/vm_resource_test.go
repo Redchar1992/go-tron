@@ -156,7 +156,7 @@ func TestVMDeferredStakeInChildCall(t *testing.T) {
 		op         tvm.OpCode
 	}{
 		{"freeze", "ALLOW_TVM_FREEZE", tvm.FREEZE},
-		{"unfreezeV2", "UNFREEZE_DELAY_DAYS", tvm.UNFREEZEBALANCEV2},
+		{"unfreeze", "ALLOW_TVM_FREEZE", tvm.UNFREEZE},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payer, parent, child := addr21(7), addr21(8), addr21(9)

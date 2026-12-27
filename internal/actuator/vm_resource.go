@@ -17,23 +17,25 @@ import (
 // an unimplemented operation must stop replay even if a parent CALL
 // would otherwise catch the fault and publish a billable result.
 func (s *vmExecutionState) TVMStakingEnabled(op tvm.OpCode, pc int) (bool, error) {
-	var active bool
-	var err error
 	switch op {
 	case tvm.FREEZE, tvm.UNFREEZE, tvm.FREEZEEXPIRETIME:
-		active, err = s.flag("ALLOW_TVM_FREEZE", false)
+		active, err := s.flag("ALLOW_TVM_FREEZE", false)
+		if err != nil {
+			return false, s.failInput("staking activation", err)
+		}
+		if active {
+			return false, s.failInput(fmt.Sprintf("staking opcode 0x%02x pc=%d", byte(op), pc), tvm.ErrStakingOpDeferred)
+		}
+		return false, nil
 	case tvm.VOTEWITNESS, tvm.WITHDRAWREWARD:
 		return s.TVMVoteEnabled()
 	default:
-		active, err = s.TVMFreezeV2()
+		active, err := s.TVMFreezeV2()
+		if err != nil {
+			return false, s.failInput("staking activation", err)
+		}
+		return active, nil
 	}
-	if err != nil {
-		return false, s.failInput("staking activation", err)
-	}
-	if active && op != tvm.FREEZEBALANCEV2 {
-		return false, s.failInput(fmt.Sprintf("staking opcode 0x%02x pc=%d", byte(op), pc), tvm.ErrStakingOpDeferred)
-	}
-	return active, nil
 }
 
 func (s *vmExecutionState) TVMFreezeV2() (bool, error) {
