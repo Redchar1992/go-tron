@@ -27,7 +27,7 @@ type walletGRPCServer struct{ api *Server }
 type walletGRPCService interface{}
 
 func (s *Server) listenGRPC() (*grpc.Server, string, error) {
-	ln, err := net.Listen("tcp", net.JoinHostPort("", fmt.Sprint(s.cfg.GRPC.Port)))
+	ln, err := net.Listen("tcp", net.JoinHostPort(strings.TrimSpace(s.cfg.GRPC.Host), fmt.Sprint(s.cfg.GRPC.Port)))
 	if err != nil {
 		return nil, "", err
 	}

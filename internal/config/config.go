@@ -19,10 +19,11 @@ type Net struct {
 	Peers          []string `json:"peers,omitempty"`
 }
 
-// Endpoint is a generic enable+port API endpoint.
+// Endpoint is a generic enable+host+port API endpoint. Empty Host binds all interfaces.
 type Endpoint struct {
-	Enable bool `json:"enable"`
-	Port   int  `json:"port"`
+	Enable bool   `json:"enable"`
+	Host   string `json:"host,omitempty"`
+	Port   int    `json:"port"`
 }
 
 // Storage configures the KV engine and data directory.

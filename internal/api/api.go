@@ -96,7 +96,7 @@ func (s *Server) Start(_ context.Context) error {
 		}
 	}
 	if s.cfg.HTTP.Enable {
-		srv, addr, err := s.listen(s.cfg.HTTP.Port, s.httpHandler())
+		srv, addr, err := s.listen(s.cfg.HTTP.Host, s.cfg.HTTP.Port, s.httpHandler())
 		if err != nil {
 			return fmt.Errorf("api: listen http: %w", err)
 		}
@@ -104,7 +104,7 @@ func (s *Server) Start(_ context.Context) error {
 		opened = append(opened, srv)
 	}
 	if s.cfg.JSONRPC.Enable {
-		srv, addr, err := s.listen(s.cfg.JSONRPC.Port, s.jsonRPCHandler())
+		srv, addr, err := s.listen(s.cfg.JSONRPC.Host, s.cfg.JSONRPC.Port, s.jsonRPCHandler())
 		if err != nil {
 			closeOpened()
 			s.httpSrv, s.httpAddr = nil, ""
@@ -128,8 +128,8 @@ func (s *Server) Start(_ context.Context) error {
 	return nil
 }
 
-func (s *Server) listen(port int, handler http.Handler) (*http.Server, string, error) {
-	ln, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(port)))
+func (s *Server) listen(host string, port int, handler http.Handler) (*http.Server, string, error) {
+	ln, err := net.Listen("tcp", net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(port)))
 	if err != nil {
 		return nil, "", err
 	}
