@@ -53,3 +53,123 @@ func opFreezeBalanceV2(in *interpreter, sc *scope) error {
 	}
 	return sc.stack.push(uint256.Int{})
 }
+
+type stake2OpsSource interface {
+	TVMUnfreezeBalanceV2(owner []byte, amount int64, resource byte) (bool, error)
+	TVMCancelAllUnfreezeV2(owner []byte) (bool, error)
+	TVMWithdrawExpireUnfreeze(owner []byte) (int64, error)
+	TVMDelegateResource(owner, receiver []byte, amount int64, resource byte) (bool, error)
+	TVMUnDelegateResource(owner, receiver []byte, amount int64, resource byte) (bool, error)
+}
+
+func opUnfreezeBalanceV2(in *interpreter, sc *scope) error {
+	if in.readOnly {
+		return ErrStaticStateChange
+	}
+	s, ok := in.evm.state.(stake2OpsSource)
+	if !ok {
+		return ErrStakingOpDeferred
+	}
+	in.bumpStakingNonce(sc)
+	kind, _ := sc.stack.pop()
+	amount, _ := sc.stack.pop()
+	if !kind.IsUint64() || kind.Uint64() > 2 || !amount.IsUint64() || amount.Uint64() > math.MaxInt64 {
+		return sc.stack.push(uint256.Int{})
+	}
+	accepted, err := s.TVMUnfreezeBalanceV2(sc.contract.Self, int64(amount.Uint64()), byte(kind.Uint64()))
+	if err != nil {
+		return err
+	}
+	if accepted {
+		return sc.stack.push(*uint256.NewInt(1))
+	}
+	return sc.stack.push(uint256.Int{})
+}
+
+func opCancelAllUnfreezeV2(in *interpreter, sc *scope) error {
+	if in.readOnly {
+		return ErrStaticStateChange
+	}
+	s, ok := in.evm.state.(stake2OpsSource)
+	if !ok {
+		return ErrStakingOpDeferred
+	}
+	in.bumpStakingNonce(sc)
+	accepted, err := s.TVMCancelAllUnfreezeV2(sc.contract.Self)
+	if err != nil {
+		return err
+	}
+	if accepted {
+		return sc.stack.push(*uint256.NewInt(1))
+	}
+	return sc.stack.push(uint256.Int{})
+}
+
+func opWithdrawExpireUnfreeze(in *interpreter, sc *scope) error {
+	if in.readOnly {
+		return ErrStaticStateChange
+	}
+	s, ok := in.evm.state.(stake2OpsSource)
+	if !ok {
+		return ErrStakingOpDeferred
+	}
+	in.bumpStakingNonce(sc)
+	withdrawn, err := s.TVMWithdrawExpireUnfreeze(sc.contract.Self)
+	if err != nil {
+		return err
+	}
+	if withdrawn <= 0 {
+		return sc.stack.push(uint256.Int{})
+	}
+	return sc.stack.push(*uint256.NewInt(uint64(withdrawn)))
+}
+
+func opDelegateResource(in *interpreter, sc *scope) error {
+	if in.readOnly {
+		return ErrStaticStateChange
+	}
+	s, ok := in.evm.state.(stake2OpsSource)
+	if !ok {
+		return ErrStakingOpDeferred
+	}
+	in.bumpStakingNonce(sc)
+	kind, _ := sc.stack.pop()
+	amount, _ := sc.stack.pop()
+	recvWord, _ := sc.stack.pop()
+	if !kind.IsUint64() || kind.Uint64() > 2 || !amount.IsUint64() || amount.Uint64() > math.MaxInt64 {
+		return sc.stack.push(uint256.Int{})
+	}
+	accepted, err := s.TVMDelegateResource(sc.contract.Self, wordToAddr(&recvWord), int64(amount.Uint64()), byte(kind.Uint64()))
+	if err != nil {
+		return err
+	}
+	if accepted {
+		return sc.stack.push(*uint256.NewInt(1))
+	}
+	return sc.stack.push(uint256.Int{})
+}
+
+func opUnDelegateResource(in *interpreter, sc *scope) error {
+	if in.readOnly {
+		return ErrStaticStateChange
+	}
+	s, ok := in.evm.state.(stake2OpsSource)
+	if !ok {
+		return ErrStakingOpDeferred
+	}
+	in.bumpStakingNonce(sc)
+	kind, _ := sc.stack.pop()
+	amount, _ := sc.stack.pop()
+	recvWord, _ := sc.stack.pop()
+	if !kind.IsUint64() || kind.Uint64() > 2 || !amount.IsUint64() || amount.Uint64() > math.MaxInt64 {
+		return sc.stack.push(uint256.Int{})
+	}
+	accepted, err := s.TVMUnDelegateResource(sc.contract.Self, wordToAddr(&recvWord), int64(amount.Uint64()), byte(kind.Uint64()))
+	if err != nil {
+		return err
+	}
+	if accepted {
+		return sc.stack.push(*uint256.NewInt(1))
+	}
+	return sc.stack.push(uint256.Int{})
+}

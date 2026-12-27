@@ -39,12 +39,14 @@ type vmStateDB struct {
 	provider        StateProvider
 	dirty           map[string]*vmAccount
 	codeHashUpdates map[string]*core.SmartContract // immutable staged EXTCODEHASH updates
+	stake2Ops       []vmStake2Op                   // staged TVM Stake2.0 ops, truncated on RevertToSnapshot
 	snaps           []vmSnapshot
 }
 
 type vmSnapshot struct {
 	accounts        map[string]*vmAccount
 	codeHashUpdates map[string]*core.SmartContract
+	stake2Len       int
 }
 
 // StateProvider supplies historical pre-state (balance, code, storage) for accounts that
@@ -362,7 +364,11 @@ func (s *vmStateDB) Snapshot() int {
 	for k, a := range s.dirty {
 		clone[k] = a.clone()
 	}
-	s.snaps = append(s.snaps, vmSnapshot{accounts: clone, codeHashUpdates: maps.Clone(s.codeHashUpdates)})
+	s.snaps = append(s.snaps, vmSnapshot{
+		accounts:        clone,
+		codeHashUpdates: maps.Clone(s.codeHashUpdates),
+		stake2Len:       len(s.stake2Ops),
+	})
 	return len(s.snaps) - 1
 }
 
@@ -373,6 +379,7 @@ func (s *vmStateDB) RevertToSnapshot(id int) {
 	}
 	s.dirty = s.snaps[id].accounts
 	s.codeHashUpdates = s.snaps[id].codeHashUpdates
+	s.stake2Ops = s.stake2Ops[:s.snaps[id].stake2Len]
 	s.snaps = s.snaps[:id]
 }
 
@@ -577,6 +584,11 @@ func (s *vmStateDB) flushDirty() error {
 		}
 		if err := put(meta); err != nil {
 			return fmt.Errorf("actuator: persist EXTCODEHASH metadata: %w", err)
+		}
+	}
+	for _, op := range s.stake2Ops {
+		if err := applyVMStake2Op(s.st, op); err != nil {
+			return fmt.Errorf("actuator: flush TVM stake2 op: %w", err)
 		}
 	}
 	return nil

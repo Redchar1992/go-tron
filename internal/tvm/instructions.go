@@ -218,11 +218,11 @@ func buildTable() {
 	t[WITHDRAWREWARD] = &operation{exec: opWithdrawReward, gas: constGas(20000), pop: 0, push: 1, enabled: tvmVote}
 	tvmFreezeV2 := func(c VMConfig) bool { return c.AllowTvmFreezeV2 }
 	t[FREEZEBALANCEV2] = &operation{exec: opFreezeBalanceV2, gas: constGas(10000), pop: 2, push: 1, enabled: tvmFreezeV2}
-	regStaking(UNFREEZEBALANCEV2, 2, 1, tvmFreezeV2)
-	regStaking(CANCELALLUNFREEZEV2, 0, 1, tvmFreezeV2)
-	regStaking(WITHDRAWEXPIREUNFREEZE, 0, 1, tvmFreezeV2)
-	regStaking(DELEGATERESOURCE, 3, 1, tvmFreezeV2)
-	regStaking(UNDELEGATERESOURCE, 3, 1, tvmFreezeV2)
+	t[UNFREEZEBALANCEV2] = &operation{exec: opUnfreezeBalanceV2, gas: constGas(10000), pop: 2, push: 1, enabled: tvmFreezeV2}
+	t[CANCELALLUNFREEZEV2] = &operation{exec: opCancelAllUnfreezeV2, gas: constGas(10000), pop: 0, push: 1, enabled: tvmFreezeV2}
+	t[WITHDRAWEXPIREUNFREEZE] = &operation{exec: opWithdrawExpireUnfreeze, gas: constGas(10000), pop: 0, push: 1, enabled: tvmFreezeV2}
+	t[DELEGATERESOURCE] = &operation{exec: opDelegateResource, gas: constGas(10000), pop: 3, push: 1, enabled: tvmFreezeV2}
+	t[UNDELEGATERESOURCE] = &operation{exec: opUnDelegateResource, gas: constGas(10000), pop: 3, push: 1, enabled: tvmFreezeV2}
 
 	builtTable = t
 }
