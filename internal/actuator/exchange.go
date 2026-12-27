@@ -297,14 +297,14 @@ func (exchangeWithdrawActuator) Validate(ctx *Context) error {
 	default:
 		return errors.New("actuator: ExchangeWithdrawContract token not in exchange")
 	}
-	if quant <= 0 || quant >= tokenBal {
+	if quant <= 0 || quant > tokenBal {
 		return errors.New("actuator: ExchangeWithdrawContract quant out of range")
 	}
 	otherQuant, err := mulDivFloor(otherBal, quant, tokenBal)
 	if err != nil {
 		return err
 	}
-	if otherQuant <= 0 || otherQuant >= otherBal {
+	if otherQuant <= 0 || otherQuant > otherBal {
 		return errors.New("actuator: ExchangeWithdrawContract proportional quant out of range")
 	}
 	return nil

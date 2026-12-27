@@ -118,4 +118,25 @@ func TestExchangeLifecycleCreateInjectSwapWithdraw(t *testing.T) {
 	if ex.GetFirstTokenBalance() != 2000 || ex.GetSecondTokenBalance() != 50 {
 		t.Fatalf("after withdraw balances = %d/%d, want 2000/50", ex.GetFirstTokenBalance(), ex.GetSecondTokenBalance())
 	}
+
+	// 5. Full ExchangeWithdrawContract draining pool to 0/0 (matches Nile block #73934364 tx 40)
+	fullWdrParam, _ := anypb.New(&core.ExchangeWithdrawContract{
+		OwnerAddress: owner,
+		ExchangeId:   1,
+		TokenId:      []byte("1005057"),
+		Quant:        50,
+	})
+	fullWdrTx := &core.Transaction{RawData: &core.TransactionRaw{
+		Contract: []*core.Transaction_Contract{{
+			Type:      core.Transaction_Contract_ExchangeWithdrawContract,
+			Parameter: fullWdrParam,
+		}},
+	}}
+	if _, err := Apply(st, fullWdrTx, BlockContext{Timestamp: 5000}); err != nil {
+		t.Fatalf("full ExchangeWithdrawContract failed: %v", err)
+	}
+	ex, _ = st.Exchanges.Get(1)
+	if ex.GetFirstTokenBalance() != 0 || ex.GetSecondTokenBalance() != 0 {
+		t.Fatalf("after full withdraw balances = %d/%d, want 0/0", ex.GetFirstTokenBalance(), ex.GetSecondTokenBalance())
+	}
 }
