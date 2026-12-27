@@ -317,6 +317,48 @@ func TransactionOwner(tx *core.Transaction) ([]byte, error) {
 			return nil, err
 		}
 		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_VoteAssetContract:
+		v := new(core.VoteAssetContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_ExchangeCreateContract:
+		v := new(core.ExchangeCreateContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_ExchangeInjectContract:
+		v := new(core.ExchangeInjectContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_ExchangeWithdrawContract:
+		v := new(core.ExchangeWithdrawContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_ExchangeTransactionContract:
+		v := new(core.ExchangeTransactionContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_MarketSellAssetContract:
+		v := new(core.MarketSellAssetContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
+	case core.Transaction_Contract_MarketCancelOrderContract:
+		v := new(core.MarketCancelOrderContract)
+		if err := c.GetParameter().UnmarshalTo(v); err != nil {
+			return nil, err
+		}
+		owner = v.GetOwnerAddress()
 	default:
 		return nil, nil
 	}

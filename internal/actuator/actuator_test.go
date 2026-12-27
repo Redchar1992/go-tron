@@ -207,3 +207,45 @@ func TestUnhandledContractIsNoOp(t *testing.T) {
 		t.Fatalf("unhandled count = %d, want 1", res.Unhandled)
 	}
 }
+
+func TestTransactionOwnerExchangeAndMarketContracts(t *testing.T) {
+	owner := transferTestAddress(0x2a)
+	cases := []struct {
+		typ core.Transaction_Contract_ContractType
+		msg interface{ GetOwnerAddress() []byte }
+		any *anypb.Any
+	}{}
+	add := func(typ core.Transaction_Contract_ContractType, msg *anypb.Any) {
+		cases = append(cases, struct {
+			typ core.Transaction_Contract_ContractType
+			msg interface{ GetOwnerAddress() []byte }
+			any *anypb.Any
+		}{typ: typ, any: msg})
+	}
+	mustAny := func(m *anypb.Any, err error) *anypb.Any {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	add(core.Transaction_Contract_VoteAssetContract, mustAny(anypb.New(&core.VoteAssetContract{OwnerAddress: owner})))
+	add(core.Transaction_Contract_ExchangeCreateContract, mustAny(anypb.New(&core.ExchangeCreateContract{OwnerAddress: owner})))
+	add(core.Transaction_Contract_ExchangeInjectContract, mustAny(anypb.New(&core.ExchangeInjectContract{OwnerAddress: owner})))
+	add(core.Transaction_Contract_ExchangeWithdrawContract, mustAny(anypb.New(&core.ExchangeWithdrawContract{OwnerAddress: owner})))
+	add(core.Transaction_Contract_ExchangeTransactionContract, mustAny(anypb.New(&core.ExchangeTransactionContract{OwnerAddress: owner})))
+	add(core.Transaction_Contract_MarketSellAssetContract, mustAny(anypb.New(&core.MarketSellAssetContract{OwnerAddress: owner})))
+	add(core.Transaction_Contract_MarketCancelOrderContract, mustAny(anypb.New(&core.MarketCancelOrderContract{OwnerAddress: owner})))
+
+	for _, tc := range cases {
+		tx := &core.Transaction{RawData: &core.TransactionRaw{
+			Contract: []*core.Transaction_Contract{{Type: tc.typ, Parameter: tc.any}},
+		}}
+		got, err := TransactionOwner(tx)
+		if err != nil {
+			t.Fatalf("%v TransactionOwner error: %v", tc.typ, err)
+		}
+		if string(got) != string(owner) {
+			t.Fatalf("%v owner = %x, want %x", tc.typ, got, owner)
+		}
+	}
+}
