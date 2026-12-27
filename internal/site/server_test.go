@@ -1,0 +1,135 @@
+package site
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestSiteLiveBlockAndProbe(t *testing.T) {
+	httpUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/wallet/getnodeinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"headBlockId":  "0000000004680f401d058ac14f289fffdbbb38446d7ccee8682517d686307c92",
+				"headBlockNum": 73928512,
+				"p2pPort":      18888,
+				"p2pVersion":   201910292,
+			})
+		case "/wallet/getblockbynum":
+			var req struct {
+				Num int64 `json:"num"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"blockID": "0000000004680f401d058ac14f289fffdbbb38446d7ccee8682517d686307c92",
+				"block_header": map[string]any{
+					"raw_data": map[string]any{
+						"number":          req.Num,
+						"timestamp":       1798338384000,
+						"witness_address": "411f960e7e84aaa63ef073b52568cf77a7d5262043",
+					},
+				},
+				"transactions": []any{
+					map[string]any{
+						"raw_data": map[string]any{
+							"timestamp": 1798338384000,
+							"contract":  []any{map[string]any{"type": "TriggerSmartContract"}},
+						},
+						"ret": []any{map[string]any{"contractRet": "SUCCESS"}},
+					},
+				},
+			})
+		case "/wallet/getaccount":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"balance": "840647106254",
+				"assetV2": map[string]any{"1000606": "100"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer httpUpstream.Close()
+
+	rpcUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var res any
+		switch req.Method {
+		case "web3_clientVersion":
+			res = "go-tron/v0.1.0"
+		case "eth_chainId":
+			res = "0xcd8690dc"
+		case "eth_blockNumber":
+			res = "0x4680f40"
+		case "eth_gasPrice":
+			res = "0x64"
+		case "eth_getCode":
+			res = "0x60806040"
+		case "eth_call":
+			res = "0x0000000000000000000000000000000000000000000000000000000035a4e900" // 900 * 1e6
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": res})
+	}))
+	defer rpcUpstream.Close()
+
+	srv := NewServer(Config{
+		HTTPURL:  httpUpstream.URL,
+		RPCURL:   rpcUpstream.URL,
+		GRPCAddr: "127.0.0.1:1",
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Index HTML
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / failed: err=%v status=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	// 2. /api/live
+	resp, err = http.Get(ts.URL + "/api/live")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/live failed: %v", err)
+	}
+	var live map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&live); err != nil {
+		t.Fatalf("decode /api/live: %v", err)
+	}
+	resp.Body.Close()
+	if live["headBlock"].(float64) != 73928512 {
+		t.Fatalf("unexpected headBlock: %v", live["headBlock"])
+	}
+
+	// 3. /api/block
+	resp, err = http.Get(ts.URL + "/api/block?num=73928512")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/block failed: %v", err)
+	}
+	resp.Body.Close()
+
+	// 4. /api/probe preset perp_vault
+	resp, err = http.Post(ts.URL+"/api/probe", "application/json", strings.NewReader(`{"preset":"perp_vault"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/probe perp_vault failed: %v", err)
+	}
+	var probe map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&probe)
+	resp.Body.Close()
+	raw := probe["raw"].(map[string]any)
+	if raw["vaultBalance"] != "900 USDT" {
+		t.Fatalf("expected 900 USDT, got %v", raw["vaultBalance"])
+	}
+
+	// 5. Reject disallowed write RPC method
+	resp, err = http.Post(ts.URL+"/api/probe", "application/json", strings.NewReader(`{"method":"eth_sendRawTransaction"}`))
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for write RPC method, got %v %v", err, resp.StatusCode)
+	}
+	resp.Body.Close()
+}

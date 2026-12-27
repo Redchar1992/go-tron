@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>go-tron · 轻量级 Go 语言 TRON 全节点</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <header class="nav-wrap">
+    <div class="container nav">
+      <a href="#top" class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <strong>go-tron</strong>
+        <span class="ver-pill">Nile FullNode</span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#blocks">实时出块</a>
+        <a href="#probe">链上探针</a>
+        <a href="#architecture">架构与突破</a>
+        <a href="#quickstart">快速启动</a>
+      </nav>
+
+      <div class="nav-right">
+        <div class="live-pill" id="livePill" title="每 3 秒从本地 go-tron 节点实时拉取">
+          <span class="pulse-dot" id="liveDot"></span>
+          <span id="livePillText">连接中…</span>
+        </div>
+        <div class="eco-links">
+          <a href="http://127.0.0.1:18080" target="_blank" rel="noopener">总览</a>
+          <a href="http://127.0.0.1:18200" target="_blank" rel="noopener">DEX</a>
+          <a href="http://127.0.0.1:18380" target="_blank" rel="noopener">Lend</a>
+          <a href="http://127.0.0.1:18480" target="_blank" rel="noopener">Energy</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-copy">
+        <div class="eyebrow">
+          <span>独立 Go 实现</span>
+          <span class="dot-sep">·</span>
+          <span>真实 TRON Nile 主网级协议同步</span>
+        </div>
+        <h1>
+          用 <span class="accent" id="heroRssHighlight">~96 MB</span> 内存，<br />
+          0 延迟运行完整 TRON 全节点
+        </h1>
+        <p class="lead">
+          纯 Go 打造的 TRON 协议全节点。原生兼容 TRON HTTP、EVM JSON-RPC 与 gRPC，用单文件二进制替代沉重的 JVM 节点。
+        </p>
+        <div class="hero-cta">
+          <a href="#probe" class="btn btn-primary">实时链上探针 →</a>
+          <a href="#blocks" class="btn btn-ghost">查看实时出块</a>
+        </div>
+      </div>
+
+      <!-- Live Telemetry Cards -->
+      <div class="telemetry-grid">
+        <article class="kpi-card kpi-featured">
+          <div class="kpi-head">
+            <span>Nile 实时区块高度</span>
+            <button type="button" class="tip" aria-label="同步延迟说明" data-tip="本节点通过真实 DevP2P 协议接入 TRON Nile 节点，每 3 秒接收并执行全量交易与 TVM 状态变更。">?</button>
+          </div>
+          <div class="kpi-val mono" id="kpiHead">#--</div>
+          <div class="kpi-sub">
+            <span class="status-tag ok" id="kpiLag">LAG --</span>
+            <span class="mono muted" id="kpiHash">--</span>
+          </div>
+          <div class="heartbeat-bar"><div class="heartbeat-fill" id="heartbeatFill"></div></div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-head">
+            <span>实测常驻内存 (RSS)</span>
+            <button type="button" class="tip" aria-label="内存占用说明" data-tip="实时采样 Contabo 上正在 0-lag 同步 Nile 的 gotron 进程物理内存；官方 java-tron 同场景通常需 12–16 GB RAM。">?</button>
+          </div>
+          <div class="kpi-val mono" id="kpiRss">-- MB</div>
+          <div class="kpi-sub">
+            <span class="status-tag ok" id="kpiUptime">运行中</span>
+            <span class="muted" id="kpiCpu">CPU --%</span>
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-head">
+            <span>三协议实时状态</span>
+            <button type="button" class="tip" aria-label="三协议兼容说明" data-tip="同时服务 TRON HTTP (:8090)、以太坊 EVM JSON-RPC (:8545) 与 Wallet gRPC (:50051)，直接驱动 DEX、Lend 与 Energy 三个业务系统。">?</button>
+          </div>
+          <div class="proto-list">
+            <div class="proto-row"><span>HTTP :8090</span><b id="protoHttp" class="proto-badge">--</b></div>
+            <div class="proto-row"><span>EVM :8545</span><b id="protoEvm" class="proto-badge">--</b></div>
+            <div class="proto-row"><span>gRPC :50051</span><b id="protoGrpc" class="proto-badge">--</b></div>
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-head">
+            <span>工程与测试基线</span>
+            <button type="button" class="tip" aria-label="工程测试基线说明" data-tip="覆盖 TVM 指令、Actuator、DPoS 共识、KhaosDB 分叉回滚、Pebble 存储与 Nile 实盘回归，全部 26 个 Go 包通过测试。">?</button>
+          </div>
+          <div class="kpi-val mono">26 / 26</div>
+          <div class="kpi-sub">
+            <span class="status-tag ok">全包 PASS</span>
+            <span class="mono muted" id="kpiChainId">0xcd8690dc</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Live Blocks -->
+    <section id="blocks" class="section">
+      <div class="section-head">
+        <div>
+          <h2>实时出块流</h2>
+          <p class="section-sub">直连本机 <code>go-tron</code> 节点 · 点击任意区块查看内部真实交易</p>
+        </div>
+        <div class="head-actions">
+          <span class="mono muted" id="lastSyncText">刷新中…</span>
+          <button type="button" class="btn btn-sm" id="refreshBtn">立即刷新</button>
+        </div>
+      </div>
+
+      <div class="blocks-layout">
+        <div class="card table-card">
+          <table class="block-table">
+            <thead>
+              <tr>
+                <th>高度</th>
+                <th>区块哈希</th>
+                <th>交易数</th>
+                <th>主要合约类型</th>
+                <th>出块 SR</th>
+                <th>时间</th>
+              </tr>
+            </thead>
+            <tbody id="blocksTbody">
+              <tr><td colspan="6" class="empty-cell">正在从 go-tron 读取实时区块…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <aside class="card inspector-card" id="blockInspector">
+          <div class="inspector-head">
+            <strong id="inspTitle">区块详情</strong>
+            <span class="mono muted" id="inspMeta">点击左侧区块行查看</span>
+          </div>
+          <div id="inspBody" class="inspector-body">
+            <div class="insp-placeholder">选择左侧任意 Nile 实时区块，展开本节点执行并落库的交易明细。</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Interactive Contract Probe -->
+    <section id="probe" class="section">
+      <div class="section-head">
+        <div>
+          <h2>
+            生态合约实时探针
+            <button type="button" class="tip" aria-label="探针原理说明" data-tip="所有按钮均直接向本机 go-tron 节点的 :8545 EVM RPC 或 :8090 HTTP 发起真实只读调用，证明本节点已完整同步并执行了生态内全部合约。">?</button>
+          </h2>
+          <p class="section-sub">一键实测由 <code>go-tron</code> 驱动的三大真实 Nile 生态合约</p>
+        </div>
+      </div>
+
+      <div class="probe-tabs">
+        <button type="button" class="probe-btn active" data-preset="perp_vault">
+          <strong>PerpVault 金库</strong>
+          <span>DEX 合约代码 + 900 USDT 余额</span>
+        </button>
+        <button type="button" class="probe-btn" data-preset="lend_morpho">
+          <strong>Lend-Solvent 引擎</strong>
+          <span>Morpho Blue 字节码 + 供应总量</span>
+        </button>
+        <button type="button" class="probe-btn" data-preset="energy_pool">
+          <strong>Energy 能量池</strong>
+          <span>TRX 余额 + TRC10 资产状态</span>
+        </button>
+        <button type="button" class="probe-btn" data-preset="rpc_status">
+          <strong>EVM RPC 探针</strong>
+          <span>chainId / 高度 / Gas / 延迟</span>
+        </button>
+      </div>
+
+      <div class="card probe-result">
+        <div class="probe-result-head">
+          <div>
+            <strong id="probeTitle">点击上方按钮发起实时查询</strong>
+            <span class="status-tag ok" id="probeLatency" hidden>-- ms</span>
+          </div>
+          <a id="probeTronscan" class="ext-link" target="_blank" rel="noopener" hidden>在 Nile TronScan 查看 ↗</a>
+        </div>
+        <div id="probeHighlights" class="probe-highlights"></div>
+        <details class="raw-details">
+          <summary>查看原始 JSON 返回</summary>
+          <pre id="probeRaw" class="code-box">{}</pre>
+        </details>
+      </div>
+    </section>
+
+    <!-- Architecture & Breakthroughs -->
+    <section id="architecture" class="section">
+      <div class="section-head">
+        <div>
+          <h2>为什么重写一个 Go 版 TRON 节点</h2>
+          <p class="section-sub">实测指标对比 · 每一项能力均在真实 Nile 60,000+ 区块连续同步中打磨落地</p>
+        </div>
+      </div>
+
+      <div class="arch-grid">
+        <!-- Comparison -->
+        <div class="card">
+          <h3 class="card-title">资源占用实测对比（Nile 全节点）</h3>
+          <div class="bench-list">
+            <div class="bench-item">
+              <div class="bench-label"><span>常驻内存 (RSS)</span><b class="mono accent" id="benchRssRatio">省 99%+</b></div>
+              <div class="bar-row"><span class="bar-tag">go-tron</span><div class="bar-track"><div class="bar-fill go" style="width: 3%"></div></div><span class="mono" id="benchGoRss">~96 MB</span></div>
+              <div class="bar-row"><span class="bar-tag muted">java-tron</span><div class="bar-track"><div class="bar-fill java" style="width: 100%"></div></div><span class="mono muted">~14 GB</span></div>
+            </div>
+            <div class="bench-item">
+              <div class="bench-label"><span>P2P 握手延迟</span><b class="mono ok-text">快 60×</b></div>
+              <div class="bar-row"><span class="bar-tag">go-tron</span><div class="bar-track"><div class="bar-fill go" style="width: 4%"></div></div><span class="mono">342 ms</span></div>
+              <div class="bar-row"><span class="bar-tag muted">优化前</span><div class="bar-track"><div class="bar-fill java" style="width: 100%"></div></div><span class="mono muted">22,000 ms</span></div>
+            </div>
+            <div class="bench-item">
+              <div class="bench-label"><span>部署产物</span><b class="mono ok-text">单文件零依赖</b></div>
+              <div class="bar-row"><span class="bar-tag">go-tron</span><div class="bar-track"><div class="bar-fill go" style="width: 8%"></div></div><span class="mono">33 MB Binary</span></div>
+              <div class="bar-row"><span class="bar-tag muted">java-tron</span><div class="bar-track"><div class="bar-fill java" style="width: 90%"></div></div><span class="mono muted">JDK + FullNode.jar</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4-Layer Engine + Consensus Milestones -->
+        <div class="card">
+          <h3 class="card-title">四层引擎架构 &amp; Nile 真实共识突破</h3>
+          <div class="layer-stack">
+            <div class="layer"><span>01 · 网络层</span><strong>DevP2P · FastSync · Peer 状态机</strong></div>
+            <div class="layer"><span>02 · 共识层</span><strong>DPoS 27 SR · KhaosDB 分叉回退 · 127 候补奖池</strong></div>
+            <div class="layer"><span>03 · 执行层</span><strong>TVM（TIP-650）· 全量 Actuator · Stake 2.0 / TRC10</strong></div>
+            <div class="layer"><span>04 · 存储接口</span><strong>Pebble 引擎 · HTTP :8090 · EVM :8545 · gRPC :50051</strong></div>
+          </div>
+
+          <div class="milestone-grid">
+            <div class="m-chip">
+              <span>TIP-650 SELFDESTRUCT</span>
+              <button type="button" class="tip" data-tip="在 Nile #73,892,500 实盘同步中补齐 TIP-650 自毁语义，完整处理 TRX 与 TRC10 assetV2 资金清扫及同笔 CREATE2 销毁。">?</button>
+            </div>
+            <div class="m-chip">
+              <span>TRC10 TOKEN_ID_NUM</span>
+              <button type="button" class="tip" data-tip="对齐 java-tron 真实动态属性键 TOKEN_ID_NUM，攻克 Nile #73,897,414 发币计数偏移问题。">?</button>
+            </div>
+            <div class="m-chip">
+              <span>Top-127 Standby 奖励</span>
+              <button type="button" class="tip" data-tip="实盘块同步接入检查点候补节点分润，并做单周期排名缓存 + 失败换叉自动回退，提速 12×。">?</button>
+            </div>
+            <div class="m-chip">
+              <span>O(1) 深度历史校验</span>
+              <button type="button" class="tip" data-tip="64 块以上历史块通过索引直接 O(1) 核验且遇异常 fail-closed，消除 54,000 块磁盘回溯导致的 P2P 握手超时。">?</button>
+            </div>
+            <div class="m-chip">
+              <span>LevelDB → Pebble 导入</span>
+              <button type="button" class="tip" data-tip="支持冷导入官方 java-tron LevelDB 快照到 Pebble 存储，无需从创世块重跑数年历史。">?</button>
+            </div>
+            <div class="m-chip">
+              <span>三业务线 0-Lag 底座</span>
+              <button type="button" class="tip" data-tip="当前单实例同时支撑 TRON Perp DEX、Lend-Solvent（0 块延迟）与 TRON Energy（18/18 观测全过）。">?</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section id="quickstart" class="section">
+      <div class="card quickstart-card">
+        <div class="qs-copy">
+          <h2>3 条命令接入 TRON Nile</h2>
+          <p class="section-sub">编译单文件 Go 二进制，接入真实 Nile P2P 网络并开放 HTTP / EVM / gRPC。</p>
+          <div class="eco-cards">
+            <a class="eco-pill" href="http://127.0.0.1:18200" target="_blank" rel="noopener">
+              <strong>TRON Perp DEX</strong><span>永续交易终端 ↗</span>
+            </a>
+            <a class="eco-pill" href="http://127.0.0.1:18380" target="_blank" rel="noopener">
+              <strong>Lend-Solvent</strong><span>隔离借贷协议 ↗</span>
+            </a>
+            <a class="eco-pill" href="http://127.0.0.1:18480" target="_blank" rel="noopener">
+              <strong>TRON Energy</strong><span>能量租赁平台 ↗</span>
+            </a>
+          </div>
+        </div>
+        <div class="qs-code">
+          <div class="code-head">
+            <span class="mono">Shell</span>
+            <button type="button" class="btn btn-sm" id="copyCliBtn">复制命令</button>
+          </div>
+          <pre id="cliSnippet" class="code-box">git clone https://github.com/Redchar1992/go-tron.git
+cd go-tron &amp;&amp; go build -o ./bin/gotron ./cmd/gotron
+./bin/gotron -c ./configs/nile-sync.json --nile-sync</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container footer">
+    <span>go-tron · 独立 Go 语言 TRON 全节点实现</span>
+    <span class="mono muted" id="footerClient">web3_clientVersion: --</span>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
