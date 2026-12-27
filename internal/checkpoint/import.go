@@ -178,6 +178,7 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 		{"asset-issue", "ai/", false},
 		{"asset-issue-v2", "ai2/", false},
 		{"proposal", "pr/", false},
+		{"exchange-v2", "ex2/", false},
 		{"DelegatedResource", "dr/", false},
 		{"DelegatedResourceAccountIndex", "di/", false},
 		{"votes", "vo/", false},

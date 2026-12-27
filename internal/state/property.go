@@ -58,7 +58,16 @@ var (
 	propWitnessAllowanceFrozenTime  = []byte("WITNESS_ALLOWANCE_FROZEN_TIME")
 	propLatestProposalNum           = []byte("LATEST_PROPOSAL_NUM")
 	propProposalExpireTime          = []byte("PROPOSAL_EXPIRE_TIME")
+	propLatestExchangeNum           = []byte("LATEST_EXCHANGE_NUM")
+	propExchangeCreateFee           = []byte("EXCHANGE_CREATE_FEE")
+	propExchangeBalanceLimit        = []byte("EXCHANGE_BALANCE_LIMIT")
 )
+
+// DefaultExchangeCreateFee is java-tron's default ExchangeCreateContract fee (1024 TRX in sun).
+const DefaultExchangeCreateFee int64 = 1_024_000_000
+
+// DefaultExchangeBalanceLimit is java-tron's default max token balance per Bancor exchange pool (10^15).
+const DefaultExchangeBalanceLimit int64 = 1_000_000_000_000_000
 
 // DefaultProposalExpireTime is java-tron's default proposal lifetime (3 days in ms).
 const DefaultProposalExpireTime int64 = 259_200_000
@@ -384,6 +393,34 @@ func (s *PropertyStore) ProposalExpireTime() (int64, error) {
 	v, err := s.getOr(propProposalExpireTime, DefaultProposalExpireTime)
 	if err != nil || v <= 0 {
 		return DefaultProposalExpireTime, err
+	}
+	return v, nil
+}
+
+// LatestExchangeNum returns LATEST_EXCHANGE_NUM (default 0).
+func (s *PropertyStore) LatestExchangeNum() (int64, error) {
+	return s.getOr(propLatestExchangeNum, 0)
+}
+
+// SaveLatestExchangeNum persists LATEST_EXCHANGE_NUM.
+func (s *PropertyStore) SaveLatestExchangeNum(n int64) error {
+	return s.PutInt64(propLatestExchangeNum, n)
+}
+
+// ExchangeCreateFee returns EXCHANGE_CREATE_FEE in sun (default 1024 TRX).
+func (s *PropertyStore) ExchangeCreateFee() (int64, error) {
+	v, err := s.getOr(propExchangeCreateFee, DefaultExchangeCreateFee)
+	if err != nil || v < 0 {
+		return DefaultExchangeCreateFee, err
+	}
+	return v, nil
+}
+
+// ExchangeBalanceLimit returns EXCHANGE_BALANCE_LIMIT (default 10^15).
+func (s *PropertyStore) ExchangeBalanceLimit() (int64, error) {
+	v, err := s.getOr(propExchangeBalanceLimit, DefaultExchangeBalanceLimit)
+	if err != nil || v <= 0 {
+		return DefaultExchangeBalanceLimit, err
 	}
 	return v, nil
 }
