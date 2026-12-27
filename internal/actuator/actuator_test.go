@@ -174,6 +174,19 @@ func TestAccountUpdateApplyAndValidation(t *testing.T) {
 	if _, err := Apply(st, accountUpdateTx(t, owner, nil), BlockContext{}); err == nil {
 		t.Fatal("empty account name unexpectedly accepted")
 	}
+	// Real Nile block #73933381 tx 0 used a 46-byte account name; java-tron permits up to 200 bytes.
+	long46 := []byte("nile-active-TLvyPzzaFHmMomhwuTQDuqBcAEktE2esQ3")
+	if _, err := Apply(st, accountUpdateTx(t, owner, long46), BlockContext{Timestamp: 1235}); err != nil {
+		t.Fatalf("46-byte account name rejected: %v", err)
+	}
+	max200 := []byte(strings.Repeat("a", 200))
+	if _, err := Apply(st, accountUpdateTx(t, owner, max200), BlockContext{Timestamp: 1236}); err != nil {
+		t.Fatalf("200-byte account name rejected: %v", err)
+	}
+	over201 := []byte(strings.Repeat("a", 201))
+	if _, err := Apply(st, accountUpdateTx(t, owner, over201), BlockContext{Timestamp: 1237}); err == nil {
+		t.Fatal("201-byte account name unexpectedly accepted")
+	}
 }
 
 func TestUnhandledContractIsNoOp(t *testing.T) {

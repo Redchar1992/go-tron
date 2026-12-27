@@ -121,8 +121,9 @@ func (a accountUpdateActuator) Validate(ctx *Context) error {
 	if _, err := address.FromBytes(contract.GetOwnerAddress()); err != nil {
 		return fmt.Errorf("actuator: invalid account-update owner address: %w", err)
 	}
-	if len(contract.GetAccountName()) == 0 || len(contract.GetAccountName()) > 32 {
-		return errors.New("actuator: account name must contain 1..32 bytes")
+	// java-tron TransactionUtil.validAccountName allows 1..200 bytes.
+	if len(contract.GetAccountName()) == 0 || len(contract.GetAccountName()) > 200 {
+		return errors.New("actuator: account name must contain 1..200 bytes")
 	}
 	if _, err := ctx.State.Accounts.Get(contract.GetOwnerAddress()); err != nil {
 		return fmt.Errorf("actuator: account-update owner account missing: %w", err)
