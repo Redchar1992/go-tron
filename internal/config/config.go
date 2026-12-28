@@ -17,6 +17,7 @@ type Net struct {
 	P2PVersion     int      `json:"p2pVersion"`
 	MaxConnections int      `json:"maxConnections"`
 	Peers          []string `json:"peers,omitempty"`
+	DNSTrees       []string `json:"dnsTrees,omitempty"`
 }
 
 // Endpoint is a generic enable+host+port API endpoint. Empty Host binds all interfaces.

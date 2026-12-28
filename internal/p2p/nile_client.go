@@ -27,6 +27,9 @@ const (
 	defaultNileHandshakeTimeout = 10 * time.Second
 	defaultNileIOTimeout        = 15 * time.Second
 	defaultNileRetryDelay       = 2 * time.Second
+	defaultDNSRefreshInterval   = 5 * time.Minute
+	defaultDNSMaxPeersPerTree   = 32
+	maxDynamicPeerPoolSize      = 128
 	maxSkippedBroadcastFrames   = 2048
 )
 
@@ -42,17 +45,21 @@ type NileSyncBackend interface {
 // NileClientConfig configures a live outbound TRON java-tron P2P sync client
 // (supporting both TRON Mainnet and Nile via Network).
 type NileClientConfig struct {
-	Network          SyncNetwork
-	Peers            []string
-	LocalIP          string
-	LocalPort        uint16
-	LocalNodeID      [nilewire.HelloNodeIDSize]byte
-	BatchSize        int
-	MaxHeight        int64
-	DialTimeout      time.Duration
-	HandshakeTimeout time.Duration
-	IOTimeout        time.Duration
-	RetryDelay       time.Duration
+	Network            SyncNetwork
+	Peers              []string
+	DNSTrees           []string
+	DNSRefreshInterval time.Duration
+	DNSResolver        TXTResolver
+	DNSAllowPrivateIPs bool
+	LocalIP            string
+	LocalPort          uint16
+	LocalNodeID        [nilewire.HelloNodeIDSize]byte
+	BatchSize          int
+	MaxHeight          int64
+	DialTimeout        time.Duration
+	HandshakeTimeout   time.Duration
+	IOTimeout          time.Duration
+	RetryDelay         time.Duration
 	// MaxSyncRounds stops the client cleanly after applying this many catch-up
 	// or live batches (0 = run continuously until Stop or ctx cancellation).
 	MaxSyncRounds int
@@ -76,6 +83,8 @@ type NileClientStatus struct {
 	SyncedBlocks      int64 // net verified head growth across completed batches
 	LiveBlocksApplied int64
 	CompletedRounds   int
+	PoolSize          int
+	DiscoveredPeers   int
 	LastError         string
 }
 
@@ -131,6 +140,9 @@ func NewNileSyncClient(backend NileSyncBackend, cfg NileClientConfig, log *slog.
 	if cfg.RetryDelay <= 0 {
 		cfg.RetryDelay = defaultNileRetryDelay
 	}
+	if cfg.DNSRefreshInterval <= 0 {
+		cfg.DNSRefreshInterval = defaultDNSRefreshInterval
+	}
 	if cfg.Dial == nil {
 		d := &net.Dialer{Timeout: cfg.DialTimeout}
 		cfg.Dial = func(ctx context.Context, addr string) (net.Conn, error) {
@@ -138,6 +150,7 @@ func NewNileSyncClient(backend NileSyncBackend, cfg NileClientConfig, log *slog.
 		}
 	}
 	cfg.Peers = append([]string(nil), cfg.Peers...)
+	cfg.DNSTrees = append([]string(nil), cfg.DNSTrees...)
 	return &NileSyncClient{
 		cfg:     cfg,
 		backend: backend,
@@ -235,24 +248,101 @@ func (c *NileSyncClient) run(ctx context.Context) {
 		close(c.done)
 	}()
 
-	if len(c.cfg.Peers) == 0 {
-		c.log.Warn("nile-sync: no peers configured; waiting for shutdown")
+	if len(c.cfg.Peers) == 0 && len(c.cfg.DNSTrees) == 0 {
+		c.log.Warn("live-sync: no peers or DNS discovery trees configured; waiting for shutdown")
 		<-ctx.Done()
 		return
 	}
 
+	pool := make([]string, 0, len(c.cfg.Peers)+defaultDNSMaxPeersPerTree)
+	inPool := make(map[string]struct{}, len(c.cfg.Peers)+defaultDNSMaxPeersPerTree)
+	discoveredTotal := 0
+	var lastDNSRefresh time.Time
+
+	addToPool := func(addrs []string, prepend bool) int {
+		added := make([]string, 0, len(addrs))
+		for _, a := range addrs {
+			if a == "" {
+				continue
+			}
+			if _, ok := inPool[a]; ok {
+				continue
+			}
+			inPool[a] = struct{}{}
+			added = append(added, a)
+		}
+		if len(added) == 0 {
+			return 0
+		}
+		if prepend {
+			pool = append(added, pool...)
+		} else {
+			pool = append(pool, added...)
+		}
+		if len(pool) > maxDynamicPeerPoolSize {
+			evicted := pool[maxDynamicPeerPoolSize:]
+			for _, old := range evicted {
+				delete(inPool, old)
+			}
+			pool = pool[:maxDynamicPeerPoolSize]
+		}
+		c.mu.Lock()
+		c.status.PoolSize = len(pool)
+		c.status.DiscoveredPeers = discoveredTotal
+		c.mu.Unlock()
+		return len(added)
+	}
+
+	refreshDNS := func(prepend bool) int {
+		if len(c.cfg.DNSTrees) == 0 {
+			return 0
+		}
+		lastDNSRefresh = time.Now()
+		peers, err := discoverPeersFromTrees(ctx, c.cfg.DNSTrees, c.cfg.DNSResolver, defaultDNSMaxPeersPerTree, c.cfg.DNSAllowPrivateIPs)
+		if err != nil {
+			c.log.Warn("live-sync: DNS discovery failed", "trees", len(c.cfg.DNSTrees), "err", err)
+			return 0
+		}
+		discoveredTotal += len(peers)
+		n := addToPool(peers, prepend)
+		if len(peers) > 0 {
+			c.log.Info("live-sync: discovered peers via DNS tree", "found", len(peers), "added", n, "poolSize", len(pool))
+		}
+		return n
+	}
+
+	// Prefer DNS-discovered community fullnodes ahead of static seed nodes
+	// (on TRON Mainnet, static seed nodes are almost always at max TCP slots).
+	refreshDNS(false)
+	addToPool(c.cfg.Peers, false)
+
 	var connSeq uint64
 	peerIdx := 0
-	cooldownUntil := make(map[string]time.Time, len(c.cfg.Peers))
+	cooldownUntil := make(map[string]time.Time, len(pool))
 	for ctx.Err() == nil {
 		if c.reachedMaxRounds() {
 			return
 		}
+		if len(c.cfg.DNSTrees) > 0 && (len(pool) == 0 || time.Since(lastDNSRefresh) >= c.cfg.DNSRefreshInterval) {
+			if added := refreshDNS(true); added > 0 {
+				peerIdx = 0
+			}
+		}
+		if len(pool) == 0 {
+			timer := time.NewTimer(c.cfg.RetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
+		}
 		var addr string
 		var earliest time.Time
 		now := time.Now()
-		for range len(c.cfg.Peers) {
-			candidate := c.cfg.Peers[peerIdx%len(c.cfg.Peers)]
+		for range len(pool) {
+			candidate := pool[peerIdx%len(pool)]
 			peerIdx++
 			if until := cooldownUntil[candidate]; now.Before(until) {
 				if earliest.IsZero() || until.Before(earliest) {
@@ -264,6 +354,13 @@ func (c *NileSyncClient) run(ctx context.Context) {
 			break
 		}
 		if addr == "" {
+			// All known peers are cooling down; try discovering fresh peers before sleeping.
+			if len(c.cfg.DNSTrees) > 0 && time.Since(lastDNSRefresh) >= max(c.cfg.RetryDelay*5, 10*time.Second) {
+				if added := refreshDNS(true); added > 0 {
+					peerIdx = 0
+					continue
+				}
+			}
 			wait := time.Until(earliest)
 			if wait <= 0 {
 				wait = c.cfg.RetryDelay
@@ -279,33 +376,44 @@ func (c *NileSyncClient) run(ctx context.Context) {
 		}
 		connSeq++
 
+		roundsBefore := c.Status().CompletedRounds
 		err := c.syncWithPeer(ctx, addr, connSeq)
 		if err == nil || c.reachedMaxRounds() || ctx.Err() != nil {
 			return
 		}
 		c.recordError(err)
-		var refused *nilewire.HelloRefusedError
-		if errors.As(err, &refused) {
-			switch refused.Code {
-			case nilewire.HelloTimeBanned:
-				backoff := max(c.cfg.RetryDelay*15, 30*time.Second)
-				if c.cfg.RetryDelay < time.Second {
-					backoff = c.cfg.RetryDelay
+		if c.Status().CompletedRounds > roundsBefore {
+			delete(cooldownUntil, addr)
+		} else {
+			var refused *nilewire.HelloRefusedError
+			if errors.As(err, &refused) {
+				switch refused.Code {
+				case nilewire.HelloTimeBanned:
+					backoff := max(c.cfg.RetryDelay*20, 45*time.Second)
+					if c.cfg.RetryDelay < time.Second {
+						backoff = c.cfg.RetryDelay
+					}
+					cooldownUntil[addr] = time.Now().Add(backoff)
+				case nilewire.HelloTooManyPeers, nilewire.HelloTooManyWithSameIP:
+					backoff := max(c.cfg.RetryDelay*10, 20*time.Second)
+					if c.cfg.RetryDelay < time.Second {
+						backoff = c.cfg.RetryDelay
+					}
+					cooldownUntil[addr] = time.Now().Add(backoff)
 				}
-				cooldownUntil[addr] = time.Now().Add(backoff)
-			case nilewire.HelloTooManyPeers, nilewire.HelloTooManyWithSameIP:
-				backoff := max(c.cfg.RetryDelay*5, 10*time.Second)
+			} else if len(pool) > 1 {
+				backoff := max(c.cfg.RetryDelay*5, 15*time.Second)
 				if c.cfg.RetryDelay < time.Second {
 					backoff = c.cfg.RetryDelay
 				}
 				cooldownUntil[addr] = time.Now().Add(backoff)
 			}
 		}
-		c.log.Info("nile-sync: peer session ended, rotating", "peer", addr, "err", err)
+		c.log.Info("live-sync: peer session ended, rotating", "peer", addr, "err", err)
 
 		// Rotate immediately across remaining peers before sleeping RetryDelay
 		// at the end of a full pass.
-		if peerIdx%len(c.cfg.Peers) == 0 {
+		if len(pool) > 0 && peerIdx%len(pool) == 0 {
 			timer := time.NewTimer(c.cfg.RetryDelay)
 			select {
 			case <-ctx.Done():

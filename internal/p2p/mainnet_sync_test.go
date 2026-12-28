@@ -155,9 +155,29 @@ func TestMainnetLivePeerHandshakeProbe(t *testing.T) {
 		nodeID[i] = byte(i + 1)
 	}
 
-	peers := cfg.Net.Peers
+	var peers []string
 	if raw := os.Getenv("GOTRON_MAINNET_PEERS"); raw != "" {
 		peers = strings.Split(raw, ",")
+	} else {
+		// Automatically walk configured official TRON DNS discovery trees first,
+		// mirroring NileSyncClient.run(), then fall back to static seed peers.
+		for _, treeURL := range cfg.Net.DNSTrees {
+			dctx, dcancel := context.WithTimeout(context.Background(), 12*time.Second)
+			res, derr := p2p.DiscoverDNSTreePeers(dctx, treeURL, p2p.DNSDiscoveryOptions{
+				MaxNodes:   16,
+				MaxQueries: 48,
+				MaxPerIP:   2,
+			})
+			dcancel()
+			if derr != nil {
+				t.Logf("DNS tree %s failed: %v", treeURL, derr)
+				continue
+			}
+			t.Logf("DNS tree %s (seq=%d, queries=%d) discovered %d diverse Mainnet peers",
+				res.Domain, res.Seq, res.Queries, len(res.Peers))
+			peers = append(peers, res.Peers...)
+		}
+		peers = append(peers, cfg.Net.Peers...)
 	}
 	var lastErr error
 	for _, peerAddr := range peers {

@@ -4,6 +4,9 @@
   "net": {
     "p2pPort": 18888,
     "p2pVersion": 11111,
+    "dnsTrees": [
+      "tree://AKMQMNAJJBL73LXWPXDI4I5ZWWIZ4AWO34DWQ636QOBBXNFXH3LQS@main.trondisco.net"
+    ],
     "peers": [
       "3.225.171.164:18888",
       "52.8.46.215:18888",

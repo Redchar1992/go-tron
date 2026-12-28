@@ -145,6 +145,7 @@ func (n *Node) Start(ctx context.Context) error {
 			client := p2p.NewNileSyncClient(n.manager.NileSyncView(), p2p.NileClientConfig{
 				Network:       syncNet,
 				Peers:         n.cfg.Net.Peers,
+				DNSTrees:      n.cfg.Net.DNSTrees,
 				LocalPort:     uint16(n.cfg.Net.P2PPort),
 				BatchSize:     n.opts.NileBatchSize,
 				MaxSyncRounds: n.opts.NileMaxRounds,

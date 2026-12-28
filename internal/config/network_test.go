@@ -46,6 +46,9 @@ func TestMainnetProfile(t *testing.T) {
 	if len(c.Net.Peers) == 0 {
 		t.Fatal("mainnet-sync.example.json should include seed peers")
 	}
+	if len(c.Net.DNSTrees) == 0 {
+		t.Fatal("mainnet-sync.example.json should include official TRON DNS discovery tree")
+	}
 	for _, tc := range []struct {
 		name, want string
 		mutate     func(*Config)
