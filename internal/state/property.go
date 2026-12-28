@@ -1,7 +1,9 @@
 package state
 
 import (
+	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -9,6 +11,21 @@ import (
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/db"
 )
+
+// javaSerializedLongHeader is the immutable 74-byte Java ObjectOutputStream
+// descriptor for java.lang.Long (followed by the 8-byte big-endian int64).
+// TRON Mainnet genesis (2018) persisted MAINTENANCE_TIME_INTERVAL in this
+// legacy format; java-tron's ByteArray.toLong reads the trailing 8 bytes via
+// new BigInteger(1, b).longValue().
+var javaSerializedLongHeader = mustDecodeHex("aced00057372000e6a6176612e6c616e672e4c6f6e673b8be490cc8f23df0200014a000576616c7565787200106a6176612e6c616e672e4e756d62657286ac951d0b94e08b0200007870")
+
+func mustDecodeHex(s string) []byte {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
 
 // PropertyStore is go-tron's analog of java-tron's DynamicPropertiesStore: a flat namespace
 // of named scalar chain properties. Each value is an int64 serialized big-endian over 8
@@ -149,9 +166,13 @@ func (s *PropertyStore) GetInt64(key []byte) (int64, bool, error) {
 		switch string(key) {
 		case "WITNESS_ALLOWANCE_FROZEN_TIME", "VERSION_NUMBER",
 			"MAX_FROZEN_TIME", "MIN_FROZEN_TIME",
-			"MAX_FROZEN_SUPPLY_NUMBER", "MAX_FROZEN_SUPPLY_TIME", "MIN_FROZEN_SUPPLY_TIME":
+			"MAX_FROZEN_SUPPLY_NUMBER", "MAX_FROZEN_SUPPLY_TIME", "MIN_FROZEN_SUPPLY_TIME",
+			"BLOCK_FILLED_SLOTS_NUMBER", "MAX_FROZEN_NUMBER", "MAX_VOTE_NUMBER", "SINGLE_REPEAT":
 			return int64(int32(binary.BigEndian.Uint32(b))), true, nil
 		}
+	}
+	if len(b) == len(javaSerializedLongHeader)+8 && bytes.Equal(b[:len(javaSerializedLongHeader)], javaSerializedLongHeader) {
+		return int64(binary.BigEndian.Uint64(b[len(javaSerializedLongHeader):])), true, nil
 	}
 	if len(b) != 8 {
 		return 0, false, fmt.Errorf("property %q: want 8 bytes, got %d", key, len(b))

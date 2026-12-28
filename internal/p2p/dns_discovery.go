@@ -307,6 +307,9 @@ func DiscoverDNSTreePeers(ctx context.Context, rawURL string, opts DNSDiscoveryO
 		}
 	}
 
+	if !opts.DisableShuffle && len(peers) > 1 {
+		shuffleStrings(peers)
+	}
 	return &DNSDiscoveryResult{
 		Domain:  tree.Domain,
 		Seq:     root.Seq,
