@@ -271,3 +271,70 @@ func TestCancelAllUnfreezeV2(t *testing.T) {
 		t.Fatal("expected empty UnfrozenV2 CancelAllUnfreezeV2 to fail")
 	}
 }
+
+func TestUnfreezeV2UpdateVotes(t *testing.T) {
+	owner := addr21(0x41)
+	sr1, sr2 := addr21(0x42), addr21(0x43)
+	st, _ := newChainState(t, owner, 200_000_000, 1_600_000_000_000)
+	enableStake2(t, st)
+	if err := st.Witnesses.Put(&core.Witness{Address: sr1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Witnesses.Put(&core.Witness{Address: sr2}); err != nil {
+		t.Fatal(err)
+	}
+	// Stake 100 TRX and cast 60 votes to sr1, 20 votes to sr2 (80 total votes, 20 spare TP).
+	mustApply(t, st, freezeV2Tx(t, owner, 100_000_000, core.ResourceCode_ENERGY))
+	acct, err := st.Accounts.Get(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acct.Votes = []*core.Vote{
+		{VoteAddress: sr1, VoteCount: 60},
+		{VoteAddress: sr2, VoteCount: 20},
+	}
+	if err := st.Accounts.Put(acct); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unfreeze 20 TRX -> remaining TP = 80 TRX == totalVote (80): votes stay untouched!
+	mustApply(t, st, unfreezeV2Tx(t, owner, 20_000_000, core.ResourceCode_ENERGY))
+	acct, _ = st.Accounts.Get(owner)
+	if len(acct.Votes) != 2 || acct.Votes[0].VoteCount != 60 || acct.Votes[1].VoteCount != 20 {
+		t.Fatalf("votes changed when TP still sufficient: %+v", acct.Votes)
+	}
+	if has, _ := st.Votes.Has(owner); has {
+		t.Fatal("VotesStore unexpectedly populated when TP still sufficient")
+	}
+
+	// 2. Unfreeze 40 TRX -> remaining TP = 40 TRX < 80 votes: proportionally scaled by 0.5 -> (30, 10)
+	//    and VotesStore records OldVotes=(60,20) NewVotes=(30,10).
+	mustApply(t, st, unfreezeV2Tx(t, owner, 40_000_000, core.ResourceCode_ENERGY))
+	acct, _ = st.Accounts.Get(owner)
+	if len(acct.Votes) != 2 || acct.Votes[0].VoteCount != 30 || acct.Votes[1].VoteCount != 10 {
+		t.Fatalf("scaled votes = %+v, want (30, 10)", acct.Votes)
+	}
+	vs, err := st.Votes.Get(owner)
+	if err != nil {
+		t.Fatalf("VotesStore missing after proportional unfreeze: %v", err)
+	}
+	if len(vs.OldVotes) != 2 || vs.OldVotes[0].VoteCount != 60 || vs.OldVotes[1].VoteCount != 20 {
+		t.Fatalf("OldVotes = %+v, want (60, 20)", vs.OldVotes)
+	}
+	if len(vs.NewVotes) != 2 || vs.NewVotes[0].VoteCount != 30 || vs.NewVotes[1].VoteCount != 10 {
+		t.Fatalf("NewVotes = %+v, want (30, 10)", vs.NewVotes)
+	}
+
+	// 3. Re-voting in same cycle preserves OldVotes=(60,20) so maintenance applies exact delta!
+	mustApply(t, st, voteTx(t, owner, vote(sr1, 40)))
+	vs, err = st.Votes.Get(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vs.OldVotes) != 2 || vs.OldVotes[0].VoteCount != 60 || vs.OldVotes[1].VoteCount != 20 {
+		t.Fatalf("OldVotes overwritten on re-vote: %+v", vs.OldVotes)
+	}
+	if len(vs.NewVotes) != 1 || vs.NewVotes[0].VoteCount != 40 {
+		t.Fatalf("NewVotes after re-vote = %+v, want (sr1:40)", vs.NewVotes)
+	}
+}

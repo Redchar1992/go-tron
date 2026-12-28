@@ -165,6 +165,10 @@ func TestUnfreezeBandwidthLifecycle(t *testing.T) {
 	if len(acct.GetVotes()) != 0 {
 		t.Fatal("V1 unfreeze must clear votes")
 	}
+	vs, err := st.Votes.Get(owner)
+	if err != nil || len(vs.GetOldVotes()) != 1 || vs.GetOldVotes()[0].GetVoteCount() != 1 || len(vs.GetNewVotes()) != 0 {
+		t.Fatalf("V1 unfreeze VotesStore = %+v, err=%v", vs, err)
+	}
 	if w, _ := st.Properties.TotalNetWeight(); w != 0 {
 		t.Fatalf("TOTAL_NET_WEIGHT = %d, want 0", w)
 	}

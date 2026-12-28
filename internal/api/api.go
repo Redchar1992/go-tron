@@ -202,6 +202,7 @@ func (s *Server) httpHandler() http.Handler {
 	mux.HandleFunc("/wallet/gettransactionbyid", s.handleTransactionByID)
 	mux.HandleFunc("/wallet/gettransactioninfobyid", s.handleTransactionInfoByID)
 	mux.HandleFunc("/wallet/getaccount", s.handleAccount)
+	mux.HandleFunc("/wallet/listwitnesses", s.handleListWitnesses)
 	mux.HandleFunc("/wallet/getnodeinfo", s.handleNodeInfo)
 	mux.HandleFunc("/wallet/getshadowstatus", s.handleShadowStatus)
 	mux.HandleFunc("/wallet/broadcasttransaction", s.handleBroadcastTransaction)
@@ -252,6 +253,29 @@ func (s *Server) handleNowBlock(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	writeProtoJSON(w, head)
+}
+
+type witnessLister interface {
+	ListWitnesses() ([]*core.Witness, error)
+}
+
+func (s *Server) handleListWitnesses(w http.ResponseWriter, _ *http.Request) {
+	b := s.backendSnapshot()
+	if b == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "node state is not ready")
+		return
+	}
+	lister, ok := b.(witnessLister)
+	if !ok {
+		writeAPIError(w, http.StatusNotImplemented, "witness listing is not available")
+		return
+	}
+	list, err := lister.ListWitnesses()
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeProtoJSON(w, &apiProto.WitnessList{Witnesses: list})
 }
 
 func (s *Server) readNileWalletNowBlock(b Backend, revision uint64) (*core.Block, bool, *walletBlockFailure) {

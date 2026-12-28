@@ -485,6 +485,20 @@ func (m *Manager) ActiveWitnesses() ([][]byte, error) {
 	return m.activeWitnessesUnsafe()
 }
 
+// ListWitnesses returns a snapshot of all registered witnesses from current state.
+func (m *Manager) ListWitnesses() ([]*core.Witness, error) {
+	m.chainMu.RLock()
+	defer m.chainMu.RUnlock()
+	var all []*core.Witness
+	if err := m.state.Witnesses.Each(func(w *core.Witness) error {
+		all = append(all, proto.Clone(w).(*core.Witness))
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return all, nil
+}
+
 func (m *Manager) activeWitnessesUnsafe() ([][]byte, error) {
 	var all []*core.Witness
 	if err := m.state.Witnesses.Each(func(w *core.Witness) error {

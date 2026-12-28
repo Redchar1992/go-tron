@@ -1,10 +1,12 @@
 package actuator
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
 	"github.com/Redchar1992/go-tron/internal/address"
+	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/state"
 )
@@ -244,9 +246,95 @@ func (a unfreezeBalanceV2Actuator) Execute(ctx *Context) error {
 		return err
 	}
 
-	// V2 unfreeze also clears the account's votes (updateVote).
-	acct.Votes = nil
+	if err := updateVoteOnUnfreezeV2(ctx.State, acct, c.GetOwnerAddress(), res); err != nil {
+		return err
+	}
 	return ctx.State.Accounts.Put(acct)
+}
+
+func allTronPower(a *core.Account) int64 {
+	tpFrozen := a.GetTronPower().GetFrozenBalance() + frozenV2Amount(a, core.ResourceCode_TRON_POWER)
+	switch a.GetOldTronPower() {
+	case -1:
+		return tpFrozen
+	case 0:
+		return tronPower(a) + tpFrozen
+	default:
+		return a.GetOldTronPower() + tpFrozen
+	}
+}
+
+// updateVoteOnUnfreezeV2 mirrors java-tron UnfreezeBalanceV2Actuator.updateVote:
+// leaves votes untouched when remaining TRON power still covers all cast votes,
+// otherwise proportionally scales each vote down and records the delta in VotesStore
+// (preserving OldVotes from the last maintenance tally).
+func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, res core.ResourceCode) error {
+	if len(acct.GetVotes()) == 0 {
+		return nil
+	}
+	newModel, _, err := st.Properties.GetInt64([]byte("ALLOW_NEW_RESOURCE_MODEL"))
+	if err != nil {
+		return err
+	}
+	if newModel == 1 {
+		if acct.GetOldTronPower() == -1 {
+			switch res {
+			case core.ResourceCode_BANDWIDTH, core.ResourceCode_ENERGY:
+				return nil
+			}
+		} else {
+			votes, err := st.Votes.Get(owner)
+			if err != nil {
+				if !errors.Is(err, db.ErrNotFound) {
+					return err
+				}
+				votes = &core.Votes{Address: bytes.Clone(owner), OldVotes: cloneVotes(acct.GetVotes())}
+			}
+			acct.Votes = nil
+			votes.NewVotes = nil
+			return st.Votes.Put(votes)
+		}
+	}
+
+	var totalVote int64
+	for _, v := range acct.GetVotes() {
+		totalVote += v.GetVoteCount()
+	}
+	if totalVote == 0 {
+		return nil
+	}
+	var ownedTronPower int64
+	if newModel == 1 {
+		ownedTronPower = allTronPower(acct)
+	} else {
+		ownedTronPower = tronPower(acct)
+	}
+	if ownedTronPower >= totalVote*trxPrecision {
+		return nil
+	}
+
+	votes, err := st.Votes.Get(owner)
+	if err != nil {
+		if !errors.Is(err, db.ErrNotFound) {
+			return err
+		}
+		votes = &core.Votes{Address: bytes.Clone(owner), OldVotes: cloneVotes(acct.GetVotes())}
+	}
+	addVotes := make([]*core.Vote, 0, len(acct.GetVotes()))
+	for _, v := range acct.GetVotes() {
+		// Exact java-tron double arithmetic:
+		// (long) ((double) vote.getVoteCount() / totalVote * ownedTronPower / TRX_PRECISION)
+		newCount := int64(float64(v.GetVoteCount()) / float64(totalVote) * float64(ownedTronPower) / float64(trxPrecision))
+		if newCount > 0 {
+			addVotes = append(addVotes, &core.Vote{
+				VoteAddress: bytes.Clone(v.GetVoteAddress()),
+				VoteCount:   newCount,
+			})
+		}
+	}
+	votes.NewVotes = addVotes
+	acct.Votes = addVotes
+	return st.Votes.Put(votes)
 }
 
 // ---- WithdrawExpireUnfreeze ----

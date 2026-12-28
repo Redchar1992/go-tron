@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/Redchar1992/go-tron/internal/address"
+	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/state"
 )
@@ -605,11 +606,50 @@ func (a unfreezeBalanceActuator) Execute(ctx *Context) error {
 		}
 	}
 
-	// V1 unfreeze clears the account's votes (AccountCapsule.clearVotes). The VotesStore
-	// entry that feeds the maintenance-window tally is deferred with the vote subsystem.
-	acct.Votes = nil
+	if err := clearVotesOnUnfreezeV1(ctx.State, acct, uc.GetOwnerAddress(), uc.GetResource()); err != nil {
+		return err
+	}
 
 	return ctx.State.Accounts.Put(acct)
+}
+
+// clearVotesOnUnfreezeV1 mirrors java-tron UnfreezeBalanceActuator vote clearing:
+// clears acct.Votes and updates VotesStore (preserving OldVotes from the last
+// maintenance tally so maintenance subtracts the cleared votes instead of double-counting).
+func clearVotesOnUnfreezeV1(st *state.State, acct *core.Account, owner []byte, res core.ResourceCode) error {
+	newModel, _, err := st.Properties.GetInt64([]byte("ALLOW_NEW_RESOURCE_MODEL"))
+	if err != nil {
+		return err
+	}
+	needToClear := true
+	if newModel == 1 && acct.GetOldTronPower() == -1 {
+		switch res {
+		case core.ResourceCode_BANDWIDTH, core.ResourceCode_ENERGY:
+			needToClear = false
+		}
+	}
+	if needToClear {
+		votes, err := st.Votes.Get(owner)
+		if err != nil {
+			if !errors.Is(err, db.ErrNotFound) {
+				return err
+			}
+			if len(acct.GetVotes()) > 0 {
+				votes = &core.Votes{Address: bytes.Clone(owner), OldVotes: cloneVotes(acct.GetVotes())}
+			}
+		}
+		acct.Votes = nil
+		if votes != nil {
+			votes.NewVotes = nil
+			if err := st.Votes.Put(votes); err != nil {
+				return err
+			}
+		}
+	}
+	if newModel == 1 && acct.GetOldTronPower() != -1 {
+		acct.OldTronPower = -1
+	}
+	return nil
 }
 
 // energyDelegateExpiry is DelegatedResourceCapsule.getExpireTimeForEnergy(dynamicStore): a
@@ -715,6 +755,8 @@ func (a unfreezeBalanceActuator) executeDelegated(ctx *Context, uc *core.Unfreez
 	}
 
 	// Delegated unfreeze clears the OWNER's votes too (java-tron clears votes on both paths).
-	acct.Votes = nil
+	if err := clearVotesOnUnfreezeV1(st, acct, owner, uc.GetResource()); err != nil {
+		return err
+	}
 	return st.Accounts.Put(acct)
 }
