@@ -1765,7 +1765,13 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 			// block session rolls back the debit on any later rejection.
 			charge, err := m.applyTransactionFee(tx, ledger)
 			if err != nil {
-				return fmt.Errorf("manager: block %d tx %d %w", blk.Number, i, err)
+				if nileSlots && m.nileWarnVMMismatch && m.reconcileNilePreFixMissingAccount(tx, err) {
+					slog.Warn("nile: reconciled pre-fix missing account (continuing)", "block", blk.Number, "tx", i, "err", err)
+					charge, err = m.applyTransactionFee(tx, ledger)
+				}
+				if err != nil {
+					return fmt.Errorf("manager: block %d tx %d %w", blk.Number, i, err)
+				}
 			}
 			if charge != nil {
 				feeReceipts = append(feeReceipts, *charge)
@@ -2482,6 +2488,48 @@ func isNileWithdrawZeroRewardDrift(tx *core.Transaction, err error) bool {
 	}
 	rets := tx.GetRet()
 	return len(rets) > 0 && rets[0].GetContractRet() == core.Transaction_Result_SUCCESS
+}
+
+// reconcileNilePreFixMissingAccount handles a tx whose on-chain receipt is
+// SUCCESS but fails fee billing locally because either its Transfer/TransferAsset
+// target or its 0-TRX fee payer was created by a pre-fix zero-balance TVM
+// SELFDESTRUCT in an already-solidified block (e.g. Mainnet #89198777 -> #89198873).
+// It materializes only an empty Normal account (0 TRX, 0 stake) so normal
+// bandwidth billing proceeds against exact on-chain state.
+func (m *Manager) reconcileNilePreFixMissingAccount(tx *core.Transaction, err error) bool {
+	if tx == nil || err == nil {
+		return false
+	}
+	rets := tx.GetRet()
+	if len(rets) == 0 || rets[0].GetContractRet() != core.Transaction_Result_SUCCESS {
+		return false
+	}
+	if errors.Is(err, db.ErrNotFound) {
+		owner, oErr := actuator.TransactionOwner(tx)
+		if oErr != nil || len(owner) != 21 {
+			return false
+		}
+		has, hErr := m.state.Accounts.Has(owner)
+		if hErr != nil || has {
+			return false
+		}
+		return m.state.Accounts.Put(actuator.NewVMNormalAccount(m.state, owner)) == nil
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "account creation fee") &&
+		!strings.Contains(msg, "bandwidth fee") &&
+		!strings.Contains(msg, "MAX_CREATE_ACCOUNT_TX_SIZE") {
+		return false
+	}
+	target, tErr := actuator.NativeTransferTarget(tx)
+	if tErr != nil || len(target) != 21 {
+		return false
+	}
+	has, hErr := m.state.Accounts.Has(target)
+	if hErr != nil || has {
+		return false
+	}
+	return m.state.Accounts.Put(actuator.NewVMNormalAccount(m.state, target)) == nil
 }
 
 // reconcileNilePreFixBalanceDrift reconciles small account balance shortfalls

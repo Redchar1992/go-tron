@@ -403,6 +403,30 @@ func (s *vmStateDB) Flush() error {
 	return err
 }
 
+// NewVMNormalAccount constructs a Normal account materialized during TVM
+// execution (java-tron RepositoryImpl.createNormalAccount). Outside strict
+// checkpoint views, initializes CreateTime and default owner/active permissions
+// when ALLOW_MULTI_SIGN is enabled.
+func NewVMNormalAccount(st *state.State, addr []byte) *core.Account {
+	acct := &core.Account{Address: bytes.Clone(addr), Type: core.AccountType_Normal}
+	if st == nil || st.DB == nil || st.DB.IsCheckpointView() {
+		return acct
+	}
+	if now, err := st.Properties.LatestBlockHeaderTimestamp(); err == nil && now > 0 {
+		acct.CreateTime = now
+	}
+	if multi, ok, err := st.Properties.GetInt64([]byte("ALLOW_MULTI_SIGN")); err == nil && ok && multi == 1 {
+		if ops, err := st.Properties.DefaultActiveOperations(); err == nil && len(ops) == 32 {
+			acct.OwnerPermission = defaultOwnerPermission(bytes.Clone(addr))
+			acct.ActivePermission = []*core.Permission{{
+				Type: core.Permission_Active, Id: 2, PermissionName: "active", Threshold: 1,
+				Operations: bytes.Clone(ops), Keys: []*core.Key{{Address: bytes.Clone(addr), Weight: 1}},
+			}}
+		}
+	}
+	return acct
+}
+
 func (s *vmStateDB) flushDirty() error {
 	dirtyKeys := make([]string, 0, len(s.dirty))
 	for k := range s.dirty {
@@ -448,7 +472,7 @@ func (s *vmStateDB) flushDirty() error {
 			if !errors.Is(err, db.ErrNotFound) {
 				return fmt.Errorf("actuator: selfdestruct read beneficiary: %w", err)
 			}
-			dstAcct = &core.Account{Address: append([]byte(nil), a.sweptTo...), Type: core.AccountType_Normal}
+			dstAcct = NewVMNormalAccount(s.st, a.sweptTo)
 		}
 		if len(srcAcct.AssetV2) > 0 {
 			if dstAcct.AssetV2 == nil {
@@ -511,7 +535,7 @@ func (s *vmStateDB) flushDirty() error {
 				if !errors.Is(err, db.ErrNotFound) || a.frozenV2 != [2]int64{} || (a.voting != nil && !a.balDirty) {
 					return fmt.Errorf("actuator: flush balance: %w", err)
 				}
-				acct = &core.Account{Address: addr, Type: core.AccountType_Normal}
+				acct = NewVMNormalAccount(s.st, addr)
 			}
 			if len(a.code) > 0 {
 				acct.Type = core.AccountType_Contract

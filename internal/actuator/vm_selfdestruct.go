@@ -68,6 +68,24 @@ func (s *vmExecutionState) TVMSelfDestruct(owner, beneficiary []byte) error {
 			b.exists = true
 			a.balance.Clear()
 			a.balDirty = true
+		} else {
+			solidity059, err := s.flag("ALLOW_TVM_SOLIDITY_059", false)
+			if err != nil {
+				return s.failInput("SELFDESTRUCT", err)
+			}
+			if solidity059 {
+				b := s.load(beneficiary)
+				if b.balanceErr != nil {
+					return s.failInput("SELFDESTRUCT beneficiary", b.balanceErr)
+				}
+				if !b.exists {
+					// java-tron Program.suicide/suicide2 -> createAccountIfNotExist:
+					// under ALLOW_TVM_SOLIDITY_059, SELFDESTRUCT materializes a missing
+					// Normal beneficiary account even when the destroyed contract holds 0 TRX.
+					b.exists = true
+					b.balDirty = true
+				}
+			}
 		}
 		a.sweptTo = bytes.Clone(beneficiary)
 	} else if destroy {

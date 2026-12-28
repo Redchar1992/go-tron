@@ -154,3 +154,63 @@ func TestVMChildDeletionRestoresOnRevert(t *testing.T) {
 		t.Fatal("deletion leaked through parent revert")
 	}
 }
+
+func TestVMZeroBalanceSelfDestructCreatesBeneficiarySolidity059(t *testing.T) {
+	owner := addr21(0x61)
+	missingNoFlag := addr21(0x62)
+	missingWithFlag := addr21(0x63)
+	st, d := newState(t, owner, 2_000_000_000)
+	if err := st.Properties.PutInt64([]byte("ALLOW_TVM_SELFDESTRUCT_RESTRICTION"), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Properties.PutInt64([]byte("ALLOW_MULTI_SIGN"), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Put([]byte("p/ACTIVE_DEFAULT_OPERATIONS"), bytes.Repeat([]byte{0xff}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Properties.SaveLatestBlockHeaderTimestamp(1_798_271_370_000); err != nil {
+		t.Fatal(err)
+	}
+
+	makeSweeper := func(target []byte) []byte {
+		// Constructor: PUSH20 target, SELFDESTRUCT (0 TRX held in child)
+		init := append([]byte{0x73}, target[1:]...)
+		init = append(init, 0xff)
+		n := byte(len(init))
+		parent := []byte{0x60, n, 0x60, 0, 0x60, 0, 0x39, 0x60, 1, 0x60, n, 0x60, 0, 0x60, 0, 0xf5, 0x00}
+		parent[3] = byte(len(parent))
+		return deployer(append(parent, init...))
+	}
+
+	// Without ALLOW_TVM_SOLIDITY_059, 0-balance SELFDESTRUCT does not create beneficiary.
+	d1 := applyInSession(t, st, d, createTx(t, owner, makeSweeper(missingNoFlag)), 1)
+	r1 := applyInSession(t, st, d, triggerTx(t, owner, d1.Receipts[0].ContractAddress, nil), 2).Receipts[0]
+	if r1.Reverted {
+		t.Fatalf("without solidity059 reverted: %s", r1.Result)
+	}
+	if _, err := st.Accounts.Get(missingNoFlag); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("without solidity059 unexpectedly created beneficiary: err=%v", err)
+	}
+
+	// With ALLOW_TVM_SOLIDITY_059=1, 0-balance SELFDESTRUCT creates Normal beneficiary
+	// with CreateTime and default owner/active permissions (matching Mainnet #89198777 tx 251).
+	if err := st.Properties.PutInt64([]byte("ALLOW_TVM_SOLIDITY_059"), 1); err != nil {
+		t.Fatal(err)
+	}
+	d2 := applyInSession(t, st, d, createTx(t, owner, makeSweeper(missingWithFlag)), 3)
+	r2 := applyInSession(t, st, d, triggerTx(t, owner, d2.Receipts[0].ContractAddress, nil), 4).Receipts[0]
+	if r2.Reverted {
+		t.Fatalf("with solidity059 reverted: %s", r2.Result)
+	}
+	acct, err := st.Accounts.Get(missingWithFlag)
+	if err != nil {
+		t.Fatalf("with solidity059 missing beneficiary not created: %v", err)
+	}
+	if acct.Type != core.AccountType_Normal || acct.Balance != 0 || acct.CreateTime != 1_798_271_370_000 {
+		t.Fatalf("unexpected beneficiary account: %+v", acct)
+	}
+	if acct.OwnerPermission == nil || len(acct.ActivePermission) != 1 || acct.ActivePermission[0].Id != 2 {
+		t.Fatalf("beneficiary missing default multi-sign permissions: owner=%v active=%v", acct.OwnerPermission, acct.ActivePermission)
+	}
+}
