@@ -23,6 +23,7 @@ func opSelfDestruct(in *interpreter, sc *scope) error {
 	if err := in.evm.state.(selfDestructState).TVMSelfDestruct(sc.contract.Self, wordToAddr(&word)); err != nil {
 		return err
 	}
+	in.evm.internalNonce++ // suicide
 	sc.stop = true
 	return nil
 }

@@ -10,15 +10,18 @@ import "github.com/holiman/uint256"
 // This is the go-tron analog of java-tron's VM + Program wiring. M3.1 adds the call/create
 // frames over the M3.0 single-frame interpreter.
 type EVM struct {
-	state        StateDB
-	block        BlockContext
-	cfg          VMConfig
-	depth        int
-	rootTxID     []byte                                      // 32-byte root transaction id, used in CREATE address derivation
-	perm         AccountPermissionReader                     // account-permission source for validatemultisign (0x0a); may be nil
-	energyFactor func([]byte) uint64                         // nil disables TIP-491; supplied factors are the excess in basis points
-	traceBase    func(depth, pc int, op OpCode, base uint64) // optional differential diagnostic; no receipt inputs
-	logs         []*Log                                      // LOG0..LOG4 events, journaled to snapshots (reverted frames discard theirs)
+	state StateDB
+	block BlockContext
+	cfg   VMConfig
+	depth int
+	// Program.nonce counts internal transactions across the entire call tree.
+	// A child returns its nonce even on REVERT or fault, outside state snapshots.
+	internalNonce uint64
+	rootTxID      []byte                                      // 32-byte root transaction id, used in CREATE address derivation
+	perm          AccountPermissionReader                     // account-permission source for validatemultisign (0x0a); may be nil
+	energyFactor  func([]byte) uint64                         // nil disables TIP-491; supplied factors are the excess in basis points
+	traceBase     func(depth, pc int, op OpCode, base uint64) // optional differential diagnostic; no receipt inputs
+	logs          []*Log                                      // LOG0..LOG4 events, journaled to snapshots (reverted frames discard theirs)
 }
 
 // maxCallDepth is the TVM call-stack limit. TRON's MAX_DEPTH is 64 (NOT Ethereum's 1024);
@@ -187,6 +190,9 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 		return sc.stack.push(*uint256.NewInt(1))
 	}
 
+	// Program.callToAddress emits a "call" even for an empty account.
+	// Precompiles and calls rejected before dispatch emit no internal transaction.
+	evm.internalNonce++
 	res := &Result{}
 	transient := transientFrame{parent: in.transient}
 	if len(child.Code) > 0 {
@@ -229,14 +235,13 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 		return sc.stack.push(uint256.Int{})
 	}
 
-	nonce := evm.state.GetNonce(sc.contract.Self)
-	evm.state.SetNonce(sc.contract.Self, nonce+1)
 	var newAddr []byte
 	if create2 {
 		newAddr = create2Address(sc.contract.Self, salt, initCode)
 	} else {
-		newAddr = createAddress(evm.rootTxID, nonce)
+		newAddr = createAddress(evm.rootTxID, evm.internalNonce)
 	}
+	evm.internalNonce++ // both CREATE and CREATE2 emit a "create" before init code
 
 	available := in.meter.remaining()
 	childGas := evm.callEnergy(available, available)
@@ -316,6 +321,7 @@ func writeReturn(mem *Memory, outOff uint64, data []byte, outSize uint64) {
 
 // Execute runs the top-level (transaction-entry) message frame.
 func (evm *EVM) Execute(contract *Contract, input []byte, energyLimit uint64) *Result {
+	evm.internalNonce = 0
 	contract.Input = input
 	if contract.CodeAddr == nil {
 		contract.CodeAddr = contract.Self

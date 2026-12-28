@@ -7,7 +7,7 @@ import (
 )
 
 // StateDB is the cross-contract account state the TVM reads and mutates: balances, code,
-// nonces, and per-contract storage, plus snapshot/revert so a failed CALL/CREATE frame
+// and per-contract storage, plus snapshot/revert so a failed CALL/CREATE frame
 // rolls back exactly the state it touched. Addresses are 20-byte (the TVM DataWord form);
 // the node-level adapter maps these to TRON's 21-byte 0x41 account keys.
 //
@@ -21,9 +21,6 @@ type StateDB interface {
 	GetBalance(addr []byte) *uint256.Int
 	AddBalance(addr []byte, amount *uint256.Int)
 	SubBalance(addr []byte, amount *uint256.Int)
-
-	GetNonce(addr []byte) uint64
-	SetNonce(addr []byte, nonce uint64)
 
 	GetCode(addr []byte) []byte
 	SetCode(addr []byte, code []byte)
@@ -40,13 +37,12 @@ type StateDB interface {
 // account is one entry in MemStateDB.
 type account struct {
 	balance uint256.Int
-	nonce   uint64
 	code    []byte
 	storage map[[32]byte][32]byte
 }
 
 func (a *account) clone() *account {
-	c := &account{balance: a.balance, nonce: a.nonce}
+	c := &account{balance: a.balance}
 	if a.code != nil {
 		c.code = append([]byte(nil), a.code...)
 	}
@@ -112,17 +108,6 @@ func (s *MemStateDB) SubBalance(addr []byte, amount *uint256.Int) {
 	a := s.getOrCreate(addr)
 	a.balance.Sub(&a.balance, amount)
 }
-
-// GetNonce returns the account nonce (0 if absent).
-func (s *MemStateDB) GetNonce(addr []byte) uint64 {
-	if a := s.get(addr); a != nil {
-		return a.nonce
-	}
-	return 0
-}
-
-// SetNonce sets the account nonce.
-func (s *MemStateDB) SetNonce(addr []byte, nonce uint64) { s.getOrCreate(addr).nonce = nonce }
 
 // GetCode returns the account code (nil if absent).
 func (s *MemStateDB) GetCode(addr []byte) []byte {

@@ -14,7 +14,7 @@
 // byte-faithful to java-tron's EnergyCost.java (tiers 0/1/2/3/5/8/10, SSTORE 20000/5000,
 // SLOAD 50, SHA3 30+6/word, EXP 10+10/byte, memory f(w)=3w+w^2/512).
 //
-// M3.1 — call frames + CREATE: a StateDB account model (balance/code/nonce/storage +
+// M3.1 — call frames + CREATE: a StateDB account model (balance/code/storage +
 // snapshot/revert), the EVM cross-frame runner, the CALL family (CALL/CALLCODE/
 // DELEGATECALL/STATICCALL), CREATE/CREATE2 with TRON's sha3omit12 address derivation
 // (0x41-prefixed), the 64-deep call limit, gated 63/64 energy forwarding, the 2300

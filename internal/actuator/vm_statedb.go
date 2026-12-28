@@ -73,7 +73,6 @@ type ContractMetadataProvider interface {
 type vmAccount struct {
 	balance    uint256.Int
 	balanceErr error // provenance of the opening balance, not of code or later credits
-	nonce      uint64
 	code       []byte
 	storage    map[[32]byte][32]byte // loaded-clean AND written slots
 	// originalStorage records the value observed on the first access to a slot.  It lets
@@ -100,7 +99,6 @@ func (a *vmAccount) clone() *vmAccount {
 	c := &vmAccount{
 		balance:       a.balance, // uint256.Int is a [4]uint64 value — copied by assignment
 		balanceErr:    a.balanceErr,
-		nonce:         a.nonce,
 		balDirty:      a.balDirty,
 		codeDirty:     a.codeDirty,
 		childMetadata: a.childMetadata,
@@ -226,13 +224,6 @@ func (s *vmStateDB) SubBalance(addr []byte, amount *uint256.Int) {
 	a.balDirty = true
 	a.exists = true
 }
-
-// GetNonce returns the account nonce. Note: TRON accounts carry no persisted EVM nonce, so
-// the nonce lives only in the per-tx working copy (sufficient for in-tx CREATE derivation).
-func (s *vmStateDB) GetNonce(addr []byte) uint64 { return s.load(addr).nonce }
-
-// SetNonce sets the (in-memory, non-persisted) account nonce.
-func (s *vmStateDB) SetNonce(addr []byte, nonce uint64) { s.load(addr).nonce = nonce }
 
 // GetCode returns the account code (nil if absent).
 func (s *vmStateDB) GetCode(addr []byte) []byte { return s.load(addr).code }

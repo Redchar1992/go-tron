@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"reflect"
 	"testing"
@@ -106,7 +107,8 @@ func TestManagerIsContractChildRollback(t *testing.T) {
 	putMemoTestProperty(t, m.state.Properties, solidity059Proposal, 1)
 	putMemoTestProperty(t, m.state.Properties, "ALLOW_TVM_COMPATIBLE_EVM", 0)
 	b := chainIDTrigger(t, m, 37)
-	addr := isContractCreateAddr(b.Transactions[0], make([]byte, 8))
+	// The outer CALL consumes nonce 1 before the child derives its CREATE address.
+	addr := isContractCreateAddr(b.Transactions[0], binary.BigEndian.AppendUint64(nil, 1))
 	want := make([]byte, 128)
 	copy(want[11:32], addr)
 	want[63] = 1

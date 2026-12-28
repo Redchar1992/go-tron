@@ -38,7 +38,7 @@ func opFreezeBalanceV2(in *interpreter, sc *scope) error {
 	if !ok {
 		return ErrStakingOpDeferred
 	}
-	in.bumpStakingNonce(sc)
+	in.evm.internalNonce++
 	kind, _ := sc.stack.pop()
 	amount, _ := sc.stack.pop()
 	if !kind.IsUint64() || kind.Uint64() > 2 || !amount.IsUint64() || amount.Uint64() > math.MaxInt64 {
@@ -70,7 +70,7 @@ func opUnfreezeBalanceV2(in *interpreter, sc *scope) error {
 	if !ok {
 		return ErrStakingOpDeferred
 	}
-	in.bumpStakingNonce(sc)
+	in.evm.internalNonce++
 	kind, _ := sc.stack.pop()
 	amount, _ := sc.stack.pop()
 	if !kind.IsUint64() || kind.Uint64() > 2 || !amount.IsUint64() || amount.Uint64() > math.MaxInt64 {
@@ -94,7 +94,7 @@ func opCancelAllUnfreezeV2(in *interpreter, sc *scope) error {
 	if !ok {
 		return ErrStakingOpDeferred
 	}
-	in.bumpStakingNonce(sc)
+	in.evm.internalNonce++
 	accepted, err := s.TVMCancelAllUnfreezeV2(sc.contract.Self)
 	if err != nil {
 		return err
@@ -113,7 +113,7 @@ func opWithdrawExpireUnfreeze(in *interpreter, sc *scope) error {
 	if !ok {
 		return ErrStakingOpDeferred
 	}
-	in.bumpStakingNonce(sc)
+	in.evm.internalNonce++
 	withdrawn, err := s.TVMWithdrawExpireUnfreeze(sc.contract.Self)
 	if err != nil {
 		return err
@@ -132,7 +132,7 @@ func opDelegateResource(in *interpreter, sc *scope) error {
 	if !ok {
 		return ErrStakingOpDeferred
 	}
-	in.bumpStakingNonce(sc)
+	in.evm.internalNonce++
 	kind, _ := sc.stack.pop()
 	amount, _ := sc.stack.pop()
 	recvWord, _ := sc.stack.pop()
@@ -157,7 +157,7 @@ func opUnDelegateResource(in *interpreter, sc *scope) error {
 	if !ok {
 		return ErrStakingOpDeferred
 	}
-	in.bumpStakingNonce(sc)
+	in.evm.internalNonce++
 	kind, _ := sc.stack.pop()
 	amount, _ := sc.stack.pop()
 	recvWord, _ := sc.stack.pop()

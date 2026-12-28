@@ -63,7 +63,7 @@ func TestVoteInstructionPricing(t *testing.T) {
 				t.Fatalf("err=%v energy=%d", r.Err, r.EnergyUsed)
 			}
 			if tc.want == nil {
-				if w.calls != 1 || !bytes.Equal(w.owner, c.Self) || w.GetNonce(c.Self) != 1 {
+				if w.calls != 1 || !bytes.Equal(w.owner, c.Self) || evm.internalNonce != 1 {
 					t.Fatal("wrong context or nonce")
 				}
 				if tc.code[0] == 0xd9 && w.when != 1234000 {

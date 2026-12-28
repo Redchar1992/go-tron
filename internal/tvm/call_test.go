@@ -2,6 +2,7 @@ package tvm
 
 import (
 	"bytes"
+	"encoding/hex"
 	"testing"
 
 	"github.com/holiman/uint256"
@@ -224,5 +225,57 @@ func TestCallDepthGuard(t *testing.T) {
 	top, _ = sc.stack.pop()
 	if top.IsZero() {
 		t.Fatal("call below depth limit must push 1 (success)")
+	}
+}
+
+// The Nile proxy deployed in block 73957217 initialized via DELEGATECALL.
+// Its receiver implementation became part of the CREATE2 init code used by
+// ddb244a4... in block 73957517. Using nonce zero changes both addresses.
+func TestNileDelegateCreateAddress(t *testing.T) {
+	decode := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	root := decode("4f88e91675e0f8c2dfeeda58b4f5a7a276f06cf829e79f504a9034c370cd0edf")
+	proxy := decode("415cb6968a133215eef50245912bc158cc7c4d02fd")
+	implementation := decode("419a633999cad0abef33b0209ee146e8b21d008953")
+	want := decode("41523525cf3d36adbcd512fafc1f4ad772e38e9a91")
+	s := NewMemStateDB()
+	// CREATE(0,0,0), return the address to the proxy.
+	s.SetCode(implementation, cat([]byte{0x5f, 0x5f, 0x5f, 0xf0, 0x5f, 0x52}, retMem()))
+	code := cat(push1(32), []byte{0x5f, 0x5f, 0x5f}, push20(implementation), []byte{0x5a, 0xf4, 0x50}, retMem())
+	evm := NewEVM(s, BlockContext{}, LatestVMConfig())
+	evm.SetRootTxID(root)
+	res := evm.Execute(&Contract{Self: proxy, Code: code, Value: new(uint256.Int)}, nil, 500000)
+	if res.Err != nil || res.Reverted || len(res.Return) != 32 || !bytes.Equal(res.Return[11:], want) || !s.Exist(want) {
+		t.Fatalf("CREATE returned %x, err=%v", res.Return, res.Err)
+	}
+	init := cat(decode("602c3d8160093d39f33d3d3d3d363d3d37363d73"), res.Return[12:], decode("5af43d3d93803e602a57fd5bf3"))
+	salt := decode("191e2364244649a62b47ae041ffcdd00b3299730fbcc35bf44d4942dd5a86ec1")
+	if got := create2Address(proxy, salt, init); !bytes.Equal(got, decode("4174b6ab33817561917ba12ce662f407fb238cca32")) {
+		t.Fatalf("wrong refund receiver %x", got)
+	}
+}
+
+func TestCreateNonceAfterRevertedChild(t *testing.T) {
+	s := NewMemStateDB()
+	evm := NewEVM(s, BlockContext{}, LatestVMConfig())
+	call := func(to []byte, value byte) []byte {
+		return cat([]byte{0x5f, 0x5f, 0x5f, 0x5f}, push1(value), push20(to), push3(100000), []byte{0xf1, 0x50})
+	}
+	// Child CALLs an empty account then reverts. Both calls count, but a
+	// precompile and a rejected over-balance CALL consume no nonce.
+	s.SetCode(addr(2), cat(call(addr(3), 0), []byte{0x5f, 0x5f, 0xfd}))
+	code := cat(call(addr(2), 0), call(precompileAddr(2), 0), call(addr(3), 1),
+		[]byte{0x5f, 0x5f, 0x5f, 0xf0, 0x5f, 0x52}, retMem())
+	for _, root := range [][]byte{bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)} {
+		evm.SetRootTxID(root)
+		r := evm.Execute(&Contract{Self: addr(1), Code: code, Value: new(uint256.Int)}, nil, 500000)
+		if r.Err != nil || r.Reverted || len(r.Return) != 32 || !bytes.Equal(r.Return[11:], createAddress(root, 2)) {
+			t.Fatalf("CREATE after reverted CALL returned %x, err=%v", r.Return, r.Err)
+		}
 	}
 }

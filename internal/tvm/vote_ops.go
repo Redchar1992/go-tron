@@ -22,13 +22,6 @@ type voteSource interface {
 	TVMWithdrawReward(owner []byte, nowMS int64) (int64, error)
 }
 
-// Program emits an internal transaction even on a native validation
-// failure. Consume the same transaction-local nonce that CREATE observes.
-func (in *interpreter) bumpStakingNonce(sc *scope) {
-	state, owner := in.evm.state, sc.contract.Self
-	state.SetNonce(owner, state.GetNonce(owner)+1)
-}
-
 // EnergyCost.getVoteWitnessCost2 includes the two dynamic array headers.
 // Both ranges expand the same memory, so charge only to the higher end.
 func gasVoteWitness(in *interpreter, sc *scope) (uint64, error) {
@@ -70,7 +63,7 @@ func opVoteWitness(in *interpreter, sc *scope) error {
 	if !ok {
 		return ErrStakingOpDeferred
 	}
-	in.bumpStakingNonce(sc)
+	in.evm.internalNonce++
 	pop := func() int {
 		w, _ := sc.stack.pop()
 		b := w.Bytes32()
@@ -139,7 +132,7 @@ func opWithdrawReward(in *interpreter, sc *scope) error {
 	if !ok {
 		return ErrStakingOpDeferred
 	}
-	in.bumpStakingNonce(sc)
+	in.evm.internalNonce++
 	value, err := src.TVMWithdrawReward(sc.contract.Self, in.block.Timestamp*1000)
 	if err != nil {
 		return err
