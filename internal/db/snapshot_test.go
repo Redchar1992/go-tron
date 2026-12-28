@@ -1,7 +1,10 @@
 package db
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"math/rand"
 	"testing"
 )
 
@@ -206,5 +209,170 @@ func TestCommitBottomAtomicKeepsTopRevocable(t *testing.T) {
 	d.Revoke()
 	if got := mustGet(t, d, "k"); got != "v2" {
 		t.Fatalf("after revoke overlay[k] = %q, want v2", got)
+	}
+}
+
+func TestDatabaseOverlayEquivalence(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	base := NewMemKV()
+	d := NewDatabase(base)
+
+	type refEntry struct {
+		val []byte
+		del bool
+	}
+	refBase := map[string][]byte{}
+	var refSessions []map[string]refEntry
+
+	refGet := func(k string) ([]byte, bool) {
+		for i := len(refSessions) - 1; i >= 0; i-- {
+			if e, ok := refSessions[i][k]; ok {
+				if e.del {
+					return nil, false
+				}
+				return e.val, true
+			}
+		}
+		v, ok := refBase[k]
+		return v, ok
+	}
+	refHasOverlay := func(k string) bool {
+		for i := len(refSessions) - 1; i >= 0; i-- {
+			if _, ok := refSessions[i][k]; ok {
+				return true
+			}
+		}
+		return false
+	}
+
+	keys := []string{"k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7"}
+	checkAll := func(step int) {
+		t.Helper()
+		if d.Depth() != len(refSessions) {
+			t.Fatalf("step %d: depth = %d, want %d", step, d.Depth(), len(refSessions))
+		}
+		for _, k := range keys {
+			wantV, wantOK := refGet(k)
+			gotV, err := d.Get([]byte(k))
+			if wantOK {
+				if err != nil || !bytes.Equal(gotV, wantV) {
+					t.Fatalf("step %d: Get(%q) = (%q, %v), want (%q, nil)", step, k, gotV, err, wantV)
+				}
+			} else if !errors.Is(err, ErrNotFound) {
+				t.Fatalf("step %d: Get(%q) = (%q, %v), want ErrNotFound", step, k, gotV, err)
+			}
+			gotHas, err := d.Has([]byte(k))
+			if err != nil || gotHas != wantOK {
+				t.Fatalf("step %d: Has(%q) = (%v, %v), want (%v, nil)", step, k, gotHas, err, wantOK)
+			}
+			if gotOv := d.HasOverlay([]byte(k)); gotOv != refHasOverlay(k) {
+				t.Fatalf("step %d: HasOverlay(%q) = %v, want %v", step, k, gotOv, refHasOverlay(k))
+			}
+		}
+	}
+
+	for step := 0; step < 1500; step++ {
+		k := keys[rng.Intn(len(keys))]
+		v := []byte(fmt.Sprintf("v-%d", step))
+		switch op := rng.Intn(10); op {
+		case 0, 1: // BuildSession
+			if len(refSessions) < 12 {
+				d.BuildSession()
+				refSessions = append(refSessions, map[string]refEntry{})
+			}
+		case 2, 3: // Put
+			if err := d.Put([]byte(k), v); err != nil {
+				t.Fatal(err)
+			}
+			if len(refSessions) == 0 {
+				refBase[k] = v
+			} else {
+				refSessions[len(refSessions)-1][k] = refEntry{val: v}
+			}
+		case 4: // Delete
+			if err := d.Delete([]byte(k)); err != nil {
+				t.Fatal(err)
+			}
+			if len(refSessions) == 0 {
+				delete(refBase, k)
+			} else {
+				refSessions[len(refSessions)-1][k] = refEntry{del: true}
+			}
+		case 5: // Commit
+			ok, err := d.Commit()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok != (len(refSessions) > 0) {
+				t.Fatalf("step %d: Commit ok=%v, len=%d", step, ok, len(refSessions))
+			}
+			if len(refSessions) > 0 {
+				top := refSessions[len(refSessions)-1]
+				refSessions = refSessions[:len(refSessions)-1]
+				if len(refSessions) > 0 {
+					for tk, te := range top {
+						refSessions[len(refSessions)-1][tk] = te
+					}
+				} else {
+					for tk, te := range top {
+						if te.del {
+							delete(refBase, tk)
+						} else {
+							refBase[tk] = te.val
+						}
+					}
+				}
+			}
+		case 6: // Revoke
+			ok := d.Revoke()
+			if ok != (len(refSessions) > 0) {
+				t.Fatalf("step %d: Revoke ok=%v, len=%d", step, ok, len(refSessions))
+			}
+			if len(refSessions) > 0 {
+				refSessions = refSessions[:len(refSessions)-1]
+			}
+		case 7: // CommitBottomAtomic
+			if len(refSessions) >= 2 {
+				cnt := 1 + rng.Intn(len(refSessions)-1)
+				if err := d.CommitBottomAtomic(cnt, nil); err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range refSessions[:cnt] {
+					for tk, te := range s {
+						if te.del {
+							delete(refBase, tk)
+						} else {
+							refBase[tk] = te.val
+						}
+					}
+				}
+				refSessions = refSessions[cnt:]
+			}
+		case 8: // ReplaceSessions (failing rollback)
+			drop := 0
+			if len(refSessions) > 0 {
+				drop = rng.Intn(len(refSessions) + 1)
+			}
+			_ = d.ReplaceSessions(drop, func() error {
+				d.BuildSession()
+				_ = d.Put([]byte(k), []byte("temp"))
+				_ = d.Delete([]byte("k0"))
+				return errors.New("abort branch")
+			})
+		case 9: // ReplaceSessions (succeeding)
+			drop := 0
+			if len(refSessions) > 0 {
+				drop = rng.Intn(len(refSessions) + 1)
+			}
+			if err := d.ReplaceSessions(drop, func() error {
+				d.BuildSession()
+				return d.Put([]byte(k), v)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			refSessions = refSessions[:len(refSessions)-drop]
+			refSessions = append(refSessions, map[string]refEntry{k: {val: v}})
+		}
+		checkAll(step)
 	}
 }

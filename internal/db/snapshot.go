@@ -29,6 +29,7 @@ type Database struct {
 	mu       sync.RWMutex
 	base     KV
 	sessions []*session
+	overlay  map[string]entry
 }
 
 type entry struct {
@@ -94,6 +95,7 @@ func (d *Database) ReplaceSessions(drop int, apply func() error) error {
 		base := len(old) - drop
 		// Bound capacity so BuildSession cannot overwrite the suspended tail.
 		d.sessions = old[:base:base]
+		d.rebuildOverlayLocked()
 	}
 	d.mu.Unlock()
 	accepted := false
@@ -104,6 +106,7 @@ func (d *Database) ReplaceSessions(drop int, apply func() error) error {
 				clear(d.sessions[len(old):])
 			}
 			d.sessions = old
+			d.rebuildOverlayLocked()
 			d.mu.Unlock()
 		}
 	}()
@@ -116,9 +119,8 @@ func (d *Database) ReplaceSessions(drop int, apply func() error) error {
 func (d *Database) Get(key []byte) ([]byte, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	k := string(key)
-	for i := len(d.sessions) - 1; i >= 0; i-- {
-		if e, ok := d.sessions[i].writes[k]; ok {
+	if len(d.overlay) > 0 {
+		if e, ok := d.overlay[string(key)]; ok {
 			if e.deleted {
 				return nil, ErrNotFound
 			}
@@ -132,13 +134,23 @@ func (d *Database) Get(key []byte) ([]byte, error) {
 func (d *Database) Has(key []byte) (bool, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	k := string(key)
-	for i := len(d.sessions) - 1; i >= 0; i-- {
-		if e, ok := d.sessions[i].writes[k]; ok {
+	if len(d.overlay) > 0 {
+		if e, ok := d.overlay[string(key)]; ok {
 			return !e.deleted, nil
 		}
 	}
 	return d.base.Has(key)
+}
+
+// HasOverlay reports whether key has an uncommitted write or tombstone in any open session.
+func (d *Database) HasOverlay(key []byte) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if len(d.overlay) == 0 {
+		return false
+	}
+	_, ok := d.overlay[string(key)]
+	return ok
 }
 
 // Scan returns every visible entry whose key starts with prefix, sorted by key. It merges
@@ -181,7 +193,13 @@ func (d *Database) Put(key, value []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if top := d.top(); top != nil {
-		top.writes[string(key)] = entry{value: append([]byte(nil), value...)}
+		k := string(key)
+		e := entry{value: append([]byte(nil), value...)}
+		top.writes[k] = e
+		if d.overlay == nil {
+			d.overlay = make(map[string]entry)
+		}
+		d.overlay[k] = e
 		return nil
 	}
 	return d.base.Put(key, value)
@@ -192,7 +210,13 @@ func (d *Database) Delete(key []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if top := d.top(); top != nil {
-		top.writes[string(key)] = entry{deleted: true}
+		k := string(key)
+		e := entry{deleted: true}
+		top.writes[k] = e
+		if d.overlay == nil {
+			d.overlay = make(map[string]entry)
+		}
+		d.overlay[k] = e
 		return nil
 	}
 	return d.base.Delete(key)
@@ -215,6 +239,7 @@ func (d *Database) Commit() (bool, error) {
 		}
 		return true, nil
 	}
+	d.overlay = nil
 	// flush to base
 	for k, e := range top.writes {
 		if e.deleted {
@@ -242,6 +267,7 @@ func (d *Database) CommitAllAtomic(extra []Mutation) error {
 		return err
 	}
 	d.sessions = nil
+	d.overlay = nil
 	return nil
 }
 
@@ -258,6 +284,7 @@ func (d *Database) CommitBottomAtomic(count int, extra []Mutation) error {
 		return err
 	}
 	d.sessions = append([]*session(nil), d.sessions[count:]...)
+	d.rebuildOverlayLocked()
 	return nil
 }
 
@@ -311,8 +338,50 @@ func (d *Database) Revoke() bool {
 	if n == 0 {
 		return false
 	}
+	top := d.sessions[n-1]
 	d.sessions = d.sessions[:n-1]
+	if len(d.sessions) == 0 {
+		d.overlay = nil
+		return true
+	}
+	if len(top.writes) > 0 && d.overlay != nil {
+		for k := range top.writes {
+			found := false
+			for i := len(d.sessions) - 1; i >= 0; i-- {
+				if e, ok := d.sessions[i].writes[k]; ok {
+					d.overlay[k] = e
+					found = true
+					break
+				}
+			}
+			if !found {
+				delete(d.overlay, k)
+			}
+		}
+	}
 	return true
+}
+
+func (d *Database) rebuildOverlayLocked() {
+	if len(d.sessions) == 0 {
+		d.overlay = nil
+		return
+	}
+	total := 0
+	for _, s := range d.sessions {
+		total += len(s.writes)
+	}
+	if total == 0 {
+		d.overlay = nil
+		return
+	}
+	ov := make(map[string]entry, total)
+	for _, s := range d.sessions {
+		for k, e := range s.writes {
+			ov[k] = e
+		}
+	}
+	d.overlay = ov
 }
 
 // top returns the innermost session, or nil. Caller holds the lock.

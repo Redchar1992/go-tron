@@ -161,3 +161,50 @@ func TestStorageStoreOptimized48ByteKeyAndTombstone(t *testing.T) {
 		t.Fatalf("after Delete = (%x, %v, %v), want (zero, false, nil)", got, present, err)
 	}
 }
+
+func TestStoragePhysicalKeysCacheInvalidation(t *testing.T) {
+	s := New(db.NewDatabase(db.NewMemKV()))
+	addr := make([]byte, 21)
+	addr[0] = 0x41
+	addr[20] = 0x77
+	meta := &core.SmartContract{ContractAddress: addr, Version: 1}
+	if err := s.Contracts.PutMetadata(meta); err != nil {
+		t.Fatal(err)
+	}
+	var slot, val [32]byte
+	slot[31] = 3
+	val[31] = 0xab
+	newKey, _, ok := s.Storage.physicalKeys(addr, slot)
+	if !ok {
+		t.Fatal("physicalKeys returned ok=false")
+	}
+	if err := s.DB.Put(nsKey(rawStoragePrefix, newKey[:]), val[:]); err != nil {
+		t.Fatal(err)
+	}
+	// First committed read populates physCache; second hits cache.
+	for i := 0; i < 2; i++ {
+		if got, present, err := s.Storage.Get(addr, slot); err != nil || !present || got != val {
+			t.Fatalf("read %d = (%x, %v, %v), want (%x, true, nil)", i, got, present, err, val)
+		}
+	}
+	// Overlay DeleteMetadata inside a session must immediately hide sr/ fallback,
+	// and Revoke must restore visibility.
+	s.DB.BuildSession()
+	if err := s.Contracts.DeleteMetadata(addr); err != nil {
+		t.Fatal(err)
+	}
+	if _, present, err := s.Storage.Get(addr, slot); err != nil || present {
+		t.Fatalf("after overlay DeleteMetadata: present=%v err=%v, want false/nil", present, err)
+	}
+	s.DB.Revoke()
+	if got, present, err := s.Storage.Get(addr, slot); err != nil || !present || got != val {
+		t.Fatalf("after Revoke: (%x, %v, %v), want (%x, true, nil)", got, present, err, val)
+	}
+	// Committed DeleteMetadata must permanently invalidate cached physical keys.
+	if err := s.Contracts.DeleteMetadata(addr); err != nil {
+		t.Fatal(err)
+	}
+	if _, present, err := s.Storage.Get(addr, slot); err != nil || present {
+		t.Fatalf("after committed DeleteMetadata: present=%v err=%v, want false/nil", present, err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sync"
 
 	"google.golang.org/protobuf/proto"
 
@@ -24,7 +25,10 @@ var (
 // by 21-byte 0x41 address. Metadata is needed by the live energy bill: trigger calls inherit
 // the origin address, consume_user_resource_percent, and origin_energy_limit from the
 // deployment record rather than silently charging every call to its caller.
-type ContractStore struct{ db *db.Database }
+type ContractStore struct {
+	db           *db.Database
+	onMetaChange func(addr []byte)
+}
 
 // PutCode stores runtime code at addr.
 func (s *ContractStore) PutCode(addr, code []byte) error {
@@ -53,7 +57,13 @@ func (s *ContractStore) DeleteCode(addr []byte) error {
 
 // DeleteMetadata removes the SmartContract deployment metadata at addr.
 func (s *ContractStore) DeleteMetadata(addr []byte) error {
-	return s.db.Delete(nsKey(metaPrefix, addr))
+	if err := s.db.Delete(nsKey(metaPrefix, addr)); err != nil {
+		return err
+	}
+	if s.onMetaChange != nil {
+		s.onMetaChange(addr)
+	}
+	return nil
 }
 
 // PutMetadata stores the deployment metadata used by TriggerSmartContract energy splitting.
@@ -65,7 +75,13 @@ func (s *ContractStore) PutMetadata(meta *core.SmartContract) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Put(nsKey(metaPrefix, meta.GetContractAddress()), b)
+	if err := s.db.Put(nsKey(metaPrefix, meta.GetContractAddress()), b); err != nil {
+		return err
+	}
+	if s.onMetaChange != nil {
+		s.onMetaChange(meta.GetContractAddress())
+	}
+	return nil
 }
 
 // PutCheckpointCodeHash stages the native EXTCODEHASH refresh, not a deployment.
@@ -105,7 +121,13 @@ func (s *ContractStore) PutCheckpointCodeHash(meta *core.SmartContract) error {
 			return err
 		}
 	}
-	return s.db.Put(nsKey(metaPrefix, addr), raw)
+	if err := s.db.Put(nsKey(metaPrefix, addr), raw); err != nil {
+		return err
+	}
+	if s.onMetaChange != nil {
+		s.onMetaChange(addr)
+	}
+	return nil
 }
 
 // GetMetadata returns the deployment metadata for addr, or db.ErrNotFound when the contract
@@ -125,7 +147,78 @@ func (s *ContractStore) GetMetadata(addr []byte) (*core.SmartContract, error) {
 // StorageStore persists contract storage slots, keyed by 21-byte 0x41 address ++ 32-byte
 // slot -> 32-byte word (java-tron StorageRowStore analog). Both key halves are fixed-width,
 // so the concatenation is unambiguous.
-type StorageStore struct{ db *db.Database }
+type StorageStore struct {
+	db        *db.Database
+	physMu    sync.RWMutex
+	physCache map[[21]byte]cachedPhysMeta
+}
+
+type cachedPhysMeta struct {
+	addrHash [32]byte
+	version  int32
+}
+
+const maxPhysMetaCacheEntries = 16384
+
+func (s *StorageStore) invalidatePhysicalMeta(addr []byte) {
+	if len(addr) != 21 {
+		return
+	}
+	var k [21]byte
+	copy(k[:], addr)
+	s.physMu.Lock()
+	delete(s.physCache, k)
+	s.physMu.Unlock()
+}
+
+func (s *StorageStore) cachePhysicalMeta(addr [21]byte, cm cachedPhysMeta) {
+	s.physMu.Lock()
+	if s.physCache == nil || len(s.physCache) >= maxPhysMetaCacheEntries {
+		s.physCache = make(map[[21]byte]cachedPhysMeta, 256)
+	}
+	s.physCache[addr] = cm
+	s.physMu.Unlock()
+}
+
+// ContractAddrHash derives java-tron's contract address hash and storage version
+// from SmartContract deployment metadata for sr/ physical storage-row lookups.
+func ContractAddrHash(addr []byte, meta *core.SmartContract) (addrHash [32]byte, version int32, ok bool) {
+	if len(addr) != 21 || addr[0] != 0x41 || meta == nil || !bytes.Equal(meta.GetContractAddress(), addr) || meta.Version < 0 || meta.Version > 1 {
+		return addrHash, 0, false
+	}
+	salt := meta.GetTrxHash()
+	if len(salt) > 0 && len(salt) != 32 {
+		return addrHash, 0, false
+	}
+	var input [21 + 32]byte
+	copy(input[:21], addr)
+	n := 21
+	if len(salt) > 0 {
+		copy(input[21:], salt)
+		n += 32
+	}
+	copy(addrHash[:], crypto.Keccak256(input[:n]))
+	return addrHash, meta.Version, true
+}
+
+// PhysicalStorageKeysFromHash builds java-tron's 48-byte optimized (PR #7007)
+// and 32-byte legacy physical storage keys from a precomputed ContractAddrHash.
+func PhysicalStorageKeysFromHash(addrHash [32]byte, version int32, slot [32]byte) (newKey [48]byte, oldKey [32]byte) {
+	// New 48-byte key (java-tron Storage.getNewRowKey):
+	// addrHash[:16] || keccak256(addrHash || rawSlot)
+	copy(newKey[:16], addrHash[:16])
+	copy(newKey[16:], crypto.Keccak256(addrHash[:], slot[:]))
+
+	// Legacy 32-byte key (java-tron Storage.getOldRowKey / compose):
+	// addrHash[:16] || (v1 ? keccak256(slot) : slot)[16:]
+	copy(oldKey[:16], addrHash[:16])
+	key := slot[:]
+	if version == 1 {
+		key = crypto.Keccak256(key)
+	}
+	copy(oldKey[16:], key[16:])
+	return newKey, oldKey
+}
 
 func storageRowKey(addr []byte, slot [32]byte) []byte {
 	k := make([]byte, 0, len(addr)+32)
@@ -203,37 +296,39 @@ func (s *StorageStore) physicalKeys(addr []byte, slot [32]byte) (newKey [48]byte
 	if len(addr) != 21 || addr[0] != 0x41 {
 		return newKey, oldKey, false
 	}
-	b, err := s.db.Get(nsKey(metaPrefix, addr))
-	if err != nil {
-		return newKey, oldKey, false
-	}
-	var meta core.SmartContract
-	if proto.Unmarshal(b, &meta) != nil || !bytes.Equal(meta.GetContractAddress(), addr) || meta.Version < 0 || meta.Version > 1 {
-		return newKey, oldKey, false
-	}
-	salt := meta.GetTrxHash()
-	if len(salt) > 0 && len(salt) != 32 {
-		return newKey, oldKey, false
-	}
-	input := make([]byte, 0, len(addr)+len(salt))
-	input = append(input, addr...)
-	if len(salt) > 0 {
-		input = append(input, salt...)
-	}
-	addrHash := crypto.Keccak256(input)
+	var addrArr [21]byte
+	copy(addrArr[:], addr)
 
-	// New 48-byte key (java-tron Storage.getNewRowKey):
-	// addrHash[:16] || keccak256(addrHash || rawSlot)
-	copy(newKey[:16], addrHash[:16])
-	copy(newKey[16:], crypto.Keccak256(addrHash, slot[:]))
+	var metaKey [2 + 21]byte
+	copy(metaKey[:2], metaPrefix)
+	copy(metaKey[2:], addr)
 
-	// Legacy 32-byte key (java-tron Storage.getOldRowKey / compose):
-	// addrHash[:16] || (v1 ? keccak256(slot) : slot)[16:]
-	copy(oldKey[:16], addrHash[:16])
-	key := slot[:]
-	if meta.Version == 1 {
-		key = crypto.Keccak256(key)
+	inOverlay := s.db.HasOverlay(metaKey[:])
+	var cm cachedPhysMeta
+	var hit bool
+	if !inOverlay {
+		s.physMu.RLock()
+		cm, hit = s.physCache[addrArr]
+		s.physMu.RUnlock()
 	}
-	copy(oldKey[16:], key[16:])
+	if !hit {
+		b, err := s.db.Get(metaKey[:])
+		if err != nil {
+			return newKey, oldKey, false
+		}
+		var meta core.SmartContract
+		if proto.Unmarshal(b, &meta) != nil {
+			return newKey, oldKey, false
+		}
+		addrHash, version, valid := ContractAddrHash(addr, &meta)
+		if !valid {
+			return newKey, oldKey, false
+		}
+		cm = cachedPhysMeta{addrHash: addrHash, version: version}
+		if !inOverlay {
+			s.cachePhysicalMeta(addrArr, cm)
+		}
+	}
+	newKey, oldKey = PhysicalStorageKeysFromHash(cm.addrHash, cm.version, slot)
 	return newKey, oldKey, true
 }

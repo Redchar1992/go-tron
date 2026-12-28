@@ -11,8 +11,13 @@ import (
 
 func defaultPebbleLevels() []pebble.LevelOptions {
 	levels := make([]pebble.LevelOptions, 7)
+	target := int64(2 << 20)
 	for i := range levels {
 		levels[i].FilterPolicy = bloom.FilterPolicy(10)
+		levels[i].TargetFileSize = target
+		if target < 64<<20 {
+			target *= 2
+		}
 	}
 	return levels
 }
@@ -54,6 +59,13 @@ func OpenPebbleWithOptions(dir string, cfg PebbleOptions) (*PebbleKV, error) {
 		cache := pebble.NewCache(int64(cfg.CacheMB) << 20)
 		opts.Cache = cache
 		defer cache.Unref()
+	}
+	if cfg.CacheMB >= 256 {
+		opts.MemTableSize = 64 << 20
+		opts.MemTableStopWritesThreshold = 4
+		opts.L0CompactionThreshold = 8
+		opts.L0StopWritesThreshold = 20
+		opts.MaxConcurrentCompactions = func() int { return 2 }
 	}
 	if cfg.MaxOpenFiles > 0 {
 		opts.MaxOpenFiles = cfg.MaxOpenFiles

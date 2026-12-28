@@ -244,21 +244,83 @@ func (m *Manager) SetPrefetchKV(kv db.KV) {
 	m.prefetchKV = kv
 }
 
+// mainnetUSDTAddr is TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t (41a614...ed13c).
+// Used solely for read-only sr/ storage-slot cache pre-warming before serial
+// block execution; never alters state or consensus behavior.
+var mainnetUSDTAddr = [21]byte{
+	0x41, 0xa6, 0x14, 0xf8, 0x03, 0xb6, 0xfd, 0x78, 0x09, 0x86,
+	0xa4, 0x2c, 0x78, 0xec, 0x9c, 0x7f, 0x77, 0xe6, 0xde, 0xd1, 0x3c,
+}
+
+func evmMappingSlot(addr20 []byte, mappingSlot byte) (slot [32]byte) {
+	var buf [64]byte
+	copy(buf[12:32], addr20)
+	buf[63] = mappingSlot
+	copy(slot[:], crypto.Keccak256(buf[:]))
+	return slot
+}
+
+func evmNestedMappingSlot(outer20, inner20 []byte, mappingSlot byte) (slot [32]byte) {
+	outer := evmMappingSlot(outer20, mappingSlot)
+	var buf [64]byte
+	copy(buf[12:32], inner20)
+	copy(buf[32:64], outer[:])
+	copy(slot[:], crypto.Keccak256(buf[:]))
+	return slot
+}
+
+func prefetchStorageSlot(kv db.KV, addrHash [32]byte, version int32, slot [32]byte) {
+	newKey, oldKey := state.PhysicalStorageKeysFromHash(addrHash, version, slot)
+	var kNew [3 + 48]byte
+	copy(kNew[:3], "sr/")
+	copy(kNew[3:], newKey[:])
+	if found, _ := kv.Has(kNew[:]); !found {
+		var kOld [3 + 32]byte
+		copy(kOld[:3], "sr/")
+		copy(kOld[3:], oldKey[:])
+		_, _ = kv.Has(kOld[:])
+	}
+}
+
 // prefetchBlockState warms Pebble's block cache in parallel across worker
 // goroutines for keys a received block will immediately look up serially
-// (txi/, owner/recipient accounts, and smart-contract metadata/code). It never
-// mutates state or touches revocable overlays.
+// (txi/, owner/recipient accounts, delegation V2 rows, TRC10 issues, and
+// smart-contract metadata/code/energy/storage). It never mutates state or
+// touches revocable overlays.
 func (m *Manager) prefetchBlockState(txs []*core.Transaction) {
 	kv := m.prefetchKV
 	if kv == nil || len(txs) < 8 {
 		return
 	}
-	workers := runtime.GOMAXPROCS(0)
-	if workers > 8 {
-		workers = 8
+	workers := runtime.GOMAXPROCS(0) * 2
+	if workers > 16 {
+		workers = 16
+	}
+	if workers > len(txs) {
+		workers = len(txs)
 	}
 	if workers < 2 {
 		return
+	}
+	var usdtAddrHash [32]byte
+	var usdtVersion int32
+	var usdtReady bool
+	var usdtMetaKey [2 + 21]byte
+	copy(usdtMetaKey[:2], "m/")
+	copy(usdtMetaKey[2:], mainnetUSDTAddr[:])
+	if rawMeta, err := kv.Get(usdtMetaKey[:]); err == nil {
+		var meta core.SmartContract
+		if proto.Unmarshal(rawMeta, &meta) == nil {
+			if h, v, ok := state.ContractAddrHash(mainnetUSDTAddr[:], &meta); ok {
+				usdtAddrHash, usdtVersion, usdtReady = h, v, true
+				if orig := meta.GetOriginAddress(); len(orig) == 21 {
+					var origKey [2 + 21]byte
+					copy(origKey[:2], "a/")
+					copy(origKey[2:], orig)
+					_, _ = kv.Has(origKey[:])
+				}
+			}
+		}
 	}
 	var next atomic.Int64
 	var wg sync.WaitGroup
@@ -274,6 +336,10 @@ func (m *Manager) prefetchBlockState(txs []*core.Transaction) {
 			copy(codeKey[:2], "c/")
 			var metaKey [2 + 21]byte
 			copy(metaKey[:2], "m/")
+			var ceKey [3 + 21]byte
+			copy(ceKey[:3], "ce/")
+			var drKey [3 + 1 + 42]byte
+			copy(drKey[:3], "dr/")
 			for {
 				i := int(next.Add(1) - 1)
 				if i >= len(txs) {
@@ -287,7 +353,8 @@ func (m *Manager) prefetchBlockState(txs []*core.Transaction) {
 					copy(txiKey[4:], id)
 					_, _ = kv.Has(txiKey[:])
 				}
-				if owner, err := actuator.TransactionOwner(tx); err == nil && len(owner) == 21 {
+				owner, ownerErr := actuator.TransactionOwner(tx)
+				if ownerErr == nil && len(owner) == 21 {
 					copy(accKey[2:], owner)
 					_, _ = kv.Has(accKey[:])
 				}
@@ -311,12 +378,71 @@ func (m *Manager) prefetchBlockState(txs []*core.Transaction) {
 						_, _ = kv.Has(metaKey[:])
 						copy(codeKey[2:], sc.ContractAddress)
 						_, _ = kv.Has(codeKey[:])
+						copy(ceKey[3:], sc.ContractAddress)
+						_, _ = kv.Has(ceKey[:])
+						if usdtReady && bytes.Equal(sc.ContractAddress, mainnetUSDTAddr[:]) && len(owner) == 21 && len(sc.Data) >= 68 {
+							sel := sc.Data[:4]
+							if sel[0] == 0xa9 && sel[1] == 0x05 && sel[2] == 0x9c && sel[3] == 0xbb {
+								// transfer(address to, uint256 value)
+								from20 := owner[1:21]
+								to20 := sc.Data[4+12 : 4+32]
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmMappingSlot(from20, 0))
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmMappingSlot(to20, 0))
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmMappingSlot(from20, 9))
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmMappingSlot(to20, 9))
+							} else if sel[0] == 0x23 && sel[1] == 0xb8 && sel[2] == 0x72 && sel[3] == 0xdd && len(sc.Data) >= 100 {
+								// transferFrom(address from, address to, uint256 value)
+								caller20 := owner[1:21]
+								from20 := sc.Data[4+12 : 4+32]
+								to20 := sc.Data[36+12 : 36+32]
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmMappingSlot(from20, 0))
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmMappingSlot(to20, 0))
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmMappingSlot(from20, 9))
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmMappingSlot(to20, 9))
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmMappingSlot(caller20, 9))
+								prefetchStorageSlot(kv, usdtAddrHash, usdtVersion, evmNestedMappingSlot(from20, caller20, 1))
+							}
+						}
 					}
 				case core.Transaction_Contract_TransferAssetContract:
 					var ta core.TransferAssetContract
-					if proto.Unmarshal(c.Parameter.Value, &ta) == nil && len(ta.ToAddress) == 21 {
-						copy(accKey[2:], ta.ToAddress)
+					if proto.Unmarshal(c.Parameter.Value, &ta) == nil {
+						if len(ta.ToAddress) == 21 {
+							copy(accKey[2:], ta.ToAddress)
+							_, _ = kv.Has(accKey[:])
+						}
+						if len(ta.AssetName) > 0 && len(ta.AssetName) <= 64 {
+							ai2Key := make([]byte, 4+len(ta.AssetName))
+							copy(ai2Key[:4], "ai2/")
+							copy(ai2Key[4:], ta.AssetName)
+							_, _ = kv.Has(ai2Key)
+						}
+					}
+				case core.Transaction_Contract_DelegateResourceContract:
+					var dc core.DelegateResourceContract
+					if proto.Unmarshal(c.Parameter.Value, &dc) == nil && len(dc.OwnerAddress) == 21 && len(dc.ReceiverAddress) == 21 {
+						copy(accKey[2:], dc.ReceiverAddress)
 						_, _ = kv.Has(accKey[:])
+						copy(drKey[4:25], dc.OwnerAddress)
+						copy(drKey[25:46], dc.ReceiverAddress)
+						drKey[3] = 0x01
+						_, _ = kv.Has(drKey[:])
+						if dc.Lock {
+							drKey[3] = 0x02
+							_, _ = kv.Has(drKey[:])
+						}
+					}
+				case core.Transaction_Contract_UnDelegateResourceContract:
+					var uc core.UnDelegateResourceContract
+					if proto.Unmarshal(c.Parameter.Value, &uc) == nil && len(uc.OwnerAddress) == 21 && len(uc.ReceiverAddress) == 21 {
+						copy(accKey[2:], uc.ReceiverAddress)
+						_, _ = kv.Has(accKey[:])
+						copy(drKey[4:25], uc.OwnerAddress)
+						copy(drKey[25:46], uc.ReceiverAddress)
+						drKey[3] = 0x01
+						_, _ = kv.Has(drKey[:])
+						drKey[3] = 0x02
+						_, _ = kv.Has(drKey[:])
 					}
 				}
 			}

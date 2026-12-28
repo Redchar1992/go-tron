@@ -42,13 +42,15 @@ type State struct {
 
 // New builds the store set over the given database.
 func New(d *db.Database) *State {
+	storage := &StorageStore{db: d}
+	contracts := &ContractStore{db: d, onMetaChange: storage.invalidatePhysicalMeta}
 	return &State{
 		DB:             d,
 		Accounts:       &AccountStore{d},
 		AssetIssues:    &AssetIssueStore{d},
 		Witnesses:      &WitnessStore{d},
-		Contracts:      &ContractStore{d},
-		Storage:        &StorageStore{d},
+		Contracts:      contracts,
+		Storage:        storage,
 		Properties:     &PropertyStore{d},
 		Proposals:      &ProposalStore{d},
 		Exchanges:      &ExchangeStore{d},
