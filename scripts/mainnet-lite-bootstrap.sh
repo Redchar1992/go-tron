@@ -167,7 +167,7 @@ else
   mkdir -p "$STAGING_DIR"
   echo "==> Streaming download + filtered extract (single-threaded per TRON mirror policy)..."
   echo "    Start time: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  curl -fSL --retry 5 --retry-delay 10 "$ARCHIVE_URL" \
+  curl -fsSL --retry 3 --retry-delay 5 --retry-connrefused --speed-limit 10240 --speed-time 180 "$ARCHIVE_URL" \
     | tar -xz -C "$STAGING_DIR" "${TAR_EXCLUDES[@]}"
   echo "==> Streamed extract complete at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
