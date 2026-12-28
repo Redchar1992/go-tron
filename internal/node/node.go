@@ -105,7 +105,10 @@ func (n *Node) Start(ctx context.Context) error {
 		}
 		useLiveSync = true
 	}
-	committed, err := db.Open(n.cfg.Storage.Dir, n.cfg.Storage.Engine)
+	committed, err := db.OpenWithOptions(n.cfg.Storage.Dir, n.cfg.Storage.Engine, db.PebbleOptions{
+		CacheMB:      n.cfg.Storage.CacheMB,
+		MaxOpenFiles: n.cfg.Storage.MaxOpenFiles,
+	})
 	if err != nil {
 		return fmt.Errorf("node: open storage: %w", err)
 	}
@@ -139,6 +142,9 @@ func (n *Node) Start(ctx context.Context) error {
 		if useLiveSync {
 			// Retain at least 64 sessions. Only DPoS can authorize a deeper flush.
 			n.manager.SetSolidifyRetention(64)
+			if n.cfg.Storage.RetainBlocks > 0 {
+				n.manager.SetBlockRetention(n.cfg.Storage.RetainBlocks)
+			}
 			if n.opts.NileWarnVMMismatch {
 				n.manager.SetNileWarnVMMismatch(true)
 			}

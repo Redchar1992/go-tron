@@ -42,9 +42,92 @@ type ImportOptions struct {
 	GenesisBlock *core.Block
 	RetainBlocks int64
 	BatchSize    int
+	// PruneSourceTables destructively deletes each source LevelDB table
+	// directory immediately after its keys are imported and its handles are
+	// closed, reducing peak disk usage from ~2x to ~1.2x for multi-GB imports.
+	PruneSourceTables bool
 	// Progress is an optional callback invoked periodically per table and on
 	// table completion (done=true) so operators can monitor multi-GB imports.
 	Progress func(table string, keys int64, done bool)
+}
+
+// ImportedLevelDBTables returns the exact java-tron LevelDB store directories
+// consumed by ImportLevelDBToPebble (excluding consolidation metadata such as
+// tmp and checkpoint, which are inspected read-only before import).
+func ImportedLevelDBTables() []string {
+	return []string{
+		"properties",
+		"account",
+		"account-asset",
+		"witness",
+		"contract",
+		"abi",
+		"code",
+		"contract-state",
+		"storage-row",
+		"asset-issue",
+		"asset-issue-v2",
+		"proposal",
+		"exchange-v2",
+		"market_order",
+		"market_account",
+		"market_pair_to_price",
+		"market_pair_price_to_order",
+		"DelegatedResource",
+		"DelegatedResourceAccountIndex",
+		"votes",
+		"recent-block",
+		"recent-transaction",
+		"witness_schedule",
+		"reward-vi",
+		"delegation",
+		"trans",
+		"block",
+		"block-index",
+	}
+}
+
+// ExcludableLevelDBTables returns known java-tron LevelDB directories that
+// ImportLevelDBToPebble never reads and that streaming archive extractors may
+// safely skip via tar --exclude to save disk space.
+func ExcludableLevelDBTables() []string {
+	return []string{
+		"pbft-sign-data",
+		"section-bloom",
+		"tree-block-index",
+		"trans-cache",
+		"transactionRetStore",
+		"transactionHistoryStore",
+		"account-index",
+		"accountid-index",
+		"account-trace",
+		"account-asset-issue",
+		"accountTrie",
+		"balance-trace",
+		"block_KDB",
+		"common",
+		"common-database",
+		"exchange",
+		"IncrementalMerkleTree",
+		"IncrementalMerkleVoucher",
+		"nullifier",
+		"zkProof",
+		"peers",
+	}
+}
+
+func pruneSourceTable(sourceDir, store string) error {
+	if sourceDir == "" || store == "" || store == "." || store == ".." ||
+		strings.ContainsAny(store, `/\`) || filepath.Base(store) != store {
+		return fmt.Errorf("invalid source table name %q", store)
+	}
+	target := filepath.Join(sourceDir, store)
+	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return os.RemoveAll(target)
 }
 
 // ImportReport records the verifiable summary persisted alongside an imported
@@ -143,11 +226,29 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 	}
 	writer := &importBatcher{kv: kv, limit: opts.BatchSize}
 	counts := make(map[string]int64)
+	pruneTable := func(names ...string) error {
+		if !opts.PruneSourceTables {
+			return nil
+		}
+		if err := writer.flush(); err != nil {
+			return err
+		}
+		for _, name := range names {
+			if err := pruneSourceTable(opts.SourceDir, name); err != nil {
+				return fmt.Errorf("checkpoint import: prune source table %q: %w", name, err)
+			}
+		}
+		return nil
+	}
 
 	// 1. Dynamic properties (required).
 	assetOptimized, nProps, err := importProperties(src, writer, opts.Progress)
 	src.closeTable("properties")
 	if err != nil {
+		_ = kv.Close()
+		return nil, err
+	}
+	if err := pruneTable("properties"); err != nil {
 		_ = kv.Close()
 		return nil, err
 	}
@@ -158,6 +259,10 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 	src.closeTable("account")
 	src.closeTable("account-asset")
 	if err != nil {
+		_ = kv.Close()
+		return nil, err
+	}
+	if err := pruneTable("account", "account-asset"); err != nil {
 		_ = kv.Close()
 		return nil, err
 	}
@@ -195,6 +300,10 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 			_ = kv.Close()
 			return nil, err
 		}
+		if err := pruneTable(spec.store); err != nil {
+			_ = kv.Close()
+			return nil, err
+		}
 		if n > 0 {
 			counts[spec.store] = n
 		}
@@ -207,6 +316,10 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 		return nil, err
 	} else {
 		src.closeTable("witness_schedule")
+		if err := pruneTable("witness_schedule"); err != nil {
+			_ = kv.Close()
+			return nil, err
+		}
 		if n > 0 {
 			counts["witness_schedule"] = n
 		}
@@ -220,6 +333,10 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 		return nil, err
 	} else {
 		src.closeTable("reward-vi")
+		if err := pruneTable("reward-vi"); err != nil {
+			_ = kv.Close()
+			return nil, err
+		}
 		if n > 0 {
 			counts["reward-vi"] = n
 		}
@@ -230,6 +347,10 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 		return nil, err
 	} else {
 		src.closeTable("delegation")
+		if err := pruneTable("delegation"); err != nil {
+			_ = kv.Close()
+			return nil, err
+		}
 		if n > 0 {
 			counts["delegation"] = n
 		}
@@ -242,13 +363,23 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 		_ = kv.Close()
 		return nil, err
 	}
+	if err := pruneTable("trans"); err != nil {
+		_ = kv.Close()
+		return nil, err
+	}
 	if nTx > 0 {
 		counts["trans"] = nTx
 	}
 
 	// 7. Chain bootstrap metadata (root, head, retained recent blocks, import anchor).
 	retained, err := importChainMetadata(src, writer, opts, tip, hasTxIndex)
+	src.closeTable("block")
+	src.closeTable("block-index")
 	if err != nil {
+		_ = kv.Close()
+		return nil, err
+	}
+	if err := pruneTable("block", "block-index"); err != nil {
 		_ = kv.Close()
 		return nil, err
 	}

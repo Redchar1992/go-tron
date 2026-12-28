@@ -43,7 +43,13 @@
   "http": { "enable": true, "host": "127.0.0.1", "port": 8090 },
   "grpc": { "enable": true, "host": "127.0.0.1", "port": 50051 },
   "jsonrpc": { "enable": true, "host": "127.0.0.1", "port": 8545 },
-  "storage": { "dir": "data/mainnet-sync", "engine": "pebble" },
+  "storage": {
+    "dir": "data/mainnet-sync",
+    "engine": "pebble",
+    "cacheMB": 2048,
+    "maxOpenFiles": 4096,
+    "retainBlocks": 2048
+  },
   "genesis": {
     "timestamp": 0,
     "number": 0,

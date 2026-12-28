@@ -29,9 +29,16 @@ type Endpoint struct {
 
 // Storage configures the KV engine and data directory.
 type Storage struct {
-	Dir    string `json:"dir"`
-	Engine string `json:"engine"` // "leveldb" | "rocksdb" | "pebble"
+	Dir          string `json:"dir"`
+	Engine       string `json:"engine"` // "leveldb" | "rocksdb" | "pebble"
+	CacheMB      int    `json:"cacheMB,omitempty"`
+	MaxOpenFiles int    `json:"maxOpenFiles,omitempty"`
+	RetainBlocks int64  `json:"retainBlocks,omitempty"`
 }
+
+// MinRetainBlocks is the smallest safe rolling block-body retention window for
+// imported live-sync ledgers, covering EVM BLOCKHASH (256) plus finality margin.
+const MinRetainBlocks int64 = 512
 
 // Witness configures the guarded block producer. Address is a Base58Check TRON
 // address. Unsigned production is intentionally opt-in for private-network bring-up;
@@ -96,6 +103,18 @@ func Load(path string) (*Config, error) {
 	}
 	if _, err := cfg.NetworkIdentity(); err != nil {
 		return nil, fmt.Errorf("config %q: %w", path, err)
+	}
+	if cfg.Storage.CacheMB < 0 {
+		return nil, fmt.Errorf("config %q: storage.cacheMB must be >= 0", path)
+	}
+	if cfg.Storage.MaxOpenFiles < 0 {
+		return nil, fmt.Errorf("config %q: storage.maxOpenFiles must be >= 0", path)
+	}
+	if cfg.Storage.RetainBlocks < 0 {
+		return nil, fmt.Errorf("config %q: storage.retainBlocks must be >= 0", path)
+	}
+	if cfg.Storage.RetainBlocks > 0 && cfg.Storage.RetainBlocks < MinRetainBlocks {
+		return nil, fmt.Errorf("config %q: storage.retainBlocks = %d, want 0 or >= %d", path, cfg.Storage.RetainBlocks, MinRetainBlocks)
 	}
 	return cfg, nil
 }

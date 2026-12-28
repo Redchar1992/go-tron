@@ -72,6 +72,7 @@ type Manager struct {
 	nileWarnVMMismatch bool                // log instead of aborting on unimplemented TVM opcode result diffs during live sync
 	nileWriteErr       error               // a failed write can have reached disk; reopen to resolve
 	solidifyRetention  int                 // memory policy, never a source of consensus finality
+	blockRetention     int64               // optional rolling block-body pruning window (0 = keep all)
 	applied            []appliedRef        // head branch above the committed base; aligned with db sessions
 	lenient            bool                // replay-provisioning: auto-fund missing TransferContract owners
 	receiptSink        func(blockNum int64, receipts []*actuator.Receipt)
@@ -212,6 +213,23 @@ func (m *Manager) SetHistoricalBlockReader(fn func([]byte) (*core.Block, error))
 	defer m.chainMu.Unlock()
 	m.historicalBlock = fn
 	m.chainRevision++
+}
+
+// SetBlockRetention enables atomic rolling pruning of finalized block bodies
+// older than solid - retainBlocks on imported live-sync ledgers, advancing
+// meta/chain/import-anchor in the same CommitBottomAtomic batch. Values below
+// config.MinRetainBlocks are clamped up to preserve EVM BLOCKHASH safety.
+func (m *Manager) SetBlockRetention(retainBlocks int64) {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
+	if retainBlocks <= 0 {
+		m.blockRetention = 0
+		return
+	}
+	if retainBlocks < config.MinRetainBlocks {
+		retainBlocks = config.MinRetainBlocks
+	}
+	m.blockRetention = retainBlocks
 }
 
 // SetTransactionSink registers the best-effort network relay hook. It is called after a
@@ -1304,6 +1322,39 @@ func (m *Manager) flushAppliedPrefixUnsafe(flushN int) error {
 			Value: (journalDecision{base: baseRef.id, tip: tipRef.id}).encode(),
 		})
 	}
+	var prunedAnchorNum int64
+	if m.blockRetention > 0 && m.nileLedger && m.importHeight > 0 && m.verifiedCanonicalIDs != nil {
+		keep := max(m.blockRetention, config.MinRetainBlocks)
+		newAnchorNum := baseRef.num - keep
+		if newAnchorNum > m.importHeight {
+			lookupID := func(h int64) ([block.HashLen]byte, bool) {
+				if id, ok := m.verifiedCanonicalIDs[h]; ok {
+					return id, true
+				}
+				for _, ref := range m.applied[:flushN] {
+					if ref.num == h && len(ref.id) == block.HashLen {
+						return [block.HashLen]byte(ref.id), true
+					}
+				}
+				return [block.HashLen]byte{}, false
+			}
+			if newAnchorID, ok := lookupID(newAnchorNum); ok && newAnchorNum > 0 {
+				extra = append(extra, db.Mutation{
+					Key:   chainImportAnchorKey,
+					Value: bytes.Clone(newAnchorID[:]),
+				})
+				for h := m.importHeight; h < newAnchorNum; h++ {
+					if oldID, ok := lookupID(h); ok && oldID != m.vmGenesisID {
+						extra = append(extra, db.Mutation{
+							Key:    storedBlockKey(oldID[:]),
+							Delete: true,
+						})
+					}
+				}
+				prunedAnchorNum = newAnchorNum
+			}
+		}
+	}
 	if err := m.db.CommitBottomAtomic(flushN, extra); err != nil {
 		m.stopNileOnWriteError(err)
 		return fmt.Errorf("manager: flush solidified sessions: %w", err)
@@ -1313,6 +1364,16 @@ func (m *Manager) flushAppliedPrefixUnsafe(flushN int) error {
 			if len(ref.id) == block.HashLen {
 				m.verifiedCanonicalIDs[ref.num] = [block.HashLen]byte(ref.id)
 			}
+		}
+	}
+	if prunedAnchorNum > m.importHeight {
+		oldImportHeight := m.importHeight
+		m.importHeight = prunedAnchorNum
+		if m.lowestRetained < prunedAnchorNum {
+			m.lowestRetained = prunedAnchorNum
+		}
+		for h := oldImportHeight; h < prunedAnchorNum; h++ {
+			delete(m.verifiedCanonicalIDs, h)
 		}
 	}
 	m.applied = append([]appliedRef(nil), m.applied[flushN:]...)

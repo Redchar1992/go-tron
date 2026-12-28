@@ -37,6 +37,8 @@ func main() {
 		nileWarnVMMismatch = flag.Bool("nile-warn-vm-mismatch", false, "alias for --warn-vm-mismatch")
 		importSnapshot     = flag.String("import-snapshot", "", "import a cold java-tron LevelDB database/ snapshot into a new Pebble directory and exit")
 		importOut          = flag.String("import-out", "", "destination Pebble directory for --import-snapshot (defaults to config storage.dir)")
+		pruneSourceTables  = flag.Bool("prune-source-tables", false, "with --import-snapshot, destructively delete each source LevelDB table right after importing it to cut peak disk usage")
+		importRetainBlocks = flag.Int64("import-retain-blocks", 256, "with --import-snapshot, number of contiguous blocks below the tip to retain in Pebble")
 		replayPath         = flag.String("replay", "", "differential-replay a captured-block fixture and exit (diagnostic)")
 		contractPath       = flag.String("contract-replay", "", "replay a contract fixture offline and print a scoped JSON report, including skipped transactions and storage reads")
 		describe           = flag.Bool("contract-describe-target", false, "derive a candidate target manifest from --contract-replay without opening state or executing")
@@ -110,11 +112,13 @@ func main() {
 		importLog := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		importLog.Info("importing native java-tron snapshot", "network", networkName, "source", *importSnapshot, "target", targetDir)
 		report, err := checkpoint.ImportLevelDBToPebble(checkpoint.ImportOptions{
-			SourceDir:       *importSnapshot,
-			TargetDir:       targetDir,
-			Network:         networkName,
-			ExpectedGenesis: expectedGenesis,
-			GenesisBlock:    fallbackGenesis,
+			SourceDir:         *importSnapshot,
+			TargetDir:         targetDir,
+			Network:           networkName,
+			ExpectedGenesis:   expectedGenesis,
+			GenesisBlock:      fallbackGenesis,
+			RetainBlocks:      *importRetainBlocks,
+			PruneSourceTables: *pruneSourceTables,
 			Progress: func(table string, keys int64, done bool) {
 				importLog.Info("import progress", "table", table, "keys", keys, "done", done)
 			},

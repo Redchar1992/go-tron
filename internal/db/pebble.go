@@ -20,13 +20,34 @@ type PebbleKV struct {
 
 var _ KV = (*PebbleKV)(nil)
 
+// PebbleOptions configures runtime Pebble resources for production ledgers.
+type PebbleOptions struct {
+	CacheMB      int
+	MaxOpenFiles int
+}
+
 // OpenPebble opens (or creates) a Pebble database at dir. Writes use pebble.Sync so a successful
 // Put/Delete is durable before the revoking database reports a committed session.
 func OpenPebble(dir string) (*PebbleKV, error) {
+	return OpenPebbleWithOptions(dir, PebbleOptions{})
+}
+
+// OpenPebbleWithOptions opens (or creates) a Pebble database at dir with tuned
+// block cache and file descriptor limits.
+func OpenPebbleWithOptions(dir string, cfg PebbleOptions) (*PebbleKV, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("db: pebble directory is empty")
 	}
-	store, err := pebble.Open(dir, &pebble.Options{})
+	opts := &pebble.Options{}
+	if cfg.CacheMB > 0 {
+		cache := pebble.NewCache(int64(cfg.CacheMB) << 20)
+		opts.Cache = cache
+		defer cache.Unref()
+	}
+	if cfg.MaxOpenFiles > 0 {
+		opts.MaxOpenFiles = cfg.MaxOpenFiles
+	}
+	store, err := pebble.Open(dir, opts)
 	if err != nil {
 		return nil, fmt.Errorf("db: open pebble %q: %w", dir, err)
 	}
@@ -110,9 +131,14 @@ func (d *PebbleKV) Flush() error {
 // "pebble" is the production default. Other engine names fail closed until their exact
 // java-tron-compatible adapters are implemented.
 func Open(dir, engine string) (KV, error) {
+	return OpenWithOptions(dir, engine, PebbleOptions{})
+}
+
+// OpenWithOptions opens the configured committed engine with optional Pebble tuning.
+func OpenWithOptions(dir, engine string, cfg PebbleOptions) (KV, error) {
 	switch engine {
 	case "", "pebble":
-		return OpenPebble(dir)
+		return OpenPebbleWithOptions(dir, cfg)
 	case "memory", "mem":
 		return NewMemKV(), nil
 	default:
