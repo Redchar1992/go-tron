@@ -212,6 +212,12 @@ func (n *Node) openCommittedLedger(store db.KV) error {
 			}
 		}
 	}
+	if n.opts.NileWarnVMMismatch {
+		m.SetNileWarnVMMismatch(true)
+	}
+	if pkv, ok := store.(*db.PebbleKV); ok {
+		m.SetPrefetchKV(pkv)
+	}
 	if err := staged.recoverJournal(); err != nil {
 		return err
 	}
