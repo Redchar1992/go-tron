@@ -142,6 +142,9 @@ func (n *Node) Start(ctx context.Context) error {
 		if useLiveSync {
 			// Retain at least 64 sessions. Only DPoS can authorize a deeper flush.
 			n.manager.SetSolidifyRetention(64)
+			if pkv, ok := n.committed.(*db.PebbleKV); ok {
+				n.manager.SetPrefetchKV(pkv)
+			}
 			if n.cfg.Storage.RetainBlocks > 0 {
 				n.manager.SetBlockRetention(n.cfg.Storage.RetainBlocks)
 			}

@@ -26,9 +26,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -97,6 +99,7 @@ type Manager struct {
 	transactionSink      func(*core.Transaction)
 	journalSink          func(previousID []byte, accepted []*core.Block) error
 	historicalBlock      func([]byte) (*core.Block, error)
+	prefetchKV           db.KV                         // optional thread-safe committed KV for parallel block-cache pre-warming
 	verifiedCanonicalIDs map[int64][block.HashLen]byte // O(1) index of cryptographically verified committed heights
 	nileStandbyCache     *actuator.StandbyRanking      // per-maintenance-cycle top-127 standby ranking cache
 }
@@ -230,6 +233,95 @@ func (m *Manager) SetBlockRetention(retainBlocks int64) {
 		retainBlocks = config.MinRetainBlocks
 	}
 	m.blockRetention = retainBlocks
+}
+
+// SetPrefetchKV attaches a thread-safe committed KV (e.g. PebbleKV) used solely
+// for read-only parallel cache pre-warming before executing multi-tx blocks.
+func (m *Manager) SetPrefetchKV(kv db.KV) {
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
+	m.prefetchKV = kv
+}
+
+// prefetchBlockState warms Pebble's block cache in parallel across worker
+// goroutines for keys a received block will immediately look up serially
+// (txi/, owner/recipient accounts, and smart-contract metadata/code). It never
+// mutates state or touches revocable overlays.
+func (m *Manager) prefetchBlockState(txs []*core.Transaction) {
+	kv := m.prefetchKV
+	if kv == nil || len(txs) < 8 {
+		return
+	}
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 2 {
+		return
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			var txiKey [4 + 32]byte
+			copy(txiKey[:4], "txi/")
+			var accKey [2 + 21]byte
+			copy(accKey[:2], "a/")
+			var codeKey [2 + 21]byte
+			copy(codeKey[:2], "c/")
+			var metaKey [2 + 21]byte
+			copy(metaKey[:2], "m/")
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(txs) {
+					return
+				}
+				tx := txs[i]
+				if tx == nil || tx.GetRawData() == nil || len(tx.RawData.Contract) != 1 {
+					continue
+				}
+				if id := actuator.TxID(tx); len(id) == 32 {
+					copy(txiKey[4:], id)
+					_, _ = kv.Has(txiKey[:])
+				}
+				if owner, err := actuator.TransactionOwner(tx); err == nil && len(owner) == 21 {
+					copy(accKey[2:], owner)
+					_, _ = kv.Has(accKey[:])
+				}
+				c := tx.RawData.Contract[0]
+				if c == nil || c.Parameter == nil {
+					continue
+				}
+				switch c.Type {
+				case core.Transaction_Contract_TransferContract:
+					var tc core.TransferContract
+					if proto.Unmarshal(c.Parameter.Value, &tc) == nil && len(tc.ToAddress) == 21 {
+						copy(accKey[2:], tc.ToAddress)
+						_, _ = kv.Has(accKey[:])
+					}
+				case core.Transaction_Contract_TriggerSmartContract:
+					var sc core.TriggerSmartContract
+					if proto.Unmarshal(c.Parameter.Value, &sc) == nil && len(sc.ContractAddress) == 21 {
+						copy(accKey[2:], sc.ContractAddress)
+						_, _ = kv.Has(accKey[:])
+						copy(metaKey[2:], sc.ContractAddress)
+						_, _ = kv.Has(metaKey[:])
+						copy(codeKey[2:], sc.ContractAddress)
+						_, _ = kv.Has(codeKey[:])
+					}
+				case core.Transaction_Contract_TransferAssetContract:
+					var ta core.TransferAssetContract
+					if proto.Unmarshal(c.Parameter.Value, &ta) == nil && len(ta.ToAddress) == 21 {
+						copy(accKey[2:], ta.ToAddress)
+						_, _ = kv.Has(accKey[:])
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // SetTransactionSink registers the best-effort network relay hook. It is called after a
@@ -1484,6 +1576,9 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 	}
 	var history *CheckpointHistoryWrite
 	var permissions *actuator.BlockPermissions
+	if nileSlots && len(b.Transactions) >= 8 {
+		m.prefetchBlockState(b.Transactions)
+	}
 	if m.checkpointAdmission || nileSlots {
 		var err error
 		// A received block is prevalidated against the parent, before

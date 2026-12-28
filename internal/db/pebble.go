@@ -6,7 +6,16 @@ import (
 	"sync"
 
 	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/bloom"
 )
+
+func defaultPebbleLevels() []pebble.LevelOptions {
+	levels := make([]pebble.LevelOptions, 7)
+	for i := range levels {
+		levels[i].FilterPolicy = bloom.FilterPolicy(10)
+	}
+	return levels
+}
 
 // PebbleKV is the durable committed KV engine used by a running node. Pebble owns its
 // internal concurrency; the mutex here only serializes Close against operations so callers get
@@ -38,7 +47,9 @@ func OpenPebbleWithOptions(dir string, cfg PebbleOptions) (*PebbleKV, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("db: pebble directory is empty")
 	}
-	opts := &pebble.Options{}
+	opts := &pebble.Options{
+		Levels: defaultPebbleLevels(),
+	}
 	if cfg.CacheMB > 0 {
 		cache := pebble.NewCache(int64(cfg.CacheMB) << 20)
 		opts.Cache = cache
@@ -85,6 +96,7 @@ func OpenPebbleBulk(dir string) (*PebbleKV, error) {
 		L0CompactionThreshold:       12,
 		L0StopWritesThreshold:       24,
 		MaxConcurrentCompactions:    func() int { return 4 },
+		Levels:                      defaultPebbleLevels(),
 	}
 	store, err := pebble.Open(dir, opts)
 	if err != nil {

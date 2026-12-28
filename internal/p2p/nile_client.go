@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultNileBatchSize        = 50
-	defaultMainnetBatchSize     = 10
+	defaultMainnetBatchSize     = 8
 	defaultNileMaxHeight        = int64(200_000_000)
 	defaultNileDialTimeout      = 4 * time.Second
 	defaultNileHandshakeTimeout = 10 * time.Second
