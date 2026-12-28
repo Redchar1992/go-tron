@@ -118,6 +118,51 @@ func (m *Manager) checkNativeSchedule(h *core.BlockHeaderRaw, p block.InclusionP
 	return nil
 }
 
+// reconcileNilePreFixScheduleSlot reconciles a slot-order swap in schedule/active
+// caused by pre-fix witness vote drift during mid-sync catch-up (only active
+// under --warn-vm-mismatch after checkCheckpointAdmission has already verified
+// the producer's cryptographic WitnessPermission signature).
+func (m *Manager) reconcileNilePreFixScheduleSlot(h *core.BlockHeaderRaw, p block.InclusionPolicy) bool {
+	if h == nil || len(h.WitnessAddress) != 21 || h.WitnessAddress[0] != 0x41 {
+		return false
+	}
+	if _, err := m.state.Witnesses.Get(h.WitnessAddress); err != nil {
+		return false
+	}
+	raw, err := m.db.Get([]byte(activeScheduleKey))
+	if err != nil || len(raw) == 0 || len(raw)%21 != 0 {
+		return false
+	}
+	idx, err := consensus.MainnetScheduleSlotIndex(raw, p.ParentMS, h.Timestamp, p.Optimized, p.AfterMaintenance)
+	if err != nil || idx < 0 || (idx+1)*21 > len(raw) {
+		return false
+	}
+	updated := bytes.Clone(raw)
+	existingIdx := -1
+	for i := 0; i < len(updated); i += 21 {
+		if bytes.Equal(updated[i:i+21], h.WitnessAddress) {
+			existingIdx = i / 21
+			break
+		}
+	}
+	oldAddr := bytes.Clone(updated[idx*21 : (idx+1)*21])
+	if existingIdx >= 0 {
+		copy(updated[idx*21:(idx+1)*21], h.WitnessAddress)
+		copy(updated[existingIdx*21:(existingIdx+1)*21], oldAddr)
+	} else {
+		copy(updated[idx*21:(idx+1)*21], h.WitnessAddress)
+		if oldW, err := m.state.Witnesses.Get(oldAddr); err == nil && oldW.IsJobs {
+			oldW.IsJobs = false
+			_ = m.state.Witnesses.Put(oldW)
+		}
+		if newW, err := m.state.Witnesses.Get(h.WitnessAddress); err == nil && !newW.IsJobs {
+			newW.IsJobs = true
+			_ = m.state.Witnesses.Put(newW)
+		}
+	}
+	return m.db.Put([]byte(activeScheduleKey), updated) == nil
+}
+
 // On an imported Nile branch compare the actual VM outcome before the
 // session, its fee debits and the journal can be accepted. A matching
 // REVERT or OUT_OF_ENERGY still pays its independently computed bill.

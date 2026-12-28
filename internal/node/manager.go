@@ -1711,7 +1711,11 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 		}
 		if checkSchedule {
 			if err := m.checkNativeSchedule(hdr, inclusion); err != nil {
-				return fmt.Errorf("block %d: %w", blk.Number, err)
+				if nileSlots && m.nileWarnVMMismatch && m.reconcileNilePreFixScheduleSlot(hdr, inclusion) {
+					slog.Warn("nile: reconciled pre-fix witness schedule slot (continuing)", "block", hdr.Number, "witness", fmt.Sprintf("%x", hdr.WitnessAddress), "err", err)
+				} else {
+					return fmt.Errorf("block %d: %w", blk.Number, err)
+				}
 			}
 		}
 	}

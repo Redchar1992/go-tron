@@ -12,8 +12,16 @@ func MainnetScheduledWitness(raw []byte, parentMS, childMS int64, optimized, aft
 	return plan.producer, err
 }
 
+// MainnetScheduleSlotIndex returns the 0-based active-witness index assigned to
+// childMS after parentMS under the exact same DPoS slot calculation as MainnetScheduledWitness.
+func MainnetScheduleSlotIndex(raw []byte, parentMS, childMS int64, optimized, afterMaintenance bool) (int, error) {
+	plan, err := mainnetSchedule(raw, parentMS, childMS, optimized, afterMaintenance)
+	return plan.index, err
+}
+
 type schedulePlan struct {
 	parent, slot int64
+	index        int
 	producer     []byte
 }
 
@@ -55,5 +63,5 @@ func mainnetSchedule(raw []byte, parentMS, childMS int64, optimized, afterMainte
 	if index < 0 {
 		return schedulePlan{}, fmt.Errorf("negative native witness index")
 	}
-	return schedulePlan{parent, slot, raw[21*index : 21*(index+1)]}, nil
+	return schedulePlan{parent, slot, index, raw[21*index : 21*(index+1)]}, nil
 }
