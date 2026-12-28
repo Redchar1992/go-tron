@@ -61,7 +61,16 @@ var (
 	propLatestExchangeNum           = []byte("LATEST_EXCHANGE_NUM")
 	propExchangeCreateFee           = []byte("EXCHANGE_CREATE_FEE")
 	propExchangeBalanceLimit        = []byte("EXCHANGE_BALANCE_LIMIT")
+	propAllowMarketTransaction      = []byte("ALLOW_MARKET_TRANSACTION")
+	propMarketSellFee               = []byte("MARKET_SELL_FEE")
+	propMarketCancelFee             = []byte("MARKET_CANCEL_FEE")
+	propMarketQuantityLimit         = []byte("MARKET_QUANTITY_LIMIT")
+	propAllowBlackHoleOptimization  = []byte("ALLOW_BLACKHOLE_OPTIMIZATION")
+	propBurnTrxAmount               = []byte("BURN_TRX_AMOUNT")
 )
+
+// DefaultMarketQuantityLimit is java-tron's default max order quantity for MarketSellAssetContract (10^15).
+const DefaultMarketQuantityLimit int64 = 1_000_000_000_000_000
 
 // DefaultExchangeCreateFee is java-tron's default ExchangeCreateContract fee (1024 TRX in sun).
 const DefaultExchangeCreateFee int64 = 1_024_000_000
@@ -312,6 +321,80 @@ func (s *PropertyStore) AllowTvmConstantinople() (bool, error) {
 func (s *PropertyStore) AllowTvmSolidity059() (bool, error) {
 	v, err := s.getOr(propAllowTvmSolidity059, 0)
 	return v == 1, err
+}
+
+// AllowMarketTransaction reports ALLOW_MARKET_TRANSACTION == 1 (proposal #44).
+func (s *PropertyStore) AllowMarketTransaction() (bool, error) {
+	v, err := s.getOr(propAllowMarketTransaction, 0)
+	return v == 1, err
+}
+
+// MarketSellFee returns MARKET_SELL_FEE (proposal #45; default 0).
+func (s *PropertyStore) MarketSellFee() (int64, error) {
+	return s.getOr(propMarketSellFee, 0)
+}
+
+// MarketCancelFee returns MARKET_CANCEL_FEE (proposal #46; default 0).
+func (s *PropertyStore) MarketCancelFee() (int64, error) {
+	return s.getOr(propMarketCancelFee, 0)
+}
+
+// MarketQuantityLimit returns MARKET_QUANTITY_LIMIT (default 10^15).
+func (s *PropertyStore) MarketQuantityLimit() (int64, error) {
+	return s.getOr(propMarketQuantityLimit, DefaultMarketQuantityLimit)
+}
+
+// SupportBlackHoleOptimization reports ALLOW_BLACKHOLE_OPTIMIZATION == 1 (proposal #49).
+func (s *PropertyStore) SupportBlackHoleOptimization() (bool, error) {
+	v, err := s.getOr(propAllowBlackHoleOptimization, 0)
+	return v == 1, err
+}
+
+// BurnTrx adds amount (sun) to BURN_TRX_AMOUNT when blackhole optimization is active.
+func (s *PropertyStore) BurnTrx(amount int64) error {
+	if amount == 0 {
+		return nil
+	}
+	cur, err := s.getOr(propBurnTrxAmount, 0)
+	if err != nil {
+		return err
+	}
+	return s.PutInt64(propBurnTrxAmount, cur+amount)
+}
+
+// AppendPriceHistory appends ",<expirationTime>:<value>" to a string price-history
+// property (ENERGY_PRICE_HISTORY, BANDWIDTH_PRICE_HISTORY, MEMO_FEE_HISTORY) matching
+// java-tron ProposalService.
+func (s *PropertyStore) AppendPriceHistory(key []byte, expirationTime, value int64) error {
+	cur, err := s.db.Get(nsKey(propertyPrefix, key))
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return err
+	}
+	entry := fmt.Sprintf("%d:%d", expirationTime, value)
+	var next string
+	if len(cur) > 0 {
+		next = string(cur) + "," + entry
+	} else {
+		next = "0:0," + entry
+	}
+	return s.db.Put(nsKey(propertyPrefix, key), []byte(next))
+}
+
+// EnableNewRewardAlgorithmEffectiveCycle mirrors java-tron DynamicPropertiesStore.saveNewRewardAlgorithmEffectiveCycle():
+// if NEW_REWARD_ALGORITHM_EFFECTIVE_CYCLE is still disabled (MaxInt64), sets it to currentCycle + 1.
+func (s *PropertyStore) EnableNewRewardAlgorithmEffectiveCycle() error {
+	eff, err := s.getOr(propNewRewardAlgoEffectiveCycle, NewRewardAlgoDisabled)
+	if err != nil {
+		return err
+	}
+	if eff != NewRewardAlgoDisabled {
+		return nil
+	}
+	cur, err := s.CurrentCycleNumber()
+	if err != nil {
+		return err
+	}
+	return s.SaveNewRewardAlgorithmEffectiveCycle(cur + 1)
 }
 
 // MinFrozenTime / MaxFrozenTime are the V1 freeze duration bounds in days

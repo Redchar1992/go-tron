@@ -104,6 +104,8 @@ var registry = map[core.Transaction_Contract_ContractType]Actuator{
 	core.Transaction_Contract_ExchangeInjectContract:          exchangeInjectActuator{},
 	core.Transaction_Contract_ExchangeWithdrawContract:        exchangeWithdrawActuator{},
 	core.Transaction_Contract_ExchangeTransactionContract:     exchangeTransactionActuator{},
+	core.Transaction_Contract_MarketSellAssetContract:         marketSellAssetActuator{},
+	core.Transaction_Contract_MarketCancelOrderContract:       marketCancelOrderActuator{},
 }
 
 // ApplyResult is the outcome of applying one transaction: the count of unhandled

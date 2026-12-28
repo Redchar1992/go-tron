@@ -17,10 +17,24 @@ import (
 	"sync"
 
 	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/syndtr/goleveldb/leveldb/comparer"
 	"github.com/syndtr/goleveldb/leveldb/journal"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 	"github.com/syndtr/goleveldb/leveldb/storage"
+
+	"github.com/Redchar1992/go-tron/internal/state"
 )
+
+// marketOrderPriceComparer matches java-tron MarketOrderPriceComparatorForLevelDB
+// so goleveldb can open a native market_pair_price_to_order LevelDB store read-only.
+type marketOrderPriceComparer struct{}
+
+func (marketOrderPriceComparer) Name() string               { return "MarketOrderPriceComparator" }
+func (marketOrderPriceComparer) Compare(a, b []byte) int    { return state.MarketComparePriceKey(a, b) }
+func (marketOrderPriceComparer) Separator(dst, a, b []byte) []byte { return dst }
+func (marketOrderPriceComparer) Successor(dst, b []byte) []byte    { return dst }
+
+var _ comparer.Comparer = marketOrderPriceComparer{}
 
 // goleveldb.OpenFile can create LOCK even in ReadOnly mode. Use a genuinely
 // read-only file surface: no file creation, recovery, compaction or log writes.
@@ -552,7 +566,11 @@ func (s *tables) open(name string) (*leveldb.DB, error) {
 			return nil, fmt.Errorf("%s: missing ENGINE declaration", name)
 		}
 	}
-	h, e := leveldb.Open(f, &opt.Options{ReadOnly: true, ErrorIfMissing: true, Strict: opt.StrictAll, BlockCacheCapacity: 1 << 20, OpenFilesCacheCapacity: 16})
+	openOpts := &opt.Options{ReadOnly: true, ErrorIfMissing: true, Strict: opt.StrictAll, BlockCacheCapacity: 1 << 20, OpenFilesCacheCapacity: 16}
+	if name == "market_pair_price_to_order" {
+		openOpts.Comparer = marketOrderPriceComparer{}
+	}
+	h, e := leveldb.Open(f, openOpts)
 	if e != nil {
 		return nil, fmt.Errorf("open LevelDB %s read-only: %w", name, e)
 	}
