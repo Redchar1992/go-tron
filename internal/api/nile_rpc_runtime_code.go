@@ -63,7 +63,7 @@ func (s *Server) rpcRuntimeCode(b Backend, revision uint64, params []json.RawMes
 	if !bytes.Equal(headID[:], id) {
 		return nil, errRPCBlockHeader
 	}
-	if err := checkNileHeaderAnchor(header, id); err != nil {
+	if err := checkHeaderAnchor(header, id, identity.GenesisID); err != nil {
 		return nil, err
 	}
 	if resolved != target {

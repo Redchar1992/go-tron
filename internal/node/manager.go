@@ -46,6 +46,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/khaos"
 	"github.com/Redchar1992/go-tron/internal/merkle"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/resource"
 	"github.com/Redchar1992/go-tron/internal/state"
 )
 
@@ -2401,6 +2402,78 @@ func (m *Manager) reconcileNilePreFixBalanceDrift(tx *core.Transaction, err erro
 			return false
 		}
 		acct.Balance = c.GetAmount()
+		return m.state.Accounts.Put(acct) == nil
+	case core.Transaction_Contract_DelegateResourceContract:
+		// Reconcile stale energy/bandwidth usage left over from pre-fix TVM
+		// rental-wash transactions flushed before Stake 2.0 precompiles landed.
+		// Never inflates frozenV2 stake: only lowers stale usage when own frozenV2
+		// already covers the on-chain SUCCESS delegateBalance.
+		if !strings.Contains(msg, "exceeds the owner's frozenV2 available for delegate") {
+			return false
+		}
+		var c core.DelegateResourceContract
+		if contracts[0].GetParameter().UnmarshalTo(&c) != nil || c.GetBalance() <= 0 {
+			return false
+		}
+		acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+		if gerr != nil {
+			return false
+		}
+		res := c.GetResource()
+		var own int64
+		for _, f := range acct.GetFrozenV2() {
+			if f.GetType() == res {
+				own += f.GetAmount()
+			}
+		}
+		if own < c.GetBalance() {
+			return false
+		}
+		now, nerr := m.state.Properties.LatestBlockHeaderTimestamp()
+		epoch, eerr := m.state.Properties.ResourceGenesisTimestamp()
+		if nerr != nil || eerr != nil || now < epoch {
+			return false
+		}
+		slot := resource.HeadSlot(now, epoch)
+		var limit, weight, nonOwn int64
+		if res == core.ResourceCode_ENERGY {
+			limit, nerr = m.state.Properties.TotalEnergyCurrentLimit()
+			weight, eerr = m.state.Properties.TotalEnergyWeight()
+			ar := acct.GetAccountResource()
+			nonOwn = ar.GetFrozenBalanceForEnergy().GetFrozenBalance() +
+				ar.GetAcquiredDelegatedFrozenBalanceForEnergy() +
+				ar.GetAcquiredDelegatedFrozenV2BalanceForEnergy()
+		} else if res == core.ResourceCode_BANDWIDTH {
+			limit, nerr = m.state.Properties.TotalNetLimit()
+			weight, eerr = m.state.Properties.TotalNetWeight()
+			nonOwn = bandwidth.FrozenBandwidth(acct) - own
+		} else {
+			return false
+		}
+		if nerr != nil || eerr != nil || limit <= 0 || weight <= 0 {
+			return false
+		}
+		maxUsedPrincipal := own - c.GetBalance() + nonOwn
+		if maxUsedPrincipal < 0 {
+			maxUsedPrincipal = 0
+		}
+		maxUsage := int64(float64(maxUsedPrincipal) * (float64(limit) / (float64(weight) * 1_000_000)))
+		if maxUsage < 0 {
+			maxUsage = 0
+		}
+		for maxUsage > 0 && resource.DelegationUsedPrincipal(maxUsage, weight, limit) > maxUsedPrincipal {
+			maxUsage--
+		}
+		if res == core.ResourceCode_ENERGY {
+			if acct.AccountResource == nil {
+				acct.AccountResource = &core.Account_AccountResource{}
+			}
+			acct.AccountResource.EnergyUsage = maxUsage
+			acct.AccountResource.LatestConsumeTimeForEnergy = slot
+		} else {
+			acct.NetUsage = maxUsage
+			acct.LatestConsumeTime = slot
+		}
 		return m.state.Accounts.Put(acct) == nil
 	default:
 		return false

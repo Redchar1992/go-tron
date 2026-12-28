@@ -22,6 +22,24 @@ func DelegationUsedPrincipal(usage, weight, limit int64) int64 {
 	return resourceLong(float64(usage*trxPrecision) * (float64(weight) / float64(limit)))
 }
 
+// TVMUsageBalance mirrors RepositoryImpl.getAccount{Energy,Net}UsageBalanceAndRestoreSeconds:
+// (long)((double)newUsage * totalWeight / totalLimit * TRX_PRECISION).
+func TVMUsageBalance(usage, weight, limit int64) int64 {
+	if usage <= 0 {
+		return 0
+	}
+	return resourceLong(float64(usage) * float64(weight) / float64(limit) * float64(trxPrecision))
+}
+
+// TVMCheckUnDelegateClean mirrors FreezeV2Util.checkUndelegateResource's clean split:
+// (long)(amount * ((double)(resourceLimit - usedBalance) / resourceLimit)).
+func TVMCheckUnDelegateClean(amount, resourceLimit, usedBalance int64) int64 {
+	if amount <= 0 || resourceLimit <= usedBalance {
+		return 0
+	}
+	return resourceLong(float64(amount) * (float64(resourceLimit-usedBalance) / float64(resourceLimit)))
+}
+
 // RecalledUsage transfers only the smaller of the recalled stake's entire
 // resource limit and its share of receiver usage. frozen includes ALL four
 // eligible kinds of receiver stake, before subtracting the principal.

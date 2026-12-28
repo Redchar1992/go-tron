@@ -115,7 +115,7 @@ func (s *Server) readNileSolidBlock(ctx context.Context, requested int64) (*apiP
 	if genesis == ([block.HashLen]byte{}) || solid == nil {
 		return nil, errNileSolidUnavailable
 	}
-	if hex.EncodeToString(genesis[:]) != identity.GenesisID || !nileSolidHeaderMatches(solid, solidID) {
+	if hex.EncodeToString(genesis[:]) != identity.GenesisID || !solidHeaderMatches(solid, solidID, identity.GenesisID) {
 		return nil, errNileSolidConflict
 	}
 
@@ -130,7 +130,7 @@ func (s *Server) readNileSolidBlock(ctx context.Context, requested int64) (*apiP
 	if raw == nil {
 		return nil, errNileSolidUnavailable
 	}
-	if raw.GetNumber() != height || !nileSolidHeaderMatches(raw, targetID) {
+	if raw.GetNumber() != height || !solidHeaderMatches(raw, targetID, identity.GenesisID) {
 		return nil, errNileSolidConflict
 	}
 	if height < solid.GetNumber() && raw.GetTimestamp() >= solid.GetTimestamp() {
@@ -157,7 +157,7 @@ func (s *Server) readNileSolidBlock(ctx context.Context, requested int64) (*apiP
 	return reply, err
 }
 
-func nileSolidHeaderMatches(raw *core.BlockHeaderRaw, reported [block.HashLen]byte) bool {
+func solidHeaderMatches(raw *core.BlockHeaderRaw, reported [block.HashLen]byte, genesisID string) bool {
 	id, err := checkedNileHeaderID(raw)
-	return err == nil && bytes.Equal(id, reported[:]) && checkNileHeaderAnchor(raw, id) == nil
+	return err == nil && bytes.Equal(id, reported[:]) && checkHeaderAnchor(raw, id, genesisID) == nil
 }

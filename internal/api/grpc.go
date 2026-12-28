@@ -113,14 +113,21 @@ func (s *walletGRPCServer) allowsLegacySolidityReads() bool {
 		return false
 	}
 	cfg := s.api.cfg
-	if strings.EqualFold(strings.TrimSpace(cfg.Network), "nile") ||
-		strings.EqualFold(strings.TrimSpace(cfg.ChainID), config.NileChainID) ||
+	net := strings.TrimSpace(cfg.Network)
+	chainID := strings.TrimSpace(cfg.ChainID)
+	if strings.EqualFold(net, "nile") ||
+		strings.EqualFold(net, "mainnet") ||
+		strings.EqualFold(chainID, config.NileChainID) ||
+		strings.EqualFold(chainID, config.MainnetChainID) ||
 		cfg.Net.P2PVersion == config.NileP2PVersion {
 		return false
 	}
 	if cfg.Genesis != nil {
-		if id, err := cfg.Genesis.BlockID(); err == nil && hex.EncodeToString(id) == config.NileGenesisID {
-			return false
+		if id, err := cfg.Genesis.BlockID(); err == nil {
+			hexID := hex.EncodeToString(id)
+			if hexID == config.NileGenesisID || hexID == config.MainnetGenesisID {
+				return false
+			}
 		}
 	}
 	return true

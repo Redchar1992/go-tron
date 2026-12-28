@@ -10,6 +10,8 @@ import (
 
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/resource"
+	"github.com/Redchar1992/go-tron/internal/state"
 	"github.com/Redchar1992/go-tron/internal/tvm"
 )
 
@@ -51,42 +53,260 @@ func (s *vmExecutionState) TVMFreezeV2() (bool, error) {
 
 // Combine the committed capsule with account changes in this transaction.
 // Preserve read failures even if a contract catches the failed call.
-func (s *vmExecutionState) TVMResourceBalance(addr []byte, resource byte, query tvm.ResourceQuery) (int64, error) {
-	a, err := s.st.Accounts.Get(addr)
-	if errors.Is(err, db.ErrNotFound) && s.provider == nil {
-		return 0, nil
-	}
-	if err == nil && !bytes.Equal(a.GetAddress(), addr) {
-		err = errors.New("mismatched account address")
-	}
+func (s *vmExecutionState) TVMResourceBalance(addr []byte, res byte, query tvm.ResourceQuery) (int64, error) {
+	var out int64
+	err := s.withStagedStake2(func(st *state.State) error {
+		a, err := st.Accounts.Get(addr)
+		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
+			return nil
+		}
+		if err == nil && !bytes.Equal(a.GetAddress(), addr) {
+			err = errors.New("mismatched account address")
+		}
+		if err != nil {
+			return s.failInput("resource balance", err)
+		}
+		kind := core.ResourceCode(res)
+		switch query {
+		case tvm.UnfreezableBalanceV2:
+			out = frozenV2Amount(a, kind)
+		case tvm.TotalResource:
+			out = eligibleStake(a, kind)
+		case tvm.TotalDelegatedResource:
+			v1 := a.GetDelegatedFrozenBalanceForBandwidth()
+			if kind == core.ResourceCode_ENERGY {
+				v1 = a.GetAccountResource().GetDelegatedFrozenBalanceForEnergy()
+			}
+			out = v1 + delegatedOutV2(a, kind)
+		case tvm.TotalAcquiredResource:
+			v1 := a.GetAcquiredDelegatedFrozenBalanceForBandwidth()
+			if kind == core.ResourceCode_ENERGY {
+				v1 = acquiredDelegatedEnergy(a)
+			}
+			out = v1 + acquiredDelegatedV2(a, kind)
+		default:
+			return s.failInput("resource balance", fmt.Errorf("unrecognized query %x", query))
+		}
+		return nil
+	})
+	return out, err
+}
+
+// TVMChainParameter implements precompile 0x0100000b (ChainParameterEnum).
+func (s *vmExecutionState) TVMChainParameter(code int64) (int64, error) {
+	var out int64
+	err := s.withStagedStake2(func(st *state.State) error {
+		var err error
+		switch code {
+		case 1:
+			out, err = st.Properties.TotalNetLimit()
+		case 2:
+			out, err = st.Properties.TotalNetWeight()
+		case 3:
+			out, err = st.Properties.TotalEnergyCurrentLimit()
+		case 4:
+			out, err = st.Properties.TotalEnergyWeight()
+		case 5:
+			out, err = st.Properties.UnfreezeDelayDays()
+		default:
+			out = 0
+		}
+		if err != nil {
+			return s.failInput("chain parameter", err)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// TVMAvailableUnfreezeV2Size implements precompile 0x0100000c.
+func (s *vmExecutionState) TVMAvailableUnfreezeV2Size(addr []byte) (int64, error) {
+	var out int64
+	err := s.withStagedStake2(func(st *state.State) error {
+		a, err := st.Accounts.Get(addr)
+		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
+			return nil
+		}
+		if err != nil {
+			return s.failInput("available unfreeze v2 size", err)
+		}
+		now, err := st.Properties.LatestBlockHeaderTimestamp()
+		if err != nil {
+			return s.failInput("available unfreeze v2 size", err)
+		}
+		var count int64
+		for _, u := range a.GetUnfrozenV2() {
+			if u.GetUnfreezeExpireTime() > now {
+				count++
+			}
+		}
+		out = max(int64(0), unfreezeMaxTimes-count)
+		return nil
+	})
+	return out, err
+}
+
+// TVMExpireUnfreezeBalanceV2 implements precompile 0x0100000e.
+func (s *vmExecutionState) TVMExpireUnfreezeBalanceV2(addr []byte, timeMs int64) (int64, error) {
+	var out int64
+	err := s.withStagedStake2(func(st *state.State) error {
+		a, err := st.Accounts.Get(addr)
+		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
+			return nil
+		}
+		if err != nil {
+			return s.failInput("expire unfreeze balance v2", err)
+		}
+		for _, u := range a.GetUnfrozenV2() {
+			if u.GetUnfreezeExpireTime() <= timeMs {
+				out += u.GetUnfreezeAmount()
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// tvmAccountUsageAndRestore mirrors RepositoryImpl.getAccount{Net,Energy}UsageBalanceAndRestoreSeconds.
+func tvmAccountUsageAndRestore(st *state.State, a *core.Account, kind core.ResourceCode) (usageBalance, restoreSec int64, err error) {
+	now, err := st.Properties.LatestBlockHeaderTimestamp()
 	if err != nil {
-		return 0, s.failInput("resource balance", err)
+		return 0, 0, err
 	}
-	kind := core.ResourceCode(resource)
-	if pending := s.dirty[string(addr)]; pending != nil && validV2Resource(kind) && pending.frozenV2[kind] != 0 {
-		// AccountStore returns a detached capsule. Expose writes from earlier
-		// successful frames to queries without publishing to the block session.
-		addFrozenV2(a, kind, pending.frozenV2[kind])
+	m, err := meterAt(st, kind, now)
+	if err != nil {
+		return 0, 0, err
 	}
-	switch query {
-	case tvm.UnfreezableBalanceV2:
-		return frozenV2Amount(a, kind), nil
-	case tvm.TotalResource:
-		return eligibleStake(a, kind), nil
-	case tvm.TotalDelegatedResource:
-		v1 := a.GetDelegatedFrozenBalanceForBandwidth()
-		if kind == core.ResourceCode_ENERGY {
-			v1 = a.GetAccountResource().GetDelegatedFrozenBalanceForEnergy()
+	w := delegationWindow(a, kind)
+	winSlots := resource.DecodedWindowSlots(w.RawSize, w.Optimized)
+	if m.slot >= w.LastSlot+winSlots {
+		return 0, 0, nil
+	}
+	restoreSlots := w.LastSlot + winSlots - m.slot
+	recovered := resource.IncreaseUsage(w.Usage, 0, w.LastSlot, m.slot, winSlots)
+	bal := resource.TVMUsageBalance(recovered, m.weight, m.limit)
+	return bal, restoreSlots * resource.BlockProducedIntervalMs / 1000, nil
+}
+
+// TVMDelegatableResource implements precompile 0x0100000f (FreezeV2Util.queryDelegatableResource).
+func (s *vmExecutionState) TVMDelegatableResource(addr []byte, res byte) (int64, error) {
+	var out int64
+	err := s.withStagedStake2(func(st *state.State) error {
+		a, err := st.Accounts.Get(addr)
+		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
+			return nil
 		}
-		return v1 + delegatedOutV2(a, kind), nil
-	case tvm.TotalAcquiredResource:
-		v1 := a.GetAcquiredDelegatedFrozenBalanceForBandwidth()
-		if kind == core.ResourceCode_ENERGY {
-			v1 = acquiredDelegatedEnergy(a)
+		if err != nil {
+			return s.failInput("delegatable resource", err)
 		}
-		return v1 + acquiredDelegatedV2(a, kind), nil
+		kind := core.ResourceCode(res)
+		if !validV2Resource(kind) {
+			return nil
+		}
+		own := frozenV2Amount(a, kind)
+		usageBal, _, err := tvmAccountUsageAndRestore(st, a, kind)
+		if err != nil {
+			return s.failInput("delegatable resource", err)
+		}
+		if usageBal <= 0 {
+			out = own
+			return nil
+		}
+		v2Usage := max(int64(0), usageBal-(eligibleStake(a, kind)-own))
+		out = max(int64(0), own-v2Usage)
+		return nil
+	})
+	return out, err
+}
+
+// TVMResourceV2 implements precompile 0x01000010 (FreezeV2Util.queryResourceV2).
+func (s *vmExecutionState) TVMResourceV2(target, from []byte, res byte) (int64, error) {
+	if bytes.Equal(from, target) {
+		return s.TVMResourceBalance(from, res, tvm.UnfreezableBalanceV2)
 	}
-	return 0, s.failInput("resource balance", fmt.Errorf("unrecognized query %x", query))
+	var out int64
+	err := s.withStagedStake2(func(st *state.State) error {
+		kind := core.ResourceCode(res)
+		if !validV2Resource(kind) {
+			return nil
+		}
+		open, err := delegationRecord(st, from, target, false)
+		if err != nil {
+			return s.failInput("resource v2", err)
+		}
+		locked, err := delegationRecord(st, from, target, true)
+		if err != nil {
+			return s.failInput("resource v2", err)
+		}
+		if open != nil {
+			out += drBalance(open, kind)
+		}
+		if locked != nil {
+			out += drBalance(locked, kind)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// TVMCheckUnDelegateResource implements precompile 0x01000011 (FreezeV2Util.checkUndelegateResource).
+func (s *vmExecutionState) TVMCheckUnDelegateResource(target []byte, amount int64, res byte) (clean, used, restoreSec int64, err error) {
+	if amount <= 0 {
+		return 0, 0, 0, nil
+	}
+	err = s.withStagedStake2(func(st *state.State) error {
+		a, err := st.Accounts.Get(target)
+		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
+			return nil
+		}
+		if err != nil {
+			return s.failInput("check undelegate resource", err)
+		}
+		kind := core.ResourceCode(res)
+		if !validV2Resource(kind) {
+			return nil
+		}
+		usageBal, rSec, err := tvmAccountUsageAndRestore(st, a, kind)
+		if err != nil {
+			return s.failInput("check undelegate resource", err)
+		}
+		limit := eligibleStake(a, kind)
+		if amount > limit {
+			amount = limit
+		}
+		if limit <= usageBal {
+			clean, used, restoreSec = 0, amount, rSec
+			return nil
+		}
+		clean = resource.TVMCheckUnDelegateClean(amount, limit, usageBal)
+		used = amount - clean
+		restoreSec = rSec
+		return nil
+	})
+	return clean, used, restoreSec, err
+}
+
+// TVMResourceUsage implements precompile 0x01000012 (FreezeV2Util.queryFrozenBalanceUsage).
+func (s *vmExecutionState) TVMResourceUsage(addr []byte, res byte) (usageBalance, restoreSec int64, err error) {
+	err = s.withStagedStake2(func(st *state.State) error {
+		a, err := st.Accounts.Get(addr)
+		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
+			return nil
+		}
+		if err != nil {
+			return s.failInput("resource usage", err)
+		}
+		kind := core.ResourceCode(res)
+		if !validV2Resource(kind) {
+			return nil
+		}
+		usageBalance, restoreSec, err = tvmAccountUsageAndRestore(st, a, kind)
+		if err != nil {
+			return s.failInput("resource usage", err)
+		}
+		return nil
+	})
+	return usageBalance, restoreSec, err
 }
 
 func (s *vmExecutionState) TVMVoteEnabled() (bool, error) {

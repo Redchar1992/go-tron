@@ -48,21 +48,21 @@ func applyVMStake2Op(st *state.State, op vmStake2Op) error {
 	return nil
 }
 
-// stageStake2Op validates and simulates a TVM Stake 2.0 operation inside a temporary
-// revoking DB session that includes any prior staged frozenV2 / stake2Ops in this tx.
-// On validation failure it returns (false, 0, nil) matching java-tron TVM push(0) semantics.
-func (s *vmExecutionState) stageStake2Op(owner []byte, contract *core.Transaction_Contract) (bool, int64, error) {
-	if s.provider != nil {
-		return false, 0, nil
+func (s *vmExecutionState) hasPendingStake2() bool {
+	if len(s.stake2Ops) > 0 {
+		return true
 	}
-	act, ok := registry[contract.GetType()]
-	if !ok {
-		return false, 0, nil
+	for _, a := range s.dirty {
+		if a.frozenV2 != [2]int64{} {
+			return true
+		}
 	}
-	s.st.DB.BuildSession()
-	defer s.st.DB.Revoke()
+	return false
+}
 
-	// Replay any prior staged frozenV2 changes for dirty accounts into the scratch session.
+// replayStagedStake2 replays pending TVM frozenV2 and stake2Ops into the
+// caller's open scratch revoking session.
+func (s *vmExecutionState) replayStagedStake2() error {
 	for k, a := range s.dirty {
 		if a.frozenV2 == [2]int64{} {
 			continue
@@ -80,18 +80,51 @@ func (s *vmExecutionState) stageStake2Op(owner []byte, contract *core.Transactio
 			old := weightV2(acct, kind)
 			addFrozenV2(acct, kind, amt)
 			if err := addResourceWeight(s.st.Properties, kind, weightV2(acct, kind)-old); err != nil {
-				return false, 0, err
+				return err
 			}
 		}
 		if err := s.st.Accounts.Put(acct); err != nil {
-			return false, 0, err
+			return err
 		}
 	}
-	// Replay any prior staged stake2Ops in this tx.
 	for _, prev := range s.stake2Ops {
 		if err := applyVMStake2Op(s.st, prev); err != nil {
-			return false, 0, err
+			return err
 		}
+	}
+	return nil
+}
+
+// withStagedStake2 runs fn against a view of s.st that reflects any prior
+// staged TVM frozenV2 / stake2Ops in this transaction without mutating s.st.
+func (s *vmExecutionState) withStagedStake2(fn func(*state.State) error) error {
+	if !s.hasPendingStake2() {
+		return fn(s.st)
+	}
+	s.st.DB.BuildSession()
+	defer s.st.DB.Revoke()
+	if err := s.replayStagedStake2(); err != nil {
+		return err
+	}
+	return fn(s.st)
+}
+
+// stageStake2Op validates and simulates a TVM Stake 2.0 operation inside a temporary
+// revoking DB session that includes any prior staged frozenV2 / stake2Ops in this tx.
+// On validation failure it returns (false, 0, nil) matching java-tron TVM push(0) semantics.
+func (s *vmExecutionState) stageStake2Op(owner []byte, contract *core.Transaction_Contract) (bool, int64, error) {
+	if s.provider != nil {
+		return false, 0, nil
+	}
+	act, ok := registry[contract.GetType()]
+	if !ok {
+		return false, 0, nil
+	}
+	s.st.DB.BuildSession()
+	defer s.st.DB.Revoke()
+
+	if err := s.replayStagedStake2(); err != nil {
+		return false, 0, err
 	}
 
 	acctBefore, err := s.st.Accounts.Get(owner)

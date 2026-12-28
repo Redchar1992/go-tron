@@ -312,7 +312,7 @@ func (s *Server) readNileNowSnapshot(b Backend, revision uint64) (empty nileNowS
 	if err != nil {
 		return empty, true, err
 	}
-	if err := checkNileHeaderAnchor(raw, id); err != nil {
+	if err := s.checkHeaderAnchor(raw, id); err != nil {
 		return empty, true, err
 	}
 	if _, current := s.backendBinding(); current != revision {
@@ -366,14 +366,25 @@ func checkedNileHeaderID(raw *core.BlockHeaderRaw) ([]byte, error) {
 }
 
 // Only block zero and the immediate child of block zero have a locally
-// checkable relationship to the fixed Nile genesis.
-func checkNileHeaderAnchor(raw *core.BlockHeaderRaw, id []byte) error {
+// checkable relationship to the fixed network genesis.
+func checkHeaderAnchor(raw *core.BlockHeaderRaw, id []byte, genesisID string) error {
 	height := raw.GetNumber()
-	if (height == 0 && hex.EncodeToString(id) != config.NileGenesisID) ||
-		(height == 1 && hex.EncodeToString(raw.GetParentHash()) != config.NileGenesisID) {
+	if (height == 0 && hex.EncodeToString(id) != genesisID) ||
+		(height == 1 && hex.EncodeToString(raw.GetParentHash()) != genesisID) {
 		return errRPCIdentityMismatch
 	}
 	return nil
+}
+
+func (s *Server) expectedGenesisID() string {
+	if identity, err := s.rpcNetworkIdentity(); err == nil && identity != nil && identity.GenesisID != "" {
+		return identity.GenesisID
+	}
+	return config.NileGenesisID
+}
+
+func (s *Server) checkHeaderAnchor(raw *core.BlockHeaderRaw, id []byte) error {
+	return checkHeaderAnchor(raw, id, s.expectedGenesisID())
 }
 
 type blockNumberReader interface {
@@ -486,7 +497,7 @@ func (q walletBlockRead) checkResult(candidate *core.Block, err error, number in
 		return nil, walletBlockBadHeader
 	}
 	if (id == nil && number != raw.GetNumber()) || (id != nil && !bytes.Equal(id, computed)) ||
-		checkNileHeaderAnchor(raw, computed) != nil {
+		q.server.checkHeaderAnchor(raw, computed) != nil {
 		return nil, walletBlockConflict
 	}
 	return q.server.checkNileWalletBlockBody(candidate, q.revision)
@@ -692,7 +703,7 @@ func (q walletTransactionRead) get(id []byte) (*core.Transaction, *walletTransac
 		}
 		return nil, walletTxReadFailed
 	}
-	_, failure := checkNileTransactionLookup(tx, containing, id)
+	_, failure := q.server.checkNileTransactionLookup(tx, containing, id)
 	if _, current := q.server.backendBinding(); current != q.revision {
 		return nil, walletTxRebound
 	}
@@ -825,7 +836,7 @@ func (q walletReceiptRead) get(id []byte) (*core.TransactionInfo, *walletReceipt
 		}
 		return nil, &walletReceiptFailure{code, failure.message}
 	}
-	if failure := snapshot.checkHeader(); failure != nil {
+	if failure := snapshot.checkHeader(q.server.expectedGenesisID()); failure != nil {
 		code := http.StatusBadGateway
 		if failure == errRPCReceiptNoLocation {
 			code = http.StatusServiceUnavailable
@@ -1199,7 +1210,7 @@ func (s *Server) rpcNetworkIdentity() (*config.Identity, error) {
 	return id, nil
 }
 
-func verifyNileZero(h *core.BlockHeaderRaw) error {
+func verifyZeroForGenesis(h *core.BlockHeaderRaw, genesisID string) error {
 	if h == nil {
 		return errRPCIdentityNotReady
 	}
@@ -1210,46 +1221,50 @@ func verifyNileZero(h *core.BlockHeaderRaw) error {
 	if err != nil {
 		return errRPCIdentityLookup
 	}
-	if hex.EncodeToString(id) != config.NileGenesisID {
+	if hex.EncodeToString(id) != genesisID {
 		return errRPCIdentityMismatch
 	}
 	return nil
 }
 
-// nileRPCGenesis is only for a validated, explicitly bound Nile profile.
+func (s *Server) verifyZero(h *core.BlockHeaderRaw) error {
+	return verifyZeroForGenesis(h, s.expectedGenesisID())
+}
+
+// nileRPCGenesis is only for a validated, explicitly bound network profile.
 // Never borrow the head or a configured capsule as proof of the local
 // canonical height-zero lookup, or cache a proof across backend changes.
 func (s *Server) nileRPCGenesis(b Backend, revision uint64) (*core.Block, error) {
-	return s.readNileRPCGenesis(b, revision, checkNileBlockZero, checkNileIdentityHead)
+	return s.readNileRPCGenesis(b, revision, s.checkBlockZero, s.checkIdentityHead)
 }
 
-func checkNileIdentityHead(raw *core.BlockHeaderRaw) error {
+func (s *Server) checkIdentityHead(raw *core.BlockHeaderRaw) error {
 	id, err := checkedNileHeaderID(raw)
 	if err != nil {
 		return err
 	}
-	return checkNileHeaderAnchor(raw, id)
+	return s.checkHeaderAnchor(raw, id)
 }
 
-func checkNileBlockZero(raw *core.BlockHeaderRaw) error {
+func (s *Server) checkBlockZero(raw *core.BlockHeaderRaw) error {
 	if raw == nil {
 		return errRPCIdentityNotReady
 	}
 	if raw.GetNumber() != 0 {
 		return errRPCIdentityMismatch
 	}
-	return checkNileIdentityHead(raw)
+	return s.checkIdentityHead(raw)
 }
 
 // A by-hash genesis lookup already observes the head again before reading
 // canonical zero. Preserve the old zero check and reject a visible height-one
 // anchor conflict, without treating a higher head as ancestry evidence.
-func checkNileHashGenesisHead(raw *core.BlockHeaderRaw) error {
+func (s *Server) checkHashGenesisHead(raw *core.BlockHeaderRaw) error {
 	if raw.GetNumber() <= 0 {
-		return checkNileBlockZero(raw)
+		return s.checkBlockZero(raw)
 	}
 	if raw.GetNumber() == 1 {
-		return checkNileIdentityHead(raw)
+		return s.checkIdentityHead(raw)
 	}
 	return nil
 }
@@ -1322,7 +1337,7 @@ type nileHeightConstraint struct {
 
 // Save only what a numeric lookup can compare before asking the backend for
 // another block: it may reuse the head's decoded fields for the next result.
-func captureNileHeightConstraint(raw *core.BlockHeaderRaw, number int64) (nileHeightConstraint, error) {
+func (s *Server) captureHeightConstraint(raw *core.BlockHeaderRaw, number int64) (nileHeightConstraint, error) {
 	if raw.GetNumber() < number {
 		return nileHeightConstraint{}, nil
 	}
@@ -1334,7 +1349,7 @@ func captureNileHeightConstraint(raw *core.BlockHeaderRaw, number int64) (nileHe
 	if err != nil {
 		return nileHeightConstraint{}, err
 	}
-	if err := checkNileHeaderAnchor(raw, id); err != nil {
+	if err := s.checkHeaderAnchor(raw, id); err != nil {
 		return nileHeightConstraint{}, err
 	}
 	if raw.GetNumber() == number {
@@ -1369,8 +1384,13 @@ func (s *Server) nileRPCBlock(b Backend, revision uint64, number int64, wantID [
 // direct-parent IDs and the time order below the observed head, not wider ancestry.
 // project must detach its result before the independent identity read.
 func (s *Server) withNileRPCBlock(b Backend, revision uint64, number int64, wantID []byte, project func(*core.Block, string) (any, error)) (any, error) {
-	if _, err := s.rpcNetworkIdentity(); err != nil {
-		return nil, err
+	identity, idErr := s.rpcNetworkIdentity()
+	if idErr != nil {
+		return nil, idErr
+	}
+	genesisID := config.NileGenesisID
+	if identity != nil && identity.GenesisID != "" {
+		genesisID = identity.GenesisID
 	}
 	if number == 0 && wantID == nil {
 		zero, err := s.nileRPCGenesis(b, revision)
@@ -1378,7 +1398,7 @@ func (s *Server) withNileRPCBlock(b Backend, revision uint64, number int64, want
 			return nil, err
 		}
 		// nileRPCGenesis validated the returned capsule, including its full ID.
-		view, viewErr := project(zero, config.NileGenesisID)
+		view, viewErr := project(zero, genesisID)
 		if _, current := s.backendBinding(); current != revision {
 			return nil, errRPCIdentityRebound
 		}
@@ -1399,7 +1419,7 @@ func (s *Server) withNileRPCBlock(b Backend, revision uint64, number int64, want
 		return nil, errRPCBlockUnavailable
 	}
 	if headRaw.GetNumber() == 0 {
-		if err := checkNileBlockZero(headRaw); err != nil {
+		if err := s.checkBlockZero(headRaw); err != nil {
 			return nil, err
 		}
 	}
@@ -1409,14 +1429,14 @@ func (s *Server) withNileRPCBlock(b Backend, revision uint64, number int64, want
 	if wantID != nil && headRaw.GetNumber() == 1 {
 		// Reject a known source conflict before the exact-ID read can
 		// reuse the head buffer. This is not a height constraint on the target.
-		if err := checkNileIdentityHead(headRaw); err != nil {
+		if err := s.checkIdentityHead(headRaw); err != nil {
 			return nil, err
 		}
 	}
 	var constraint nileHeightConstraint
 	var headErr error
 	if wantID == nil && number > 0 {
-		constraint, headErr = captureNileHeightConstraint(headRaw, number)
+		constraint, headErr = s.captureHeightConstraint(headRaw, number)
 	}
 
 	var candidate *core.Block
@@ -1439,7 +1459,7 @@ func (s *Server) withNileRPCBlock(b Backend, revision uint64, number int64, want
 		return nil, err
 	}
 	idHex := hex.EncodeToString(id)
-	anchorErr := checkNileHeaderAnchor(raw, id)
+	anchorErr := s.checkHeaderAnchor(raw, id)
 	if raw.GetNumber() == 0 && anchorErr != nil {
 		return nil, anchorErr
 	}
@@ -1464,9 +1484,9 @@ func (s *Server) withNileRPCBlock(b Backend, revision uint64, number int64, want
 		// A tag or hash that resolves to zero still needs G44's canonical lookup.
 		var checkHead func(*core.BlockHeaderRaw) error
 		if wantID != nil {
-			checkHead = checkNileHashGenesisHead
+			checkHead = s.checkHashGenesisHead
 		}
-		if _, err := s.readNileRPCGenesis(b, revision, checkNileBlockZero, checkHead); err != nil {
+		if _, err := s.readNileRPCGenesis(b, revision, s.checkBlockZero, checkHead); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1478,7 +1498,7 @@ func (s *Server) withNileRPCBlock(b Backend, revision uint64, number int64, want
 			return nil, errRPCIdentityLookup
 		}
 		if root != nil {
-			if err := verifyNileZero(root.GetBlockHeader().GetRawData()); err != nil {
+			if err := s.verifyZero(root.GetBlockHeader().GetRawData()); err != nil {
 				return nil, err
 			}
 		}
@@ -1754,7 +1774,7 @@ func (s *Server) nileRPCEnergyPrice(b Backend, revision uint64, identity *config
 	if !bytes.Equal(headID[:], id) {
 		return nil, errRPCBlockHeader
 	}
-	if err := checkNileHeaderAnchor(header, id); err != nil {
+	if err := checkHeaderAnchor(header, id, identity.GenesisID); err != nil {
 		return nil, err
 	}
 	if _, current := s.backendBinding(); current != revision {
@@ -1835,7 +1855,7 @@ func (s *Server) readNileAccount(b Backend, revision uint64, addr []byte) (accou
 	if raw == nil || genesisID == ([block.HashLen]byte{}) {
 		return nil, nil, errRPCBalanceUnavailable
 	}
-	if hex.EncodeToString(genesisID[:]) != config.NileGenesisID {
+	if hex.EncodeToString(genesisID[:]) != s.expectedGenesisID() {
 		return nil, nil, errRPCIdentityMismatch
 	}
 	id, failure := checkedNileHeaderID(raw)
@@ -1845,7 +1865,7 @@ func (s *Server) readNileAccount(b Backend, revision uint64, addr []byte) (accou
 	if !bytes.Equal(id, headID[:]) {
 		return nil, nil, errRPCBlockHeader
 	}
-	if failure := checkNileHeaderAnchor(raw, id); failure != nil {
+	if failure := s.checkHeaderAnchor(raw, id); failure != nil {
 		return nil, nil, failure
 	}
 	// Only now may an account read error be interpreted as an account error,
@@ -2119,7 +2139,7 @@ func (s *Server) nileRPCTransaction(b Backend, revision uint64, wantID []byte) (
 		}
 		return nil, errRPCTxRead
 	}
-	location, failure := checkNileTransactionLookup(tx, containing, wantID)
+	location, failure := s.checkNileTransactionLookup(tx, containing, wantID)
 	if failure != nil {
 		return nil, failure
 	}
@@ -2150,7 +2170,7 @@ type nileTransactionLocation struct {
 
 // Check the transaction and its location against only the returned block.
 // Source checks (if any) belong to the calling API.
-func checkNileTransactionLookup(tx *core.Transaction, containing *core.Block, wantID []byte) (*nileTransactionLocation, *rpcIdentityError) {
+func (s *Server) checkNileTransactionLookup(tx *core.Transaction, containing *core.Block, wantID []byte) (*nileTransactionLocation, *rpcIdentityError) {
 	if tx == nil || containing == nil {
 		return nil, errRPCTxUnavailable
 	}
@@ -2159,7 +2179,7 @@ func checkNileTransactionLookup(tx *core.Transaction, containing *core.Block, wa
 	if err != nil {
 		return nil, errRPCBlockHeader
 	}
-	if checkNileHeaderAnchor(raw, blockID) != nil {
+	if s.checkHeaderAnchor(raw, blockID) != nil {
 		return nil, errRPCIdentityMismatch
 	}
 	marshal := proto.MarshalOptions{Deterministic: true}
@@ -2261,7 +2281,7 @@ func (s *Server) checkNileRPCTransactionSource(b Backend, revision uint64, locat
 		return errRPCBlockHeader
 	}
 	if head.GetNumber() == 0 {
-		if err := verifyNileZero(head); err != nil {
+		if err := s.verifyZero(head); err != nil {
 			return err
 		}
 	}
@@ -2285,7 +2305,7 @@ func (s *Server) checkNileRPCTransactionSource(b Backend, revision uint64, locat
 	// Present heights are nonnegative and already bounded by head, so
 	// subtraction is safe even at MaxInt64. Do not infer longer ancestry.
 	if location != nil && head.GetNumber()-height == 1 {
-		constraint, err := captureNileHeightConstraint(head, height)
+		constraint, err := s.captureHeightConstraint(head, height)
 		adjacentErr = err
 		if adjacentErr == nil {
 			adjacentErr = constraint.check(location.blockID, location.timestampMS)
@@ -2308,7 +2328,7 @@ func (s *Server) checkNileRPCTransactionSource(b Backend, revision uint64, locat
 			}
 		}
 		if zero != nil {
-			if err := verifyNileZero(zero.GetBlockHeader().GetRawData()); err != nil {
+			if err := s.verifyZero(zero.GetBlockHeader().GetRawData()); err != nil {
 				return err
 			}
 			return adjacentErr
@@ -2370,7 +2390,7 @@ func readNileReceiptSnapshot(reader transactionReader, id []byte) (nileReceiptSn
 	return nileReceiptSnapshot{info: info}, err
 }
 
-func (r nileReceiptSnapshot) checkHeader() error {
+func (r nileReceiptSnapshot) checkHeader(genesisID string) error {
 	if !r.withHeader {
 		return nil // Compatible info-only backends cannot attest to the header.
 	}
@@ -2381,7 +2401,7 @@ func (r nileReceiptSnapshot) checkHeader() error {
 	if err != nil {
 		return err
 	}
-	if err := checkNileHeaderAnchor(r.header, id); err != nil {
+	if err := checkHeaderAnchor(r.header, id, genesisID); err != nil {
 		return err
 	}
 	if r.info.GetBlockNumber() != r.header.GetNumber() || r.info.GetBlockTimeStamp() != r.header.GetTimestamp() {
@@ -2410,7 +2430,7 @@ func (s *Server) nileRPCTransactionReceipt(b Backend, revision uint64, id []byte
 	if _, current := s.backendBinding(); current != revision {
 		return nil, errRPCReceiptRebound
 	}
-	if err := snapshot.checkHeader(); err != nil {
+	if err := snapshot.checkHeader(s.expectedGenesisID()); err != nil {
 		return nil, err
 	}
 	outcome := "0x0"
