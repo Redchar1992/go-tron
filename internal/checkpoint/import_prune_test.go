@@ -191,3 +191,167 @@ func TestImportLevelDBToPebblePruneSourceTables(t *testing.T) {
 		t.Fatalf("unexpected imported storage-row: got=%x err=%v", got, err)
 	}
 }
+
+func TestImportDbLiteVerbatimAccountAndExcludedTmpStores(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "lite-src")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const tipNum int64 = 89189968
+	const splitNum int64 = tipNum - 65536 + 1 // DbLite.getSecondBlock == 89124433
+
+	emptyRoot, err := block.CalcTxTrieRoot(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := &core.Block{
+		BlockHeader: &core.BlockHeader{
+			RawData: &core.BlockHeaderRaw{Number: 0, Timestamp: 1529891469000, TxTrieRoot: emptyRoot},
+		},
+	}
+	genID, err := block.ID(gen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := make([]byte, 32)
+	binary.BigEndian.PutUint64(parentID[:8], uint64(tipNum-1))
+	parentID[31] = 0xaa
+	tip := &core.Block{
+		BlockHeader: &core.BlockHeader{
+			RawData: &core.BlockHeaderRaw{
+				Number:     tipNum,
+				ParentHash: parentID,
+				Timestamp:  1798244940000,
+				TxTrieRoot: emptyRoot,
+			},
+		},
+	}
+	tipID, err := block.ID(tip)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeStore := func(name string, kv map[string][]byte) {
+		h, err := leveldb.OpenFile(filepath.Join(dir, name), nil)
+		if err != nil {
+			t.Fatalf("open %s: %v", name, err)
+		}
+		for k, v := range kv {
+			if err := h.Put([]byte(k), v, nil); err != nil {
+				t.Fatalf("put %s: %v", name, err)
+			}
+		}
+		if err := h.Close(); err != nil {
+			t.Fatalf("close %s: %v", name, err)
+		}
+	}
+
+	encodeTmpKey := func(store string, key []byte) []byte {
+		out := make([]byte, 4+len(store)+len(key))
+		binary.BigEndian.PutUint32(out[:4], uint32(len(store)))
+		copy(out[4:], store)
+		copy(out[4+len(store):], key)
+		return out
+	}
+
+	genRaw, _ := (proto.MarshalOptions{Deterministic: true}).Marshal(gen)
+	tipRaw, _ := (proto.MarshalOptions{Deterministic: true}).Marshal(tip)
+	addr := append([]byte{0x41}, make([]byte, 20)...)
+	addr[20] = 0x77
+	// Verbatim account row as written by DbLite.recover(): AssetOptimized=true
+	// with inline AssetV2 delta (1005224 updated, 1000001 zeroed out).
+	accProto := &core.Account{
+		Address:        addr,
+		AssetOptimized: true,
+		AssetV2: map[string]int64{
+			"1005224": 87808367960,
+			"1000001": 0,
+		},
+	}
+	accRaw, _ := (proto.MarshalOptions{Deterministic: true}).Marshal(accProto)
+
+	writeStore("properties", map[string][]byte{
+		"latest_block_header_number":    be(tipNum),
+		"latest_block_header_hash":      tipID,
+		"latest_block_header_timestamp": be(tip.BlockHeader.RawData.Timestamp),
+		"ALLOW_ASSET_OPTIMIZATION":      be(1),
+	})
+	writeStore("block", map[string][]byte{
+		string(genID): genRaw,
+		string(tipID): tipRaw,
+	})
+	writeStore("block-index", map[string][]byte{
+		string(be(0)):      genID,
+		string(be(tipNum)): tipID,
+	})
+	writeStore("account", map[string][]byte{
+		string(addr): accRaw,
+	})
+	writeStore("account-asset", map[string][]byte{
+		string(append(append([]byte(nil), addr...), "1005224"...)): be(100), // stale, overridden by inline 87808367960
+		string(append(append([]byte(nil), addr...), "1000001"...)): be(500), // stale, deleted by inline 0
+		string(append(append([]byte(nil), addr...), "1000002"...)): be(999), // preserved from account-asset
+	})
+	// tmp contains the verbatim account plus excluded non-imported stores
+	// (section-bloom, tree-block-index, IncrementalMerkleTree, transactionRetStore).
+	writeStore("tmp", map[string][]byte{
+		string(encodeTmpKey("account", addr)):                       append([]byte{3}, accRaw...),
+		string(encodeTmpKey("section-bloom", []byte("b1"))):         append([]byte{3}, []byte("bloom")...),
+		string(encodeTmpKey("tree-block-index", []byte("t1"))):      append([]byte{3}, []byte("tree")...),
+		string(encodeTmpKey("IncrementalMerkleTree", []byte("m1"))): append([]byte{3}, []byte("zk")...),
+		string(encodeTmpKey("transactionRetStore", []byte("r1"))):   append([]byte{3}, []byte("ret")...),
+	})
+	if err := os.WriteFile(filepath.Join(dir, "info.properties"), []byte("split_block_num=89124433\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if splitNum != 89124433 {
+		t.Fatalf("unexpected splitNum %d", splitNum)
+	}
+
+	// Strict InspectLevelDBForGenesis must still reject missing section-bloom.
+	if _, err := InspectLevelDBForGenesis(dir, hex.EncodeToString(genID)); err == nil {
+		t.Fatal("expected strict InspectLevelDBForGenesis to reject missing section-bloom")
+	}
+
+	// ImportLevelDBToPebble must succeed and reconcile inline + split TRC10 balances.
+	outDir := filepath.Join(t.TempDir(), "lite-pebble")
+	rep, err := ImportLevelDBToPebble(ImportOptions{
+		SourceDir:       dir,
+		TargetDir:       outDir,
+		Network:         "mainnet",
+		ExpectedGenesis: hex.EncodeToString(genID),
+	})
+	if err != nil {
+		t.Fatalf("ImportLevelDBToPebble failed: %v", err)
+	}
+	if rep.Tip.Number != tipNum || rep.Tip.FlushedRows != 1 {
+		t.Fatalf("unexpected tip report: %+v", rep.Tip)
+	}
+
+	kv, err := db.OpenPebble(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kv.Close()
+	gotRaw, err := kv.Get(append([]byte("a/"), addr...))
+	if err != nil {
+		t.Fatalf("read imported account: %v", err)
+	}
+	var got core.Account
+	if err := proto.Unmarshal(gotRaw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.AssetOptimized {
+		t.Fatal("expected imported Pebble account to clear AssetOptimized")
+	}
+	if got.AssetV2["1005224"] != 87808367960 {
+		t.Fatalf("asset 1005224 = %d, want 87808367960", got.AssetV2["1005224"])
+	}
+	if got.AssetV2["1000002"] != 999 {
+		t.Fatalf("asset 1000002 = %d, want 999", got.AssetV2["1000002"])
+	}
+	if _, exists := got.AssetV2["1000001"]; exists {
+		t.Fatalf("expected zeroed asset 1000001 to be deleted, got %v", got.AssetV2)
+	}
+}

@@ -116,6 +116,15 @@ func ExcludableLevelDBTables() []string {
 	}
 }
 
+func isExcludableLevelDBTable(name string) bool {
+	for _, ex := range ExcludableLevelDBTables() {
+		if ex == name {
+			return true
+		}
+	}
+	return false
+}
+
 func pruneSourceTable(sourceDir, store string) error {
 	if sourceDir == "" || store == "" || store == "." || store == ".." ||
 		strings.ContainsAny(store, `/\`) || filepath.Base(store) != store {
@@ -194,7 +203,7 @@ func ImportLevelDBToPebble(opts ImportOptions) (*ImportReport, error) {
 		return nil, err
 	}
 
-	tip, err := InspectLevelDBForGenesis(opts.SourceDir, opts.ExpectedGenesis)
+	tip, err := inspectLevelDBForImport(opts.SourceDir, opts.ExpectedGenesis)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint import: verify source tip: %w", err)
 	}
@@ -535,6 +544,14 @@ func importAccounts(src *tables, w *importBatcher, assetOptimized bool, progress
 				ait.Release()
 				if aerr != nil {
 					return count, aerr
+				}
+				// Drop zero-balance TRC10 entries (e.g. inline spends merged
+				// verbatim from tmp by DbLite.recover) so Pebble matches
+				// AccountAssetStore's deletion semantics.
+				for id, bal := range acc.AssetV2 {
+					if bal == 0 {
+						delete(acc.AssetV2, id)
+					}
 				}
 				// Every split account-asset balance has now been merged inline
 				// into acc.AssetV2; clear AssetOptimized so the logical account

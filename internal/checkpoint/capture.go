@@ -36,6 +36,18 @@ func InspectLevelDB(path string) (tip NativeTip, err error) {
 // InspectLevelDBForGenesis reads and validates the persisted tip of an offline
 // java-tron LevelDB database pinned to expectedGenesis (64 lowercase hex chars).
 func InspectLevelDBForGenesis(path, expectedGenesis string) (tip NativeTip, err error) {
+	return inspectLevelDBForGenesis(path, expectedGenesis, false)
+}
+
+// inspectLevelDBForImport validates an offline snapshot before importing into
+// Pebble. It strictly verifies every store consumed by ImportLevelDBToPebble
+// while allowing explicitly excluded non-imported stores (such as section-bloom
+// or IncrementalMerkleTree omitted by streaming tar extraction) to be absent.
+func inspectLevelDBForImport(path, expectedGenesis string) (tip NativeTip, err error) {
+	return inspectLevelDBForGenesis(path, expectedGenesis, true)
+}
+
+func inspectLevelDBForGenesis(path, expectedGenesis string, allowMissingExcludable bool) (tip NativeTip, err error) {
 	gBytes, err := hex.DecodeString(expectedGenesis)
 	if err != nil || len(gBytes) != 32 || hex.EncodeToString(gBytes) != expectedGenesis {
 		return tip, fmt.Errorf("invalid expected genesis ID %q", expectedGenesis)
@@ -77,7 +89,7 @@ func InspectLevelDBForGenesis(path, expectedGenesis string) (tip NativeTip, err 
 	if a.Number > 0 && (len(parent) != 32 || block.NumberFromID(parent) != a.Number-1) {
 		return tip, errors.New("invalid parent reference in native tip")
 	}
-	n, err := s.t.verifyFlush(props, a.Number)
+	n, err := s.t.verifyFlushWithOptions(props, a.Number, allowMissingExcludable)
 	if err != nil {
 		return tip, err
 	}
@@ -94,20 +106,32 @@ func isLitePrunedHistoryStore(name string) bool {
 	return name == "transactionRetStore" || name == "transactionHistoryStore"
 }
 
+const liteRecentBlocks int64 = 65536
+
 func isLiteSplitSnapshot(root *os.Root, tipNumber int64) bool {
 	raw, err := root.ReadFile("info.properties")
 	if err != nil {
 		return false
 	}
-	want := strconv.FormatInt(tipNumber, 10)
+	// Legacy LiteFullNodeTool records split_block_num == tipNumber; modern
+	// java-tron DbLite.generateSnapshot writes the minimum retained block
+	// getSecondBlock(snapshotDir) == tipNumber - RECENT_BLKS + 1.
+	wantTip := strconv.FormatInt(tipNumber, 10)
+	wantMin := ""
+	if tipNumber >= liteRecentBlocks {
+		wantMin = strconv.FormatInt(tipNumber-liteRecentBlocks+1, 10)
+	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		k, v, ok := strings.Cut(line, "=")
-		if ok && strings.TrimSpace(k) == "split_block_num" && strings.TrimSpace(v) == want {
-			return true
+		if ok && strings.TrimSpace(k) == "split_block_num" {
+			val := strings.TrimSpace(v)
+			if val == wantTip || (wantMin != "" && val == wantMin) {
+				return true
+			}
 		}
 	}
 	return false
@@ -117,6 +141,10 @@ func isLiteSplitSnapshot(root *os.Root, tipNumber int64) bool {
 // snapshots into each store. A clean stop can leave that last batch in tmp.
 // Check it against the physical stores, not against an overlay of tmp itself.
 func (s *tables) verifyFlush(props *leveldb.DB, tipNumber int64) (int, error) {
+	return s.verifyFlushWithOptions(props, tipNumber, false)
+}
+
+func (s *tables) verifyFlushWithOptions(props *leveldb.DB, tipNumber int64, allowMissingExcludable bool) (int, error) {
 	if _, err := s.root.Stat("tmp"); errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	} else if err != nil {
@@ -150,13 +178,16 @@ func (s *tables) verifyFlush(props *leveldb.DB, tipNumber int64) (int, error) {
 		}
 		db, err := s.open(name)
 		if err != nil {
-			if liteSplit && isLitePrunedHistoryStore(name) && errors.Is(err, os.ErrNotExist) {
-				continue
+			if errors.Is(err, os.ErrNotExist) {
+				if (liteSplit && isLitePrunedHistoryStore(name)) ||
+					(allowMissingExcludable && isExcludableLevelDBTable(name)) {
+					continue
+				}
 			}
 			return 0, err
 		}
 		if name == "account" {
-			err = s.checkAccountFlush(props, db, key, v[1:], del)
+			err = s.checkAccountFlush(props, db, key, v[1:], del, liteSplit)
 		} else {
 			err = checkRow(db, key, v[1:], del)
 		}
@@ -184,7 +215,10 @@ func checkRow(db *leveldb.DB, key, value []byte, del bool) error {
 
 // SnapshotRoot.processAccount separates optimized TRC10 balances. A first
 // conversion or deletion replaces the entire prefix; later puts are deltas.
-func (s *tables) checkAccountFlush(props, accounts *leveldb.DB, key, value []byte, del bool) error {
+// Offline java-tron DbLite.recover writes tmp account values verbatim into the
+// account store without splitting AssetV2 into account-asset; importAccounts
+// reconciles those inline AssetV2 deltas ahead of account-asset rows.
+func (s *tables) checkAccountFlush(props, accounts *leveldb.DB, key, value []byte, del, liteSplit bool) error {
 	flag, err := props.Get([]byte("ALLOW_ASSET_OPTIMIZATION"), nil)
 	if err != nil || (!bytes.Equal(flag, be(0)) && !bytes.Equal(flag, be(1))) {
 		return errors.New("missing or invalid ALLOW_ASSET_OPTIMIZATION")
@@ -194,6 +228,18 @@ func (s *tables) checkAccountFlush(props, accounts *leveldb.DB, key, value []byt
 	}
 	if len(key) != 21 || key[0] != 0x41 {
 		return errors.New("invalid account key")
+	}
+	if liteSplit {
+		if del {
+			if err := checkRow(accounts, key, nil, true); err == nil {
+				return nil
+			}
+		} else if raw, err := accounts.Get(key, nil); err == nil && bytes.Equal(raw, value) {
+			var want core.Account
+			if proto.Unmarshal(value, &want) == nil && bytes.Equal(want.Address, key) {
+				return nil
+			}
+		}
 	}
 	var want core.Account
 	if del {
