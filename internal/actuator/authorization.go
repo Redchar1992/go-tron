@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
@@ -37,6 +40,52 @@ func CheckNileBlockPermissions(st *state.State, txs []*core.Transaction) (*Block
 	return checkBlockPermissions(st, txs, true)
 }
 
+type precomputedSig struct {
+	addr []byte
+	err  error
+}
+
+// recoverBlockSignatures precomputes stateless secp256k1 transaction signer
+// addresses across worker goroutines for larger blocks while keeping all state
+// reads and permission validation strictly serial and deterministic.
+func recoverBlockSignatures(txs []*core.Transaction, limit int64) [][]precomputedSig {
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 6 {
+		workers = 6
+	}
+	if workers < 2 || len(txs) < 8 {
+		return nil
+	}
+	out := make([][]precomputedSig, len(txs))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(txs) {
+					return
+				}
+				tx := txs[i]
+				if tx == nil || tx.GetRawData() == nil || len(tx.Signature) == 0 || int64(len(tx.Signature)) > limit {
+					continue
+				}
+				hash := TxID(tx)
+				row := make([]precomputedSig, len(tx.Signature))
+				for j, sig := range tx.Signature {
+					addr, err := crypto.RecoverTransactionAddress(hash, sig)
+					row[j] = precomputedSig{addr: addr, err: err}
+				}
+				out[i] = row
+			}
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
 func checkBlockPermissions(st *state.State, txs []*core.Transaction, nile bool) (*BlockPermissions, error) {
 	if len(txs) == 0 {
 		return &BlockPermissions{}, nil
@@ -52,6 +101,7 @@ func checkBlockPermissions(st *state.State, txs []*core.Transaction, nile bool) 
 	if err != nil {
 		return nil, err
 	}
+	precomputed := recoverBlockSignatures(txs, limit)
 	r := &BlockPermissions{TotalSignNum: limit, DuplicateByAddress: byAddress}
 	for i, tx := range txs {
 		var extra [][]byte
@@ -61,7 +111,11 @@ func checkBlockPermissions(st *state.State, txs []*core.Transaction, nile bool) 
 				return nil, fmt.Errorf("tx %d: permission: %w", i, err)
 			}
 		}
-		if err := checkParentPermission(st, tx, limit, byAddress, extra); err != nil {
+		var sigs []precomputedSig
+		if precomputed != nil {
+			sigs = precomputed[i]
+		}
+		if err := checkParentPermission(st, tx, limit, byAddress, extra, sigs); err != nil {
 			return nil, fmt.Errorf("tx %d: permission: %w", i, err)
 		}
 		r.Transactions++
@@ -77,7 +131,7 @@ func checkBlockPermissions(st *state.State, txs []*core.Transaction, nile bool) 
 	return r, nil
 }
 
-func checkParentPermission(st *state.State, tx *core.Transaction, limit int64, byAddress bool, extra [][]byte) error {
+func checkParentPermission(st *state.State, tx *core.Transaction, limit int64, byAddress bool, extra [][]byte, precomputed []precomputedSig) error {
 	count := len(tx.GetSignature()) + len(extra)
 	if len(tx.GetRawData().GetContract()) != 1 || count == 0 || int64(count) > limit {
 		return fmt.Errorf("expected one contract and 1..%d signatures", limit)
@@ -130,10 +184,10 @@ func checkParentPermission(st *state.State, tx *core.Transaction, limit int64, b
 			return fmt.Errorf("permission %d operations do not allow %v", id, c.Type)
 		}
 	}
-	return checkKeyWeights(tx, p, byAddress, extra)
+	return checkKeyWeights(tx, p, byAddress, extra, precomputed)
 }
 
-func checkKeyWeights(tx *core.Transaction, p *core.Permission, byAddress bool, extra [][]byte) error {
+func checkKeyWeights(tx *core.Transaction, p *core.Permission, byAddress bool, extra [][]byte, precomputed []precomputedSig) error {
 	count := len(tx.Signature) + len(extra)
 	if count > len(p.Keys) {
 		return errors.New("more signatures than permission keys")
@@ -142,14 +196,21 @@ func checkKeyWeights(tx *core.Transaction, p *core.Permission, byAddress bool, e
 		return errors.New("invalid permission threshold")
 	}
 	seen := make(map[string]bool, count)
-	hash := TxID(tx)
+	var hash []byte
 	var total int64
 	for i := 0; i < count; i++ {
 		var key, sig []byte
 		if i < len(tx.Signature) {
 			sig = tx.Signature[i]
 			var err error
-			key, err = crypto.RecoverTransactionAddress(hash, sig)
+			if i < len(precomputed) && (precomputed[i].addr != nil || precomputed[i].err != nil) {
+				key, err = precomputed[i].addr, precomputed[i].err
+			} else {
+				if hash == nil {
+					hash = TxID(tx)
+				}
+				key, err = crypto.RecoverTransactionAddress(hash, sig)
+			}
 			if err != nil {
 				return fmt.Errorf("signature %d: %w", i, err)
 			}

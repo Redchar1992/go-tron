@@ -22,6 +22,7 @@ import (
 
 const (
 	defaultNileBatchSize        = 50
+	defaultMainnetBatchSize     = 10
 	defaultNileMaxHeight        = int64(200_000_000)
 	defaultNileDialTimeout      = 4 * time.Second
 	defaultNileHandshakeTimeout = 10 * time.Second
@@ -123,7 +124,11 @@ func NewNileSyncClient(backend NileSyncBackend, cfg NileClientConfig, log *slog.
 		_, _ = rand.Read(cfg.LocalNodeID[:])
 	}
 	if cfg.BatchSize <= 0 {
-		cfg.BatchSize = defaultNileBatchSize
+		if cfg.Network.Name == "mainnet" {
+			cfg.BatchSize = defaultMainnetBatchSize
+		} else {
+			cfg.BatchSize = defaultNileBatchSize
+		}
 	} else if cfg.BatchSize > nileFetchMaxBlocks {
 		cfg.BatchSize = nileFetchMaxBlocks
 	}
@@ -389,6 +394,17 @@ func (c *NileSyncClient) run(ctx context.Context) {
 		c.recordError(err)
 		if c.Status().CompletedRounds > roundsBefore {
 			delete(cooldownUntil, addr)
+			// Promote proven-productive peers toward the front of the pool so
+			// transient disconnects reconnect quickly instead of scanning dead IPs.
+			for i, p := range pool {
+				if p == addr {
+					if i > 0 {
+						copy(pool[1:i+1], pool[0:i])
+						pool[0] = addr
+					}
+					break
+				}
+			}
 		} else {
 			var refused *nilewire.HelloRefusedError
 			var admitErr *NileAdmissionError
