@@ -29,6 +29,7 @@ const (
 	dnsNodesPrefix   = "nodes:"
 	dnsDefaultMax    = 64
 	dnsDefaultBudget = 64
+	dnsMaxLeafPeers  = 4
 )
 
 var dnsBase32NoPad = base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -145,80 +146,163 @@ func DiscoverDNSTreePeers(ctx context.Context, rawURL string, opts DNSDiscoveryO
 		return &DNSDiscoveryResult{Domain: tree.Domain, Seq: root.Seq, Queries: queries}, nil
 	}
 
-	// Depth-first traversal reaches leaf records in O(depth) queries (4 queries
-	// on TRON's 4-level tree) instead of exhausting the query budget on upper
-	// internal branches.
-	stack := []string{root.NodeRoot}
-	visited := map[string]struct{}{root.NodeRoot: {}}
+	// In randomized mode, run independent root-to-leaf random walks while
+	// caching resolved internal branches so leaves are sampled uniformly across
+	// distinct IP/region subtrees instead of exhausting one provider cluster.
+	// In deterministic mode (DisableShuffle=true), use standard left-to-right DFS.
 	seenPeer := make(map[string]struct{})
 	perIP := make(map[string]int)
 	peers := make([]string, 0, maxNodes)
-
-	for len(stack) > 0 && len(peers) < maxNodes && queries < maxQueries {
-		if err := ctx.Err(); err != nil {
-			break
-		}
-		last := len(stack) - 1
-		label := stack[last]
-		stack = stack[:last]
-
-		fqdn := label + "." + tree.Domain
-		queries++
-		recs, err := resolver.LookupTXT(ctx, fqdn)
+	addLeafPeers := func(rec string, leafLimit int) {
+		nodes, err := parseDNSNodesLeaf(rec, opts.AllowPrivateIPs)
 		if err != nil {
-			continue // tolerate transient single-subdomain DNS errors
+			return
 		}
-		rec, ok := selectVerifiedDNSRecord(label, recs)
-		if !ok {
-			continue
+		if !opts.DisableShuffle && len(nodes) > 1 {
+			shuffleStrings(nodes)
 		}
-		switch {
-		case strings.HasPrefix(rec, dnsBranchPrefix):
-			children := parseDNSBranch(rec)
-			if !opts.DisableShuffle && len(children) > 1 {
-				shuffleStrings(children)
-			} else {
-				// Push in reverse so deterministic DFS visits children left-to-right.
+		addedFromLeaf := 0
+		for _, addr := range nodes {
+			if _, dup := seenPeer[addr]; dup {
+				continue
+			}
+			if opts.MaxPerIP > 0 {
+				host, _, err := net.SplitHostPort(addr)
+				if err == nil && perIP[host] >= opts.MaxPerIP {
+					continue
+				}
+				if err == nil {
+					perIP[host]++
+				}
+			}
+			seenPeer[addr] = struct{}{}
+			peers = append(peers, addr)
+			addedFromLeaf++
+			if len(peers) >= maxNodes || (leafLimit > 0 && addedFromLeaf >= leafLimit) {
+				break
+			}
+		}
+	}
+
+	if !opts.DisableShuffle {
+		branchCache := make(map[string][]string)
+		leafVisited := make(map[string]struct{})
+		deadLabel := make(map[string]struct{})
+		leafCap := dnsMaxLeafPeers
+		if maxNodes < dnsMaxLeafPeers*2 {
+			leafCap = maxNodes
+		}
+
+		for attempts := 0; attempts < maxQueries*2 && len(peers) < maxNodes && queries < maxQueries; attempts++ {
+			if err := ctx.Err(); err != nil {
+				break
+			}
+			cur := root.NodeRoot
+			for depth := 0; depth < 16 && len(peers) < maxNodes && queries < maxQueries; depth++ {
+				if _, visitedLeaf := leafVisited[cur]; visitedLeaf {
+					break
+				}
+				if _, dead := deadLabel[cur]; dead {
+					break
+				}
+				if children, cached := branchCache[cur]; cached {
+					var candidates []string
+					for _, ch := range children {
+						if _, v := leafVisited[ch]; v {
+							continue
+						}
+						if _, d := deadLabel[ch]; d {
+							continue
+						}
+						candidates = append(candidates, ch)
+					}
+					if len(candidates) == 0 {
+						deadLabel[cur] = struct{}{}
+						break
+					}
+					shuffleStrings(candidates)
+					cur = candidates[0]
+					continue
+				}
+
+				fqdn := cur + "." + tree.Domain
+				queries++
+				recs, err := resolver.LookupTXT(ctx, fqdn)
+				if err != nil {
+					deadLabel[cur] = struct{}{}
+					break
+				}
+				rec, ok := selectVerifiedDNSRecord(cur, recs)
+				if !ok {
+					deadLabel[cur] = struct{}{}
+					break
+				}
+				switch {
+				case strings.HasPrefix(rec, dnsBranchPrefix):
+					rawChildren := parseDNSBranch(rec)
+					children := make([]string, 0, len(rawChildren))
+					for _, ch := range rawChildren {
+						if ch != "" {
+							children = append(children, ch)
+						}
+					}
+					if len(children) == 0 {
+						deadLabel[cur] = struct{}{}
+						break
+					}
+					branchCache[cur] = children
+					pick := append([]string(nil), children...)
+					shuffleStrings(pick)
+					cur = pick[0]
+				case strings.HasPrefix(rec, dnsNodesPrefix):
+					leafVisited[cur] = struct{}{}
+					addLeafPeers(rec, leafCap)
+					depth = 16
+				default:
+					deadLabel[cur] = struct{}{}
+					depth = 16
+				}
+			}
+		}
+	} else {
+		stack := []string{root.NodeRoot}
+		visited := map[string]struct{}{root.NodeRoot: {}}
+		for len(stack) > 0 && len(peers) < maxNodes && queries < maxQueries {
+			if err := ctx.Err(); err != nil {
+				break
+			}
+			last := len(stack) - 1
+			label := stack[last]
+			stack = stack[:last]
+
+			fqdn := label + "." + tree.Domain
+			queries++
+			recs, err := resolver.LookupTXT(ctx, fqdn)
+			if err != nil {
+				continue // tolerate transient single-subdomain DNS errors
+			}
+			rec, ok := selectVerifiedDNSRecord(label, recs)
+			if !ok {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(rec, dnsBranchPrefix):
+				children := parseDNSBranch(rec)
 				for i, j := 0, len(children)-1; i < j; i, j = i+1, j-1 {
 					children[i], children[j] = children[j], children[i]
 				}
-			}
-			for _, ch := range children {
-				if ch == "" {
-					continue
-				}
-				if _, dup := visited[ch]; dup {
-					continue
-				}
-				visited[ch] = struct{}{}
-				stack = append(stack, ch)
-			}
-		case strings.HasPrefix(rec, dnsNodesPrefix):
-			nodes, err := parseDNSNodesLeaf(rec, opts.AllowPrivateIPs)
-			if err != nil {
-				continue
-			}
-			if !opts.DisableShuffle && len(nodes) > 1 {
-				shuffleStrings(nodes)
-			}
-			for _, addr := range nodes {
-				if _, dup := seenPeer[addr]; dup {
-					continue
-				}
-				if opts.MaxPerIP > 0 {
-					host, _, err := net.SplitHostPort(addr)
-					if err == nil && perIP[host] >= opts.MaxPerIP {
+				for _, ch := range children {
+					if ch == "" {
 						continue
 					}
-					if err == nil {
-						perIP[host]++
+					if _, dup := visited[ch]; dup {
+						continue
 					}
+					visited[ch] = struct{}{}
+					stack = append(stack, ch)
 				}
-				seenPeer[addr] = struct{}{}
-				peers = append(peers, addr)
-				if len(peers) >= maxNodes {
-					break
-				}
+			case strings.HasPrefix(rec, dnsNodesPrefix):
+				addLeafPeers(rec, 0)
 			}
 		}
 	}

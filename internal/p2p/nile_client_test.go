@@ -734,3 +734,143 @@ func TestNileLiveAnchor(t *testing.T) {
 		t.Fatal("higher peer solid conflicts with local ancestry")
 	}
 }
+
+func TestCheckLivePeerHelloIdentityAllowsSignedMainnetHello(t *testing.T) {
+	var wantID [nilewire.HelloNodeIDSize]byte
+	for i := range wantID {
+		wantID[i] = byte(i + 1)
+	}
+	raw, err := proto.Marshal(&core.HelloMessage{
+		From: &core.Endpoint{
+			Address: []byte("8.217.163.67"),
+			Port:    18888,
+			NodeId:  wantID[:],
+		},
+		Version:   config.MainnetP2PVersion,
+		Address:   append([]byte{0x41}, make([]byte, 20)...),
+		Signature: make([]byte, 65),
+		NodeType:  0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := append([]byte{nileHelloMessage}, raw...)
+	if err := checkLivePeerHelloIdentity(msg, wantID); err != nil {
+		t.Fatalf("expected signed Mainnet P2P_HELLO to pass live identity check, got: %v", err)
+	}
+	// Static transport check remains strict.
+	if err := checkStaticPeerHelloIdentity(msg, wantID); !errors.Is(err, ErrNileStaticPeerHelloUnsupported) {
+		t.Fatalf("expected static transport check to still reject signed profile, got: %v", err)
+	}
+	// Mismatched NodeID must still fail live check.
+	wrongID := wantID
+	wrongID[0] ^= 0xff
+	if err := checkLivePeerHelloIdentity(msg, wrongID); !errors.Is(err, ErrNileStaticPeerHelloIdentity) {
+		t.Fatalf("expected mismatched NodeID to fail live identity check, got: %v", err)
+	}
+}
+
+func TestFollowLiveHeadIdleTimeoutRotatesOnPingOnlyPeer(t *testing.T) {
+	chain, ids := loadNileFirstThreeBlocks(t)
+	backend := newMemNileSyncBackend(t)
+	for _, blk := range chain {
+		if err := backend.PushBlock(blk); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var pingPeerID [nilewire.HelloNodeIDSize]byte
+	pingPeerID[0] = 0x99
+	serverDone := make(chan struct{})
+	clientConn, serverConn := net.Pipe()
+	go func() {
+		defer close(serverDone)
+		defer serverConn.Close()
+		dec := nilewire.NewDecoder(serverConn)
+		frame, err := dec.ReadFrame(nilewire.BeforeHandshake)
+		if err != nil {
+			return
+		}
+		clientHello, err := nilewire.DecodeTransportHello(nilewire.BeforeHandshake, frame)
+		if err != nil {
+			return
+		}
+		reply, err := nilewire.EncodeTransportHello(nilewire.BeforeHandshake, nilewire.TransportHello{
+			From:      nilewire.HelloEndpoint{IPv4: "13.140.68.105", Port: 18888, NodeID: pingPeerID},
+			NetworkID: clientHello.NetworkID,
+			Code:      nilewire.HelloNormal,
+			Timestamp: time.Now().UnixMilli(),
+			Version:   1,
+		})
+		if err != nil {
+			return
+		}
+		if err := nilewire.WriteFrame(serverConn, nilewire.BeforeHandshake, reply); err != nil {
+			return
+		}
+		writeV1 := func(msg []byte) error {
+			env, err := nilewire.EncodeTransportPayload(nilewire.AfterHandshake, 1, 1, msg)
+			if err != nil {
+				return err
+			}
+			return nilewire.WriteFrame(serverConn, nilewire.AfterHandshake, env)
+		}
+		// Read client's 0x20 P2P_HELLO.
+		if _, err := dec.ReadFrame(nilewire.AfterHandshake); err != nil {
+			return
+		}
+		// Echo back the client's exact head height (#3) like a stuck observer peer.
+		genesisRaw, _ := hex.DecodeString(config.NileGenesisID)
+		topID := ids[len(ids)-1][:]
+		peerHello, _ := proto.Marshal(&core.HelloMessage{
+			From:           &core.Endpoint{Address: []byte("13.140.68.105"), Port: 18888, NodeId: pingPeerID[:]},
+			Version:        config.NileP2PVersion,
+			Timestamp:      time.Now().UnixMilli(),
+			GenesisBlockId: &core.HelloMessage_BlockId{Hash: genesisRaw, Number: 0},
+			SolidBlockId:   &core.HelloMessage_BlockId{Hash: topID, Number: int64(len(chain))},
+			HeadBlockId:    &core.HelloMessage_BlockId{Hash: topID, Number: int64(len(chain))},
+			CodeVersion:    []byte("regional-body-observer/1"),
+		})
+		if err := writeV1(append([]byte{0x20}, peerHello...)); err != nil {
+			return
+		}
+		// Drain SYNC_BLOCK_CHAIN confirm, then send periodic transport Pings
+		// with zero blocks until the client disconnects on FollowIdleTimeout.
+		go func() {
+			for {
+				if _, err := dec.ReadFrame(nilewire.AfterHandshake); err != nil {
+					return
+				}
+			}
+		}()
+		ticker := time.NewTicker(40 * time.Millisecond)
+		defer ticker.Stop()
+		for i := 0; i < 20; i++ {
+			<-ticker.C
+			pingBody := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), uint64(time.Now().UnixMilli()))
+			if err := writeV1(append([]byte{byte(nilewire.TransportPing)}, pingBody...)); err != nil {
+				return
+			}
+		}
+	}()
+
+	client := NewNileSyncClient(backend, NileClientConfig{
+		Peers:             []string{"13.140.68.105:18888"},
+		IOTimeout:         2 * time.Second,
+		FollowIdleTimeout: 180 * time.Millisecond,
+		Dial: func(context.Context, string) (net.Conn, error) {
+			return clientConn, nil
+		},
+	}, nil)
+
+	start := time.Now()
+	err := client.syncWithPeer(context.Background(), "13.140.68.105:18888", 1)
+	elapsed := time.Since(start)
+	<-serverDone
+	if !errors.Is(err, errNileFollowStalled) {
+		t.Fatalf("expected errNileFollowStalled on ping-only observer peer, got: %v", err)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("FollowIdleTimeout took too long: %v", elapsed)
+	}
+}

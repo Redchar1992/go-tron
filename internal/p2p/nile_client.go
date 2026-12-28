@@ -23,12 +23,13 @@ import (
 const (
 	defaultNileBatchSize        = 50
 	defaultNileMaxHeight        = int64(200_000_000)
-	defaultNileDialTimeout      = 8 * time.Second
+	defaultNileDialTimeout      = 4 * time.Second
 	defaultNileHandshakeTimeout = 10 * time.Second
 	defaultNileIOTimeout        = 15 * time.Second
+	defaultNileFollowIdle       = 25 * time.Second
 	defaultNileRetryDelay       = 2 * time.Second
 	defaultDNSRefreshInterval   = 5 * time.Minute
-	defaultDNSMaxPeersPerTree   = 32
+	defaultDNSMaxPeersPerTree   = 64
 	maxDynamicPeerPoolSize      = 128
 	maxSkippedBroadcastFrames   = 2048
 )
@@ -59,6 +60,7 @@ type NileClientConfig struct {
 	DialTimeout        time.Duration
 	HandshakeTimeout   time.Duration
 	IOTimeout          time.Duration
+	FollowIdleTimeout  time.Duration
 	RetryDelay         time.Duration
 	// MaxSyncRounds stops the client cleanly after applying this many catch-up
 	// or live batches (0 = run continuously until Stop or ctx cancellation).
@@ -136,6 +138,9 @@ func NewNileSyncClient(backend NileSyncBackend, cfg NileClientConfig, log *slog.
 	}
 	if cfg.IOTimeout <= 0 {
 		cfg.IOTimeout = defaultNileIOTimeout
+	}
+	if cfg.FollowIdleTimeout <= 0 {
+		cfg.FollowIdleTimeout = defaultNileFollowIdle
 	}
 	if cfg.RetryDelay <= 0 {
 		cfg.RetryDelay = defaultNileRetryDelay
@@ -386,7 +391,9 @@ func (c *NileSyncClient) run(ctx context.Context) {
 			delete(cooldownUntil, addr)
 		} else {
 			var refused *nilewire.HelloRefusedError
-			if errors.As(err, &refused) {
+			var admitErr *NileAdmissionError
+			switch {
+			case errors.As(err, &refused):
 				switch refused.Code {
 				case nilewire.HelloTimeBanned:
 					backoff := max(c.cfg.RetryDelay*20, 45*time.Second)
@@ -401,7 +408,15 @@ func (c *NileSyncClient) run(ctx context.Context) {
 					}
 					cooldownUntil[addr] = time.Now().Add(backoff)
 				}
-			} else if len(pool) > 1 {
+			case errors.Is(err, errNileFollowStalled) || (errors.As(err, &admitErr) && (admitErr.Reason == NileMissingHistory || admitErr.Reason == NilePeerCannotBridge)):
+				// Stalled observer/echo peers or far-behind peers are demoted
+				// aggressively so rotation reaches live synced fullnodes quickly.
+				backoff := max(c.cfg.RetryDelay*300, 10*time.Minute)
+				if c.cfg.RetryDelay < time.Second {
+					backoff = c.cfg.RetryDelay
+				}
+				cooldownUntil[addr] = time.Now().Add(backoff)
+			case len(pool) > 1:
 				backoff := max(c.cfg.RetryDelay*5, 15*time.Second)
 				if c.cfg.RetryDelay < time.Second {
 					backoff = c.cfg.RetryDelay
@@ -519,7 +534,7 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 	if err != nil {
 		return fmt.Errorf("read peer P2P_HELLO: %w", err)
 	}
-	if err := checkStaticPeerHelloIdentity(appHelloBytes, peerTransport.From.NodeID); err != nil {
+	if err := checkLivePeerHelloIdentity(appHelloBytes, peerTransport.From.NodeID); err != nil {
 		return fmt.Errorf("peer P2P_HELLO identity: %w", err)
 	}
 	var decodedHello core.HelloMessage
@@ -767,7 +782,37 @@ func (c *NileSyncClient) readUpperTag(ctx context.Context, wire *nilewire.Outbou
 	return nil, fmt.Errorf("exceeded %d interleaved frames waiting for tag 0x%02x", maxSkippedBroadcastFrames, wantTag)
 }
 
-var errNileGapDetected = errors.New("live announcement ahead of local head; need catch-up sync")
+var (
+	errNileGapDetected   = errors.New("live announcement ahead of local head; need catch-up sync")
+	errNileFollowStalled = errors.New("follow live head: no new block received within idle timeout")
+)
+
+// checkLivePeerHelloIdentity verifies transport-to-application NodeID binding
+// and endpoint validity for outbound live sync peers, while tolerating signed
+// SR/FullNode P2P_HELLO fields (address/signature) that mainnet nodes advertise.
+func checkLivePeerHelloIdentity(message []byte, want [nilewire.HelloNodeIDSize]byte) error {
+	if len(message) < 2 || len(message) > NileHelloLimit || message[0] != 0x20 {
+		return ErrNileStaticPeerHelloFrame
+	}
+	var hello core.HelloMessage
+	if err := (proto.UnmarshalOptions{RecursionLimit: 16}).Unmarshal(message[1:], &hello); err != nil {
+		return fmt.Errorf("%w: malformed protobuf body", ErrNileStaticPeerHelloFrame)
+	}
+	from := hello.GetFrom()
+	if from == nil || len(from.GetNodeId()) != len(want) || want == ([nilewire.HelloNodeIDSize]byte{}) {
+		return fmt.Errorf("%w: a complete From.NodeId is required for peer binding", ErrNileStaticPeerHelloUnsupported)
+	}
+	if !bytes.Equal(from.GetNodeId(), want[:]) {
+		return ErrNileStaticPeerHelloIdentity
+	}
+	if _, err := makeNileHelloEndpoint(NileHelloEndpoint{
+		IPv4: string(from.GetAddress()), IPv6: string(from.GetAddressIpv6()),
+		Port: int(from.GetPort()), NodeID: from.GetNodeId(),
+	}); err != nil {
+		return fmt.Errorf("%w: invalid application From endpoint", ErrNileStaticPeerHelloUnsupported)
+	}
+	return nil
+}
 
 // sendHeadSyncConfirm sends a compact SYNC_BLOCK_CHAIN (0x08) carrying our
 // current solid+head locator. java-tron SyncBlockChainMsgHandler only flips
@@ -808,12 +853,24 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 	c.log.Info("nile-sync: caught up, following live announcements", "peer", addr)
 
 	followTimeout := max(c.cfg.IOTimeout, 30*time.Second)
+	lastBlockAt := time.Now()
 	for ctx.Err() == nil {
 		if c.reachedMaxRounds() {
 			return nil
 		}
-		msg, err := wire.ReadValidatedClassifiedUntil(time.Now().Add(followTimeout))
+		idleDeadline := lastBlockAt.Add(c.cfg.FollowIdleTimeout)
+		if !time.Now().Before(idleDeadline) {
+			return errNileFollowStalled
+		}
+		readDeadline := time.Now().Add(followTimeout)
+		if idleDeadline.Before(readDeadline) {
+			readDeadline = idleDeadline
+		}
+		msg, err := wire.ReadValidatedClassifiedUntil(readDeadline)
 		if err != nil {
+			if !time.Now().Before(idleDeadline) {
+				return errNileFollowStalled
+			}
 			return fmt.Errorf("follow live head: %w", err)
 		}
 		if msg.KeepAlive != nil {
@@ -869,6 +926,7 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 					return fmt.Errorf("fetch trailing blocks: %w", err)
 				}
 				c.recordLiveBlock(addr, n, after.Head.Number, after.Head.ID)
+				lastBlockAt = time.Now()
 				snap, slice = after, slice[n:]
 				if c.reachedMaxRounds() {
 					return nil
@@ -905,6 +963,7 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 					return fmt.Errorf("fetch announced block #%d: %w", pt.Number, err)
 				}
 				c.recordLiveBlock(addr, 1, after.Head.Number, after.Head.ID)
+				lastBlockAt = time.Now()
 				snap = after
 				if c.reachedMaxRounds() {
 					return nil
@@ -948,6 +1007,7 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 				return fmt.Errorf("apply live block #%d: %w", num, err)
 			}
 			c.recordLiveBlock(addr, 1, after.Head.Number, after.Head.ID)
+			lastBlockAt = time.Now()
 		}
 	}
 	return ctx.Err()
