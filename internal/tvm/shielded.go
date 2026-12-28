@@ -5,13 +5,12 @@ import "errors"
 // TRON shielded-TRC-20 precompiles (TIP-135): verifymintproof (0x1000001),
 // verifytransferproof (0x1000002), verifyburnproof (0x1000003), and merklehash (0x1000004).
 //
-// Availability-gated on allowShieldedTRC20Transaction (chain-parameter #39), which is
-// DISABLED by default (CommonParameter default 0) and off on TRON mainnet and on any
-// from-genesis chain. With the gate off — go-tron's replay target — java-tron's
-// getContractForAddr returns null for these addresses, so a CALL to them is an ordinary
-// account call, NOT a precompile. lookupPrecompile reflects exactly that: with the gate off
-// (the default) it returns nil for 0x1000001..4, which is bit-for-bit faithful. This is the
-// reachable behavior and it is what TestShieldedGating locks in.
+// Availability-gated on allowShieldedTRC20Transaction (chain-parameter #39).
+// Note: on live TRON mainnet this parameter is enabled (1), whereas on a fresh
+// from-genesis chain its default is 0. When the gate is off, java-tron's
+// getContractForAddr returns null for 0x1000001..4 so a CALL to them is an
+// ordinary account call. When the gate is on, lookupPrecompile returns
+// shieldedDeferred which charges java-tron's exact fixed energy and fails closed.
 //
 // DEFERRED (external zk crypto): java-tron's actual proof verification is JLibrustzcash — the
 // JNI binding to Rust librustzcash (zcash Sapling: Groth16 over BLS12-381, JubJub Pedersen

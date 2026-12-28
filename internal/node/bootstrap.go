@@ -276,8 +276,13 @@ func (n *Node) bootstrapChain() error {
 		}
 		// Recovery tools may reopen a persisted ledger with no network
 		// label. The checked genesis still determines its checkpoint rules.
-		if hex.EncodeToString(base.rootID) == config.NileGenesisID {
+		switch hex.EncodeToString(base.rootID) {
+		case config.NileGenesisID:
 			n.manager.nileLedger = true
+			n.manager.expectedGenesisID = config.NileGenesisID
+		case config.MainnetGenesisID:
+			n.manager.nileLedger = true
+			n.manager.expectedGenesisID = config.MainnetGenesisID
 		}
 		diskHistory := n.manager.nileLedger && base.importBlock != nil && base.indexed && n.manager.historicalBlock != nil
 		canonical, available, verifiedIDs, err := readCanonicalBlocks(n.committed, base, !diskHistory)

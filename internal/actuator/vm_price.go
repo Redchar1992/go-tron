@@ -106,6 +106,59 @@ func (s *vmExecutionState) TVMP256Verify(pc int) (bool, error) {
 	return on, nil
 }
 
+// TVMCompatibleEVM lazily checks ALLOW_TVM_COMPATIBLE_EVM for 0x20003/0x20009
+// precompiles and 63/64 energy forwarding (java-tron Program.getCallEnergy /
+// getCreateEnergy and PrecompiledContracts). On live TRON mainnet and Nile this
+// property is 0; if absent in a local/checkpoint world, falls back to preset.
+func (s *vmExecutionState) TVMCompatibleEVM(preset bool) (bool, error) {
+	if s.inputErr != nil {
+		return false, s.inputErr
+	}
+	if s.st.DB.IsCheckpointView() {
+		return preset, nil
+	}
+	if s.compatible == nil {
+		v, ok, err := s.st.Properties.GetInt64([]byte(allowTVMCompatibleEVM))
+		if err != nil {
+			return false, s.failInput("ALLOW_TVM_COMPATIBLE_EVM", err)
+		}
+		if !ok {
+			return preset, nil
+		}
+		if v != 0 && v != 1 {
+			return false, s.failInput("ALLOW_TVM_COMPATIBLE_EVM", fmt.Errorf("invalid ALLOW_TVM_COMPATIBLE_EVM %d", v))
+		}
+		on := v == 1
+		s.compatible = &on
+	}
+	return *s.compatible, nil
+}
+
+// TVMForward6364 mirrors java-tron Program.getCallEnergy / getCreateEnergy:
+// the 63/64 cap applies only when ALLOW_TVM_COMPATIBLE_EVM == 1 AND the executing
+// contract has version == 1 (or preset when property is absent in bare unit tests).
+func (s *vmExecutionState) TVMForward6364(codeAddr []byte, preset bool) (bool, error) {
+	if s.inputErr != nil {
+		return false, s.inputErr
+	}
+	if s.st.DB.IsCheckpointView() {
+		return preset, nil
+	}
+	on, err := s.TVMCompatibleEVM(preset)
+	if err != nil || !on {
+		return false, err
+	}
+	if s.compatible == nil {
+		// Property was absent; preserve preset behavior for local unit tests.
+		return preset, nil
+	}
+	ver, err := s.programVersion(codeAddr)
+	if err != nil {
+		return false, s.failInput("Forward6364 version", err)
+	}
+	return ver == 1, nil
+}
+
 func (s *vmExecutionState) TVMMCopy(pc int) (bool, error) {
 	return s.cancunGate("MCOPY", pc)
 }

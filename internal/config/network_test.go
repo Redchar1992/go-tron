@@ -33,6 +33,40 @@ func TestNileProfile(t *testing.T) {
 	}
 }
 
+func TestMainnetProfile(t *testing.T) {
+	c, err := Load("../../configs/mainnet-sync.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := c.NetworkIdentity()
+	if err != nil || id == nil || id.Network != "mainnet" || id.P2PVersion != MainnetP2PVersion ||
+		id.ChainID != MainnetChainID || id.GenesisID != MainnetGenesisID || id.TxTrieRoot != mainnetTxTrieRoot {
+		t.Fatalf("mainnet identity = %+v, err = %v", id, err)
+	}
+	if len(c.Net.Peers) == 0 {
+		t.Fatal("mainnet-sync.example.json should include seed peers")
+	}
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(*Config)
+	}{
+		{"nile p2pVersion", "p2pVersion", func(c *Config) { c.Net.P2PVersion = NileP2PVersion }},
+		{"nile chainId", "chainId", func(c *Config) { c.ChainID = NileChainID }},
+		{"altered genesis balance", "txTrieRoot", func(c *Config) { c.Genesis.Assets[0].Balance++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad, err := Load("../../configs/mainnet-sync.example.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(bad)
+			if _, err := bad.NetworkIdentity(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q error, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestNileRejectsMixedIdentities(t *testing.T) {
 	for _, tc := range []struct {
 		name, field string

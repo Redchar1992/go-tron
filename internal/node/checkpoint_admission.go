@@ -41,7 +41,7 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 			key = keys[0].GetAddress() // AccountCapsule.getWitnessPermissionAddress
 		}
 	}
-	if m.nileLedger {
+	if m.allowNilePQ() {
 		signer, err := actuator.NilePQWitness(m.state, h)
 		if err != nil {
 			return fmt.Errorf("Nile witness: %w", err)

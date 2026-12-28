@@ -63,16 +63,26 @@ const (
 	createGas   = 32000 // CREATE base
 )
 
-// callEnergy returns the energy to hand a child frame: the 63/64-capped available energy
-// (when Forward6364 is set), bounded by the requested amount.
-func (evm *EVM) callEnergy(requested, available uint64) uint64 {
-	if evm.cfg.Forward6364 {
+// callEnergyFor returns the energy to hand a child frame, lazily honoring
+// ALLOW_TVM_COMPATIBLE_EVM + contractVersion==1 when supplied by StateDB.
+func (evm *EVM) callEnergyFor(codeAddr []byte, requested, available uint64) (uint64, error) {
+	cap6364 := evm.cfg.Forward6364
+	if src, ok := evm.state.(interface {
+		TVMForward6364(codeAddr []byte, preset bool) (bool, error)
+	}); ok {
+		var err error
+		cap6364, err = src.TVMForward6364(codeAddr, evm.cfg.Forward6364)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if cap6364 {
 		available -= available / 64
 	}
 	if requested < available {
-		return requested
+		return requested, nil
 	}
-	return available
+	return available, nil
 }
 
 // callKind distinguishes the CALL-family variants.
@@ -104,7 +114,10 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 	}
 
 	available := in.meter.remaining()
-	childGas := evm.callEnergy(requested, available)
+	childGas, err := evm.callEnergyFor(sc.contract.CodeAddr, requested, available)
+	if err != nil {
+		return err
+	}
 
 	// Depth or insufficient balance: the call does not run; push 0, energy untouched.
 	if evm.depth >= maxCallDepth ||
@@ -153,7 +166,21 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 	}
 
 	// Precompiled contract: run natively instead of as bytecode.
-	pc := lookupPrecompile(to, evm.cfg, evm.perm)
+	pcCfg := evm.cfg
+	if string(to) == string(precompileAddr(0x20003)) || string(to) == string(precompileAddr(0x20009)) {
+		if src, ok := evm.state.(interface {
+			TVMCompatibleEVM(preset bool) (bool, error)
+		}); ok {
+			active, err := src.TVMCompatibleEVM(evm.cfg.Forward6364)
+			if err != nil {
+				evm.state.RevertToSnapshot(snap)
+				evm.logs = evm.logs[:logMark]
+				return err
+			}
+			pcCfg.Forward6364 = active
+		}
+	}
+	pc := lookupPrecompile(to, pcCfg, evm.perm)
 	if pc == nil {
 		var err error
 		pc, err = lookupResourcePrecompile(evm.state, to, child.Caller)
@@ -244,7 +271,10 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 	evm.internalNonce++ // both CREATE and CREATE2 emit a "create" before init code
 
 	available := in.meter.remaining()
-	childGas := evm.callEnergy(available, available)
+	childGas, err := evm.callEnergyFor(sc.contract.CodeAddr, available, available)
+	if err != nil {
+		return err
+	}
 	in.meter.spend(childGas)
 
 	snap := evm.state.Snapshot()

@@ -55,8 +55,12 @@ func (v *managerNileView) snapshotLocked() (p2p.NileChainSnapshot, error) {
 	if err != nil {
 		return empty, err
 	}
-	if head == nil || hex.EncodeToString(m.vmGenesisID[:]) != config.NileGenesisID {
-		return empty, errors.New("node: no verified Nile ledger")
+	wantGenesis := m.expectedGenesisID
+	if wantGenesis == "" {
+		wantGenesis = config.NileGenesisID
+	}
+	if head == nil || hex.EncodeToString(m.vmGenesisID[:]) != wantGenesis {
+		return empty, errors.New("node: no verified real-chain ledger")
 	}
 	if err := m.requireLocalTxIndex(head); err != nil {
 		return empty, err

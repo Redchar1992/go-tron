@@ -63,8 +63,9 @@ func (v *nileSummaryView) Snapshot() (NileChainSnapshot, error) {
 }
 
 func (a *nileSyncAttempt) makeSummary(hello []byte, pinned *NileChainSnapshot) ([]byte, error) {
+	net := a.network.withDefaults()
 	view := &nileSummaryView{NileChainView: a.view, pinned: pinned}
-	candidate, err := AdmitNileHello(hello, view)
+	candidate, err := AdmitPeerHello(hello, view, net)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +88,7 @@ func (a *nileSyncAttempt) makeSummary(hello []byte, pinned *NileChainSnapshot) (
 			return nil, nileReadError(fmt.Sprintf("read summary block %d", n), err)
 		case !found:
 			return nil, nileReject(NileMissingHistory, NileInspectLocalView, "no canonical summary block %d", n)
-		case !nileLocalIDAt(id, n) ||
+		case !localIDAtFor(id, n, net.GenesisID) ||
 			(n == a.local.Solid.Number && id != a.local.Solid.ID) ||
 			(n == a.local.Head.Number && id != a.local.Head.ID):
 			return nil, nileReject(NileInvalidLocalView, NileInspectLocalView, "canonical summary ID at %d contradicts snapshot", n)
@@ -130,7 +131,8 @@ func (a *nileSyncAttempt) checkInventory(message []byte, requireHead bool) (*Nil
 	if inv.RemainNum < 0 || (inv.RemainNum > 0 && len(inv.Ids) != nileSyncBatch+1) {
 		return nil, bad("invalid remaining count %d for %d IDs including anchor", inv.RemainNum, len(inv.Ids))
 	}
-	anchor, ok := nileInventoryPoint(inv.Ids[0])
+	net := a.network.withDefaults()
+	anchor, ok := inventoryPointFor(inv.Ids[0], net.GenesisID)
 	if !ok {
 		return nil, bad("invalid anchor ID or height")
 	}
@@ -158,7 +160,7 @@ func (a *nileSyncAttempt) checkInventory(message []byte, requireHead bool) (*Nil
 	ids := make([]PeerBlock, 0, afterAnchor)
 	for i, item := range inv.Ids[1:] {
 		want := anchor.Number + int64(i) + 1 // bounded above before adding
-		p, ok := nileInventoryPoint(item)
+		p, ok := inventoryPointFor(item, net.GenesisID)
 		if !ok || p.Number != want {
 			return nil, bad("expected one complete ID at height %d", want)
 		}
@@ -207,6 +209,7 @@ func (a *nileSyncAttempt) checkInventory(message []byte, requireHead bool) (*Nil
 }
 
 func (a *nileSyncAttempt) checkGuardedTailSolid() error {
+	net := a.network.withDefaults()
 	n, revision := a.peerSolid.Number, a.local.Revision
 	id, found, err := a.view.CanonicalID(revision, n)
 	switch {
@@ -214,7 +217,7 @@ func (a *nileSyncAttempt) checkGuardedTailSolid() error {
 		return nileReadError(fmt.Sprintf("read guarded tail canonical ID at height %d", n), err)
 	case !found:
 		return nileReject(NileMissingHistory, NileInspectLocalView, "missing guarded tail canonical ID at height %d in revision %d", n, revision)
-	case !nileLocalIDAt(id, n):
+	case !localIDAtFor(id, n, net.GenesisID):
 		return nileReject(NileInvalidLocalView, NileInspectLocalView, "invalid guarded tail canonical ID %x at height %d in revision %d", id, n, revision)
 	}
 	// Compare local evidence before attributing any disagreement to the peer.
@@ -237,9 +240,13 @@ func (a *nileSyncAttempt) checkGuardedTailSolid() error {
 }
 
 func nileInventoryPoint(p *core.ChainInventory_BlockId) (NileChainPoint, bool) {
+	return inventoryPointFor(p, NileSyncNetwork().GenesisID)
+}
+
+func inventoryPointFor(p *core.ChainInventory_BlockId, genesisID string) (NileChainPoint, bool) {
 	if p == nil || p.Number < 0 || len(p.Hash) != block.HashLen {
 		return NileChainPoint{}, false
 	}
 	id := [block.HashLen]byte(p.Hash)
-	return NileChainPoint{Number: p.Number, ID: id}, nileLocalIDAt(id, p.Number)
+	return NileChainPoint{Number: p.Number, ID: id}, localIDAtFor(id, p.Number, genesisID)
 }

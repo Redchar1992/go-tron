@@ -36,6 +36,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/actuator"
 	"github.com/Redchar1992/go-tron/internal/bandwidth"
 	"github.com/Redchar1992/go-tron/internal/block"
+	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/consensus"
 	"github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
@@ -66,7 +67,8 @@ type Manager struct {
 	vmSnapshotID       [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
 	lowestRetained     int64               // proven lower bound for continuous canonical block reads
 	importHeight       int64               // snapshot state cannot be rolled back below this height
-	nileLedger         bool                // named Nile, including journal replay before services start
+	nileLedger         bool                // named real-chain ledger (mainnet or nile), including journal replay before services start
+	expectedGenesisID  string              // pinned hex genesis block ID for real-chain ledger (defaults to NileGenesisID)
 	nileWarnVMMismatch bool                // log instead of aborting on unimplemented TVM opcode result diffs during live sync
 	nileWriteErr       error               // a failed write can have reached disk; reopen to resolve
 	solidifyRetention  int                 // memory policy, never a source of consensus finality
@@ -96,6 +98,12 @@ type Manager struct {
 	historicalBlock      func([]byte) (*core.Block, error)
 	verifiedCanonicalIDs map[int64][block.HashLen]byte // O(1) index of cryptographically verified committed heights
 	nileStandbyCache     *actuator.StandbyRanking      // per-maintenance-cycle top-127 standby ranking cache
+}
+
+// allowNilePQ reports whether Nile-only post-quantum signatures (FN_DSA_512)
+// are enabled on this ledger. Always false on TRON Mainnet.
+func (m *Manager) allowNilePQ() bool {
+	return m.nileLedger && m.expectedGenesisID != config.MainnetGenesisID
 }
 
 // NewManager constructs a Manager over the given revoking database. maxFork bounds how
@@ -976,6 +984,78 @@ func (m *Manager) RunMaintenance() error {
 	return m.runMaintenanceUnsafe()
 }
 
+// processProposalsUnsafe mirrors java-tron ProposalController.processProposals:
+// runs at the maintenance boundary before vote tally / witness rotation, evaluates
+// expired pending proposals against the current active witness set (count >= len*7/10),
+// applies approved parameter changes, and records APPROVED / DISAPPROVED state.
+func (m *Manager) processProposalsUnsafe(nextMaintenanceTime int64) error {
+	latest, err := m.state.Properties.LatestProposalNum()
+	if err != nil || latest <= 0 {
+		return err
+	}
+	active, err := m.proposalActiveWitnessesUnsafe()
+	if err != nil {
+		return err
+	}
+	activeSet := make(map[string]struct{}, len(active))
+	for _, addr := range active {
+		activeSet[string(addr)] = struct{}{}
+	}
+	threshold := len(active) * 7 / 10
+
+	for id := latest; id > 0; id-- {
+		p, err := m.state.Proposals.Get(id)
+		if errors.Is(err, db.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if p.GetState() == core.Proposal_APPROVED || p.GetState() == core.Proposal_DISAPPROVED {
+			break
+		}
+		if p.GetState() == core.Proposal_CANCELED {
+			continue
+		}
+		if p.GetExpirationTime() > nextMaintenanceTime {
+			continue
+		}
+		approvals := 0
+		for _, a := range p.GetApprovals() {
+			if _, ok := activeSet[string(a)]; ok {
+				approvals++
+			}
+		}
+		if len(active) > 0 && approvals >= threshold {
+			if err := actuator.ApplyProposalParameters(m.state, p); err != nil {
+				return fmt.Errorf("apply proposal %d: %w", id, err)
+			}
+			p.State = core.Proposal_APPROVED
+		} else {
+			p.State = core.Proposal_DISAPPROVED
+		}
+		if err := m.state.Proposals.Put(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) proposalActiveWitnessesUnsafe() ([][]byte, error) {
+	raw, err := m.db.Get([]byte(activeScheduleKey))
+	if err == nil && len(raw) > 0 && len(raw)%21 == 0 {
+		out := make([][]byte, 0, len(raw)/21)
+		for i := 0; i < len(raw); i += 21 {
+			out = append(out, raw[i:i+21])
+		}
+		return out, nil
+	}
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return nil, err
+	}
+	return m.activeWitnessesUnsafe()
+}
+
 func (m *Manager) runMaintenanceUnsafe() error {
 	props := m.state.Properties
 	curCycle, err := props.CurrentCycleNumber()
@@ -1535,6 +1615,9 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 	}
 	maintenanceDue := hdr.GetTimestamp() >= next
 	if maintenanceDue {
+		if err := m.processProposalsUnsafe(next); err != nil {
+			return fmt.Errorf("manager: block %d proposals: %w", block.Number(b), err)
+		}
 		if err := m.runMaintenanceUnsafe(); err != nil {
 			return fmt.Errorf("manager: block %d maintenance: %w", block.Number(b), err)
 		}
@@ -1747,7 +1830,7 @@ func (m *Manager) planTransactionFee(tx *core.Transaction, resultContext bandwid
 		}
 	}
 	signatures := len(tx.GetSignature())
-	if m.nileLedger && m.lowestRetained > 0 {
+	if m.allowNilePQ() && m.lowestRetained > 0 {
 		pq, _, err := block.WalkNilePQ(tx, nil)
 		if err != nil {
 			return nil, err

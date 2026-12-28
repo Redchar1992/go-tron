@@ -16,7 +16,6 @@ import (
 
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/block/txidentity"
-	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/p2p/nilewire"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
@@ -40,8 +39,10 @@ type NileSyncBackend interface {
 	PushBlock(*core.Block) error
 }
 
-// NileClientConfig configures a live outbound Nile java-tron P2P sync client.
+// NileClientConfig configures a live outbound TRON java-tron P2P sync client
+// (supporting both TRON Mainnet and Nile via Network).
 type NileClientConfig struct {
+	Network          SyncNetwork
 	Peers            []string
 	LocalIP          string
 	LocalPort        uint16
@@ -99,6 +100,7 @@ func NewNileSyncClient(backend NileSyncBackend, cfg NileClientConfig, log *slog.
 	if log == nil {
 		log = slog.Default()
 	}
+	cfg.Network = cfg.Network.withDefaults()
 	if cfg.LocalIP == "" {
 		cfg.LocalIP = "127.0.0.1"
 	}
@@ -362,7 +364,7 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 			Port:   c.cfg.LocalPort,
 			NodeID: c.cfg.LocalNodeID,
 		},
-		NetworkID: config.NileP2PVersion,
+		NetworkID: c.cfg.Network.P2PVersion,
 		Code:      nilewire.HelloNormal,
 		Timestamp: nowMS,
 		Version:   1,
@@ -384,7 +386,7 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 	}
 
 	// Send application P2P_HELLO (0x20) from our current local chain snapshot.
-	initial := NewNileInitialSync(nil)
+	initial := NewInitialSyncForNetwork(nil, c.cfg.Network)
 	source := NileSyncSource{Peer: addr, Connection: connSeq}
 	policy := NileSyncPolicy{MaxHeight: c.cfg.MaxHeight, Timeout: c.cfg.IOTimeout * 2}
 	ep := NileHelloEndpoint{
@@ -448,14 +450,14 @@ func (c *NileSyncClient) syncWithPeer(ctx context.Context, addr string, connSeq 
 		if round == 0 {
 			summary, err = roundSync.ReceivePeerHello(roundSource, appHelloBytes)
 		} else {
-			roundSync = NewNileInitialSync(nil)
+			roundSync = NewInitialSyncForNetwork(nil, c.cfg.Network)
 			roundSource = NileSyncSource{Peer: addr, Connection: uint64(round + 1)}
 			summary, err = roundSync.Begin(roundSource, appHelloBytes, c.backend, policy)
 		}
 		if err != nil {
 			var admitErr *NileAdmissionError
 			if errors.As(err, &admitErr) && admitErr.Reason == NilePeerNotAhead {
-				peer, err := InspectNileHello(appHelloBytes)
+				peer, err := InspectPeerHello(appHelloBytes, c.cfg.Network)
 				if err != nil {
 					return err
 				}
@@ -568,7 +570,7 @@ func (c *NileSyncClient) fetchNileBlocks(ctx context.Context, wire *nilewire.Out
 			return nil, fmt.Errorf("invalid planned block ID %q", item.ID)
 		}
 		id := [block.HashLen]byte(raw)
-		if _, dup := wantSlot[id]; dup || !nileLocalIDAt(id, item.Number) {
+		if _, dup := wantSlot[id]; dup || !localIDAtFor(id, item.Number, c.cfg.Network.GenesisID) {
 			return nil, fmt.Errorf("invalid or duplicate planned ID at #%d", item.Number)
 		}
 		wantSlot[id] = i
@@ -731,18 +733,18 @@ func (c *NileSyncClient) followLiveHead(ctx context.Context, wire *nilewire.Outb
 			if len(inv.Ids) == 0 || len(inv.Ids) > nileSyncBatch+1 {
 				return fmt.Errorf("invalid live inventory length %d", len(inv.Ids))
 			}
-			first, ok := nileInventoryPoint(inv.Ids[0])
+			first, ok := inventoryPointFor(inv.Ids[0], c.cfg.Network.GenesisID)
 			if !ok || first.Number > snap.Head.Number {
 				return errNileGapDetected
 			}
 			var slice []PeerBlock
 			for i, item := range inv.Ids {
-				p, ok := nileInventoryPoint(item)
+				p, ok := inventoryPointFor(item, c.cfg.Network.GenesisID)
 				if !ok || p.Number != first.Number+int64(i) || p.Number > c.cfg.MaxHeight {
 					return errNileGapDetected
 				}
 				if p.Number <= snap.Head.Number {
-					if err := requireNilePoint(c.backend, snap.Revision, p); err != nil {
+					if err := requirePointFor(c.backend, snap.Revision, p, c.cfg.Network.GenesisID); err != nil {
 						return err
 					}
 					continue

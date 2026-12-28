@@ -52,7 +52,11 @@ func checkNetworkFile(path, hello string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		report.PeerClaims, err = p2p.InspectNileHello(message)
+		syncNet, err := p2p.SyncNetworkForIdentity(id)
+		if err != nil {
+			return err
+		}
+		report.PeerClaims, err = p2p.InspectPeerHello(message, syncNet)
 		if err != nil {
 			return err
 		}

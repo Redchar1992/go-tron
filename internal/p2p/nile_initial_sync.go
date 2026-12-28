@@ -95,6 +95,7 @@ const (
 )
 
 type nileSyncAttempt struct {
+	network   SyncNetwork
 	source    NileSyncSource
 	view      NileChainView
 	policy    NileSyncPolicy
@@ -121,12 +122,23 @@ type NileInitialSync struct {
 	active     *nileSyncAttempt
 	generation uint64
 	clock      func() time.Time
+	network    SyncNetwork
 }
 
 // NewNileInitialSync accepts a local monotonic clock for deadline checks;
-// nil uses time.Now. The zero value also uses time.Now.
+// nil uses time.Now. The zero value also uses time.Now and defaults to Nile.
 func NewNileInitialSync(clock func() time.Time) *NileInitialSync {
-	return &NileInitialSync{clock: clock}
+	return NewInitialSyncForNetwork(clock, NileSyncNetwork())
+}
+
+// NewInitialSyncForNetwork creates an initial-sync state machine bound to the
+// supplied TRON network parameters (Mainnet or Nile).
+func NewInitialSyncForNetwork(clock func() time.Time, net SyncNetwork) *NileInitialSync {
+	return &NileInitialSync{clock: clock, network: net.withDefaults()}
+}
+
+func (s *NileInitialSync) net() SyncNetwork {
+	return s.network.withDefaults()
 }
 
 func (s *NileInitialSync) now() time.Time {
@@ -151,7 +163,7 @@ func (s *NileInitialSync) Begin(source NileSyncSource, hello []byte, view NileCh
 
 func (s *NileInitialSync) reserveInitial(source NileSyncSource, view NileChainView, policy NileSyncPolicy) (*nileSyncAttempt, error) {
 	attempt := &nileSyncAttempt{
-		source: source, view: view, policy: policy, deadline: s.now().Add(policy.Timeout),
+		network: s.net(), source: source, view: view, policy: policy, deadline: s.now().Add(policy.Timeout),
 		phase: nileSyncBuilding,
 	}
 	s.mu.Lock()

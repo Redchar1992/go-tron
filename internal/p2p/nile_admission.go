@@ -92,11 +92,17 @@ type NileSyncCandidate struct {
 	Next             NileAdmissionAction
 }
 
-// AdmitNileHello screens one deframed HELLO for catch-up. It authenticates
+// AdmitNileHello screens one deframed HELLO for catch-up against Nile. It authenticates
 // neither the peer nor the chain it will actually serve. It stores nothing:
 // every rejected call returns a nil candidate, and another peer starts afresh.
 func AdmitNileHello(message []byte, view NileChainView) (*NileSyncCandidate, error) {
-	peer, err := InspectNileHello(message)
+	return AdmitPeerHello(message, view, NileSyncNetwork())
+}
+
+// AdmitPeerHello screens one deframed P2P_HELLO against the specified network.
+func AdmitPeerHello(message []byte, view NileChainView, net SyncNetwork) (*NileSyncCandidate, error) {
+	net = net.withDefaults()
+	peer, err := InspectPeerHello(message, net)
 	if err != nil {
 		return nil, &NileAdmissionError{NileInvalidHello, NileSelectAnotherPeer, err}
 	}
@@ -107,11 +113,11 @@ func AdmitNileHello(message []byte, view NileChainView) (*NileSyncCandidate, err
 	if err != nil {
 		return nil, nileReadError("read snapshot", err)
 	}
-	if err := local.validate(); err != nil {
+	if err := local.validateFor(net); err != nil {
 		return nil, &NileAdmissionError{NileInvalidLocalView, NileInspectLocalView, err}
 	}
 
-	candidate, reject := admitNileSnapshot(*peer, local, view)
+	candidate, reject := admitSnapshotFor(*peer, local, view, net)
 	if reject != nil && (reject.Reason == NileStaleLocalView || reject.Reason == NileLocalReadFailed) {
 		return nil, reject
 	}
@@ -127,13 +133,18 @@ func AdmitNileHello(message []byte, view NileChainView) (*NileSyncCandidate, err
 }
 
 func (s NileChainSnapshot) validate() error {
-	if hex.EncodeToString(s.GenesisID[:]) != config.NileGenesisID {
-		return errors.New("local genesis is not Nile")
+	return s.validateFor(NileSyncNetwork())
+}
+
+func (s NileChainSnapshot) validateFor(net SyncNetwork) error {
+	net = net.withDefaults()
+	if hex.EncodeToString(s.GenesisID[:]) != net.GenesisID {
+		return fmt.Errorf("local genesis does not match %s", net.Name)
 	}
 	if s.Lowest < 0 || s.Lowest > s.Solid.Number || s.Solid.Number > s.Head.Number {
 		return fmt.Errorf("inconsistent local lowest/solid/head: %d/%d/%d", s.Lowest, s.Solid.Number, s.Head.Number)
 	}
-	if !nileLocalIDAt(s.Solid.ID, s.Solid.Number) || !nileLocalIDAt(s.Head.ID, s.Head.Number) {
+	if !localIDAtFor(s.Solid.ID, s.Solid.Number, net.GenesisID) || !localIDAtFor(s.Head.ID, s.Head.Number, net.GenesisID) {
 		return errors.New("local solid or head ID does not match its height")
 	}
 	if s.Solid.Number == s.Head.Number && s.Solid.ID != s.Head.ID {
@@ -143,11 +154,19 @@ func (s NileChainSnapshot) validate() error {
 }
 
 func nileLocalIDAt(id [block.HashLen]byte, height int64) bool {
-	return block.NumberFromID(id[:]) == height && (height != 0 || hex.EncodeToString(id[:]) == config.NileGenesisID)
+	return localIDAtFor(id, height, config.NileGenesisID)
+}
+
+func localIDAtFor(id [block.HashLen]byte, height int64, genesisID string) bool {
+	return block.NumberFromID(id[:]) == height && (height != 0 || hex.EncodeToString(id[:]) == genesisID)
 }
 
 func admitNileSnapshot(peer PeerChain, local NileChainSnapshot, view NileChainView) (*NileSyncCandidate, *NileAdmissionError) {
-	comparable, reject := checkNilePeerHistory(peer, local, view)
+	return admitSnapshotFor(peer, local, view, NileSyncNetwork())
+}
+
+func admitSnapshotFor(peer PeerChain, local NileChainSnapshot, view NileChainView, net SyncNetwork) (*NileSyncCandidate, *NileAdmissionError) {
+	comparable, reject := checkPeerHistoryFor(peer, local, view, net)
 	if reject != nil {
 		return nil, reject
 	}
@@ -165,6 +184,11 @@ func admitNileSnapshot(peer PeerChain, local NileChainSnapshot, view NileChainVi
 // HELLO compatibility is common to history (peer ahead) and announcements
 // (exactly matching head). The forward-progress rule belongs to history only.
 func checkNilePeerHistory(peer PeerChain, local NileChainSnapshot, view NileChainView) (bool, *NileAdmissionError) {
+	return checkPeerHistoryFor(peer, local, view, NileSyncNetwork())
+}
+
+func checkPeerHistoryFor(peer PeerChain, local NileChainSnapshot, view NileChainView, net SyncNetwork) (bool, *NileAdmissionError) {
+	net = net.withDefaults()
 	// Like java-tron, require the peer to retain at least a possible
 	// anchor at or below our head. head+1 alone cannot provide that anchor.
 	if peer.Lowest > local.Head.Number {
@@ -185,7 +209,7 @@ func checkNilePeerHistory(peer PeerChain, local NileChainSnapshot, view NileChai
 		case !found:
 			return false, nileReject(NileMissingHistory, NileInspectLocalView,
 				"no canonical block %d in retained solid range [%d,%d]", n, local.Lowest, local.Solid.Number)
-		case !nileLocalIDAt(id, n) || (n == local.Solid.Number && id != local.Solid.ID):
+		case !localIDAtFor(id, n, net.GenesisID) || (n == local.Solid.Number && id != local.Solid.ID):
 			return false, nileReject(NileInvalidLocalView, NileInspectLocalView,
 				"canonical block %d (%x) contradicts the local snapshot", n, id)
 		case hex.EncodeToString(id[:]) != peer.Solid.ID:

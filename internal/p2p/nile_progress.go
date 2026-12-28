@@ -10,12 +10,16 @@ import (
 )
 
 func requireNilePoint(view NileChainView, revision uint64, point NileChainPoint) error {
+	return requirePointFor(view, revision, point, NileSyncNetwork().GenesisID)
+}
+
+func requirePointFor(view NileChainView, revision uint64, point NileChainPoint, genesisID string) error {
 	id, found, err := view.CanonicalID(revision, point.Number)
 	if err != nil {
 		return err
 	}
-	if !found || id != point.ID || !nileLocalIDAt(id, point.Number) {
-		return fmt.Errorf("Nile canonical ID mismatch at #%d", point.Number)
+	if !found || id != point.ID || !localIDAtFor(id, point.Number, genesisID) {
+		return fmt.Errorf("canonical ID mismatch at #%d", point.Number)
 	}
 	return nil
 }
@@ -26,13 +30,14 @@ func requireNilePoint(view NileChainView, revision uint64, point NileChainPoint)
 // error discard this plan, even if a prefix was durably committed.
 func (c *NileSyncClient) applyNileBatch(before NileChainSnapshot, anchor NileChainPoint, blocks []*core.Block) (NileChainSnapshot, error) {
 	var empty NileChainSnapshot
-	if err := before.validate(); err != nil {
+	net := c.cfg.Network.withDefaults()
+	if err := before.validateFor(net); err != nil {
 		return empty, err
 	}
 	if len(blocks) == 0 || anchor.Number < before.Solid.Number || anchor.Number > before.Head.Number {
-		return empty, fmt.Errorf("invalid Nile batch anchor #%d", anchor.Number)
+		return empty, fmt.Errorf("invalid %s batch anchor #%d", net.Name, anchor.Number)
 	}
-	if err := requireNilePoint(c.backend, before.Revision, anchor); err != nil {
+	if err := requirePointFor(c.backend, before.Revision, anchor, net.GenesisID); err != nil {
 		return empty, err
 	}
 	points := make([]NileChainPoint, 1, len(blocks)+1)
@@ -79,14 +84,14 @@ func (c *NileSyncClient) applyNileBatch(before NileChainSnapshot, anchor NileCha
 	if err != nil {
 		return empty, err
 	}
-	if err := after.validate(); err != nil {
+	if err := after.validateFor(net); err != nil {
 		return empty, err
 	}
 	if after.Revision == before.Revision || after.Head != tip || after.Solid.Number < before.Solid.Number || after.Lowest > anchor.Number {
-		return empty, fmt.Errorf("unconfirmed Nile batch ending at #%d", tip.Number)
+		return empty, fmt.Errorf("unconfirmed %s batch ending at #%d", net.Name, tip.Number)
 	}
 	for _, p := range points {
-		if err := requireNilePoint(c.backend, after.Revision, p); err != nil {
+		if err := requirePointFor(c.backend, after.Revision, p, net.GenesisID); err != nil {
 			return empty, err
 		}
 	}
@@ -100,18 +105,19 @@ func (c *NileSyncClient) applyNileBatch(before NileChainSnapshot, anchor NileCha
 // already extend beyond the peer's earlier HELLO. Both advertised IDs
 // must then lie on the branch just committed by this connection.
 func (c *NileSyncClient) liveAnchor(peer PeerChain, progress *NileChainSnapshot) (NileChainSnapshot, error) {
+	net := c.cfg.Network.withDefaults()
 	local, err := c.backend.Snapshot()
 	if err != nil {
 		return NileChainSnapshot{}, err
 	}
-	if err := local.validate(); err != nil {
+	if err := local.validateFor(net); err != nil {
 		return NileChainSnapshot{}, err
 	}
 	if progress != nil && local != *progress {
 		return NileChainSnapshot{}, ErrNileViewStale
 	}
 	if peer.Head.Number == local.Head.Number {
-		if err := checkNilePeerAtHead(peer, local, c.backend); err != nil {
+		if err := checkPeerAtHeadFor(peer, local, c.backend, net); err != nil {
 			return NileChainSnapshot{}, err
 		}
 	} else {

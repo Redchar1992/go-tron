@@ -62,7 +62,8 @@ func (s *NileInitialSync) receiveHistoryHelloForTransition(source NileSyncSource
 	if err := a.recheckView(); err != nil {
 		return NileHistoryHelloResult{}, s.finish(a, nileSyncRetired, err)
 	}
-	peer, err := InspectNileHello(message)
+	net := a.network.withDefaults()
+	peer, err := InspectPeerHello(message, net)
 	if err != nil {
 		return NileHistoryHelloResult{}, s.finish(a, nileSyncRetired, &NileAdmissionError{NileInvalidHello, NileSelectAnotherPeer, err})
 	}
@@ -74,12 +75,12 @@ func (s *NileInitialSync) receiveHistoryHelloForTransition(source NileSyncSource
 	view, paired := a.view.(NileHelloChainView)
 	if !paired {
 		err = nileReject(NileInvalidLocalView, NileInspectLocalView, "same-head choice needs the paired local HELLO view")
-	} else if local, readErr := snapshotNileHello(view); readErr != nil {
+	} else if local, readErr := snapshotHelloFor(view, net); readErr != nil {
 		err = readErr
 	} else {
 		err = compareNileHeadMatchSnapshot(a.local, local)
 		if err == nil {
-			err = checkNilePeerAtHead(*peer, local, view)
+			err = checkPeerAtHeadFor(*peer, local, view, net)
 		}
 	}
 	if reject, ok := err.(*NileInitialSyncError); ok && reject.Reason == NileAnnouncementUnaligned {
@@ -102,11 +103,16 @@ func (s *NileInitialSync) receiveHistoryHelloForTransition(source NileSyncSource
 	}}, nil
 }
 
-// checkNilePeerAtHead uses facts from an already inspected Nile HELLO.
+func checkNilePeerAtHead(peer PeerChain, local NileChainSnapshot, view NileChainView) error {
+	return checkPeerAtHeadFor(peer, local, view, NileSyncNetwork())
+}
+
+// checkPeerAtHeadFor uses facts from an already inspected peer HELLO.
 // At exact head, a higher peer solid can be compared to the local tail;
 // it remains the peer's claim, never an update to the local solid point.
-func checkNilePeerAtHead(peer PeerChain, local NileChainSnapshot, view NileChainView) error {
-	compared, reject := checkNilePeerHistory(peer, local, view)
+func checkPeerAtHeadFor(peer PeerChain, local NileChainSnapshot, view NileChainView, net SyncNetwork) error {
+	net = net.withDefaults()
+	compared, reject := checkPeerHistoryFor(peer, local, view, net)
 	if reject != nil {
 		return reject
 	}
@@ -117,7 +123,7 @@ func checkNilePeerAtHead(peer PeerChain, local NileChainSnapshot, view NileChain
 		return nil
 	}
 	n := peer.Solid.Number
-	id := local.Head.ID // snapshotNileHello has checked the head boundary
+	id := local.Head.ID // snapshotHelloFor has checked the head boundary
 	if n != local.Head.Number {
 		var found bool
 		var err error
@@ -127,7 +133,7 @@ func checkNilePeerAtHead(peer PeerChain, local NileChainSnapshot, view NileChain
 			return nileReadError("read same-head peer solid height", err)
 		case !found:
 			return nileReject(NileMissingHistory, NileInspectLocalView, "no canonical ID at peer solid height %d", n)
-		case !nileLocalIDAt(id, n):
+		case !localIDAtFor(id, n, net.GenesisID):
 			return nileReject(NileInvalidLocalView, NileInspectLocalView, "invalid canonical ID at peer solid height %d", n)
 		}
 	}

@@ -8,7 +8,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/Redchar1992/go-tron/internal/config"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
@@ -67,10 +66,10 @@ func (s *NileInitialSync) PrepareLocalHello(source NileSyncSource, view NileHell
 		err = nileSyncReject(NileSyncInvalidPolicy, NileInspectLocalView, "require positive local connection start time in milliseconds")
 	}
 	if err == nil {
-		a.local, err = snapshotNileHello(view)
+		a.local, err = snapshotHelloFor(view, a.network)
 	}
 	if err == nil {
-		a.hello, err = marshalNileLocalHello(a.local, from, startedAtMillis)
+		a.hello, err = marshalLocalHelloFor(a.local, from, startedAtMillis, a.network)
 	}
 	if err == nil {
 		err = a.recheckView()
@@ -107,11 +106,16 @@ func (s *NileInitialSync) ReceivePeerHello(source NileSyncSource, hello []byte) 
 }
 
 func snapshotNileHello(view NileHelloChainView) (NileChainSnapshot, error) {
+	return snapshotHelloFor(view, NileSyncNetwork())
+}
+
+func snapshotHelloFor(view NileHelloChainView, net SyncNetwork) (NileChainSnapshot, error) {
+	net = net.withDefaults()
 	local, err := view.Snapshot()
 	if err != nil {
 		return NileChainSnapshot{}, nileReadError("read local HELLO snapshot", err)
 	}
-	if err := local.validate(); err != nil {
+	if err := local.validateFor(net); err != nil {
 		return NileChainSnapshot{}, &NileAdmissionError{NileInvalidLocalView, NileInspectLocalView, err}
 	}
 	for i, n := range [...]int64{local.Lowest, local.Solid.Number, local.Head.Number} {
@@ -124,7 +128,7 @@ func snapshotNileHello(view NileHelloChainView) (NileChainSnapshot, error) {
 			return NileChainSnapshot{}, nileReadError(fmt.Sprintf("read local HELLO block %d", n), err)
 		case !found:
 			return NileChainSnapshot{}, nileReject(NileMissingHistory, NileInspectLocalView, "local HELLO boundary %d is missing", n)
-		case !nileLocalIDAt(id, n) || (n == local.Solid.Number && id != local.Solid.ID) ||
+		case !localIDAtFor(id, n, net.GenesisID) || (n == local.Solid.Number && id != local.Solid.ID) ||
 			(n == local.Head.Number && id != local.Head.ID):
 			return NileChainSnapshot{}, nileReject(NileInvalidLocalView, NileInspectLocalView,
 				"canonical block %d contradicts the local HELLO snapshot", n)
@@ -178,8 +182,13 @@ func makeNileHelloEndpoint(endpoint NileHelloEndpoint) (*core.Endpoint, error) {
 }
 
 func marshalNileLocalHello(local NileChainSnapshot, from *core.Endpoint, startedAtMillis int64) ([]byte, error) {
+	return marshalLocalHelloFor(local, from, startedAtMillis, NileSyncNetwork())
+}
+
+func marshalLocalHelloFor(local NileChainSnapshot, from *core.Endpoint, startedAtMillis int64, net SyncNetwork) ([]byte, error) {
+	net = net.withDefaults()
 	hello := &core.HelloMessage{
-		From: from, Version: config.NileP2PVersion, Timestamp: startedAtMillis,
+		From: from, Version: net.P2PVersion, Timestamp: startedAtMillis,
 		GenesisBlockId: &core.HelloMessage_BlockId{Hash: local.GenesisID[:]},
 		SolidBlockId:   &core.HelloMessage_BlockId{Hash: local.Solid.ID[:], Number: local.Solid.Number},
 		HeadBlockId:    &core.HelloMessage_BlockId{Hash: local.Head.ID[:], Number: local.Head.Number},

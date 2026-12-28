@@ -45,10 +45,9 @@ var precompiles = func() map[string]Precompile {
 		string(precompileAddr(0x03)):    tronRipemd160{}, // TRON: sha256(sha256(x)[:20]), NOT RIPEMD-160
 		string(precompileAddr(0x04)):    dataCopy{},
 		string(precompileAddr(0x05)):    bigModExp{},
-		string(precompileAddr(0x06)):    bn128Add{},       // alt_bn128 G1 addition (EIP-196)
-		string(precompileAddr(0x07)):    bn128ScalarMul{}, // alt_bn128 G1 scalar-mul (EIP-196)
-		string(precompileAddr(0x08)):    bn128Pairing{},   // alt_bn128 pairing check (EIP-197)
-		string(precompileAddr(0x20003)): ethRipemd160{},   // EVM-compat: the real RIPEMD-160
+		string(precompileAddr(0x06)): bn128Add{},       // alt_bn128 G1 addition (EIP-196)
+		string(precompileAddr(0x07)): bn128ScalarMul{}, // alt_bn128 G1 scalar-mul (EIP-196)
+		string(precompileAddr(0x08)): bn128Pairing{},   // alt_bn128 pairing check (EIP-197)
 	}
 	return m
 }()
@@ -74,8 +73,13 @@ func lookupPrecompile(addr []byte, cfg VMConfig, perm AccountPermissionReader) P
 	if pc := precompiles[string(addr)]; pc != nil {
 		return pc
 	}
-	if cfg.Forward6364 && string(addr) == string(precompileAddr(0x20009)) {
-		return blake2F{}
+	if cfg.Forward6364 {
+		switch string(addr) {
+		case string(precompileAddr(0x20003)):
+			return ethRipemd160{}
+		case string(precompileAddr(0x20009)):
+			return blake2F{}
+		}
 	}
 	if cfg.AllowOsaka && string(addr) == string(precompileAddr(0x0100)) {
 		return p256Verify{}

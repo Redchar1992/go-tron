@@ -10,6 +10,7 @@ import (
 
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/block/txidentity"
+	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/state"
@@ -169,7 +170,16 @@ func checkCommittedBlockIndex(store db.KV, role string, blockID []byte, b *core.
 func (n *Node) openCommittedLedger(store db.KV) error {
 	database := db.NewDatabase(store)
 	m := NewManager(database, 0)
-	m.nileLedger = n.cfg != nil && n.cfg.Network == "nile"
+	if n.cfg != nil {
+		switch n.cfg.Network {
+		case "nile":
+			m.nileLedger = true
+			m.expectedGenesisID = config.NileGenesisID
+		case "mainnet":
+			m.nileLedger = true
+			m.expectedGenesisID = config.MainnetGenesisID
+		}
+	}
 	if n.cfg != nil {
 		if err := m.bindGenesisWitnesses(n.cfg.Genesis); err != nil {
 			return err

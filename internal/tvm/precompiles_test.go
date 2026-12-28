@@ -53,7 +53,8 @@ func TestTronRipemd160(t *testing.T) {
 	}
 }
 
-// TestEthRipemd160 verifies 0x20003 is the real RIPEMD-160, left-padded.
+// TestEthRipemd160 verifies 0x20003 is the real RIPEMD-160, left-padded,
+// and is gated by Forward6364 (ALLOW_TVM_COMPATIBLE_EVM) matching java-tron.
 func TestEthRipemd160(t *testing.T) {
 	in := []byte("abc")
 	r := ripemd160.New()
@@ -63,6 +64,12 @@ func TestEthRipemd160(t *testing.T) {
 	out, _ := ethRipemd160{}.Run(in)
 	if !bytes.Equal(out, want) {
 		t.Fatalf("eth ripemd160 = %x, want %x", out, want)
+	}
+	if pc := lookupPrecompile(precompileAddr(0x20003), VMConfig{Forward6364: false}, nil); pc != nil {
+		t.Fatal("0x20003 ethRipemd160 must be disabled when Forward6364 (ALLOW_TVM_COMPATIBLE_EVM) is false")
+	}
+	if pc := lookupPrecompile(precompileAddr(0x20003), VMConfig{Forward6364: true}, nil); pc == nil {
+		t.Fatal("0x20003 ethRipemd160 must be enabled when Forward6364 (ALLOW_TVM_COMPATIBLE_EVM) is true")
 	}
 }
 

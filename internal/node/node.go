@@ -39,6 +39,7 @@ const (
 type Options struct {
 	Mode               Mode
 	P2PDisabled        bool
+	AllowLiveSync      bool
 	AllowNileSync      bool
 	NileWarnVMMismatch bool
 	NileDial           func(ctx context.Context, addr string) (net.Conn, error)
@@ -88,15 +89,21 @@ func (n *Node) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("node: %w", err)
 	}
-	useNileSync := false
+	useLiveSync := false
+	var syncNet p2p.SyncNetwork
 	if identity != nil {
-		if identity.Network != "nile" || !n.opts.AllowNileSync {
-			return fmt.Errorf("node: %s is preflight-only; use --check-network, not GTS1", identity.Network)
+		allowLive := n.opts.AllowLiveSync || n.opts.AllowNileSync
+		if (identity.Network != "nile" && identity.Network != "mainnet") || !allowLive {
+			return fmt.Errorf("node: %s is preflight-only; use --check-network or --live-sync, not GTS1", identity.Network)
 		}
 		if n.opts.Mode == ModeWitness {
-			return errors.New("node: nile witness production is disabled; run in read-only fullnode mode")
+			return fmt.Errorf("node: %s witness production is disabled; run in read-only fullnode mode", identity.Network)
 		}
-		useNileSync = true
+		syncNet, err = p2p.SyncNetworkForIdentity(identity)
+		if err != nil {
+			return fmt.Errorf("node: %w", err)
+		}
+		useLiveSync = true
 	}
 	committed, err := db.Open(n.cfg.Storage.Dir, n.cfg.Storage.Engine)
 	if err != nil {
@@ -129,19 +136,20 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 
 	if !n.opts.P2PDisabled && n.opts.Mode != ModeSolidity {
-		if useNileSync {
+		if useLiveSync {
 			// Retain at least 64 sessions. Only DPoS can authorize a deeper flush.
 			n.manager.SetSolidifyRetention(64)
 			if n.opts.NileWarnVMMismatch {
 				n.manager.SetNileWarnVMMismatch(true)
 			}
 			client := p2p.NewNileSyncClient(n.manager.NileSyncView(), p2p.NileClientConfig{
+				Network:       syncNet,
 				Peers:         n.cfg.Net.Peers,
 				LocalPort:     uint16(n.cfg.Net.P2PPort),
 				BatchSize:     n.opts.NileBatchSize,
 				MaxSyncRounds: n.opts.NileMaxRounds,
 				Dial:          n.opts.NileDial,
-			}, n.log.With("sys", "nile-p2p"))
+			}, n.log.With("sys", syncNet.Name+"-p2p"))
 			if err := client.Start(ctx); err != nil {
 				_ = n.committed.Close()
 				n.committed = nil

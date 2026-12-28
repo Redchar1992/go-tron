@@ -31,8 +31,10 @@ func main() {
 		witness            = flag.Bool("witness", false, "run as a Super Representative (block producer)")
 		solidity           = flag.Bool("solidity", false, "run as a solidity (confirmed-state) node")
 		p2pDisable         = flag.Bool("p2p-disable", false, "disable P2P networking (isolated API/diagnostics)")
-		nileSync           = flag.Bool("nile-sync", false, "enable real Nile java-tron P2P sync (non-producing fullnode only)")
-		nileWarnVMMismatch = flag.Bool("nile-warn-vm-mismatch", false, "log VM result mismatches as warnings during live Nile sync instead of halting")
+		liveSync           = flag.Bool("live-sync", false, "enable real TRON java-tron P2P sync for mainnet or nile (non-producing fullnode only)")
+		nileSync           = flag.Bool("nile-sync", false, "alias for --live-sync (backward compatible with Nile deployments)")
+		warnVMMismatch     = flag.Bool("warn-vm-mismatch", false, "log VM result mismatches as warnings during live sync instead of halting")
+		nileWarnVMMismatch = flag.Bool("nile-warn-vm-mismatch", false, "alias for --warn-vm-mismatch")
 		importSnapshot     = flag.String("import-snapshot", "", "import a cold java-tron LevelDB database/ snapshot into a new Pebble directory and exit")
 		importOut          = flag.String("import-out", "", "destination Pebble directory for --import-snapshot (defaults to config storage.dir)")
 		replayPath         = flag.String("replay", "", "differential-replay a captured-block fixture and exit (diagnostic)")
@@ -217,8 +219,9 @@ func main() {
 	n := node.New(cfg, node.Options{
 		Mode:               mode,
 		P2PDisabled:        *p2pDisable,
+		AllowLiveSync:      *liveSync || *nileSync,
 		AllowNileSync:      *nileSync,
-		NileWarnVMMismatch: *nileWarnVMMismatch,
+		NileWarnVMMismatch: *warnVMMismatch || *nileWarnVMMismatch,
 	}, log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
