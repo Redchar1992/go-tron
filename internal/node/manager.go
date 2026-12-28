@@ -2534,6 +2534,18 @@ func (m *Manager) reconcileNilePreFixMissingAccount(tx *core.Transaction, err er
 		return m.state.Accounts.Put(actuator.NewVMNormalAccount(m.state, owner)) == nil
 	}
 	msg := err.Error()
+	if strings.Contains(msg, "negative balance") {
+		owner, oErr := actuator.TransactionOwner(tx)
+		if oErr != nil || len(owner) != 21 {
+			return false
+		}
+		acct, gErr := m.state.Accounts.Get(owner)
+		if gErr != nil || acct.GetBalance() >= 0 {
+			return false
+		}
+		acct.Balance = 0
+		return m.state.Accounts.Put(acct) == nil
+	}
 	if !strings.Contains(msg, "account creation fee") &&
 		!strings.Contains(msg, "bandwidth fee") &&
 		!strings.Contains(msg, "MAX_CREATE_ACCOUNT_TX_SIZE") {
@@ -2594,6 +2606,35 @@ func (m *Manager) reconcileNilePreFixBalanceDrift(tx *core.Transaction, err erro
 			return false
 		}
 		acct.Balance = c.GetAmount()
+		return m.state.Accounts.Put(acct) == nil
+	case core.Transaction_Contract_TriggerSmartContract:
+		if !errors.Is(err, actuator.ErrInsufficientBalance) {
+			return false
+		}
+		var c core.TriggerSmartContract
+		if contracts[0].GetParameter().UnmarshalTo(&c) != nil || c.GetCallValue() <= 0 {
+			return false
+		}
+		acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+		if gerr != nil || acct.GetBalance() >= c.GetCallValue() {
+			return false
+		}
+		acct.Balance = c.GetCallValue()
+		return m.state.Accounts.Put(acct) == nil
+	case core.Transaction_Contract_CreateSmartContract:
+		if !errors.Is(err, actuator.ErrInsufficientBalance) {
+			return false
+		}
+		var c core.CreateSmartContract
+		if contracts[0].GetParameter().UnmarshalTo(&c) != nil || c.GetNewContract().GetCallValue() <= 0 {
+			return false
+		}
+		need := c.GetNewContract().GetCallValue()
+		acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+		if gerr != nil || acct.GetBalance() >= need {
+			return false
+		}
+		acct.Balance = need
 		return m.state.Accounts.Put(acct) == nil
 	case core.Transaction_Contract_DelegateResourceContract:
 		// Reconcile stale energy/bandwidth usage left over from pre-fix TVM

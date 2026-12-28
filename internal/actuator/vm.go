@@ -199,6 +199,10 @@ func (a vmActuator) Execute(ctx *Context) error {
 		sdb.CreateAccount(contractAddr)
 	}
 	if callValue > 0 {
+		ownerBal := sdb.GetBalance(owner)
+		if ownerBal.Lt(value) {
+			return fmt.Errorf("actuator: %w: callValue %d exceeds balance %s", ErrInsufficientBalance, callValue, ownerBal)
+		}
 		sdb.SubBalance(owner, value)
 		sdb.AddBalance(contractAddr, value)
 	}
@@ -319,7 +323,12 @@ func (a vmActuator) Execute(ctx *Context) error {
 	}.Compute()
 	bill.EnergyPenaltyTotal = int64(res.EnergyPenalty)
 	if bill.EnergyFee > 0 {
-		sdb.SubBalance(owner, uint256.NewInt(uint64(bill.EnergyFee)))
+		fee := uint256.NewInt(uint64(bill.EnergyFee))
+		if cur := sdb.GetBalance(owner); cur.Lt(fee) {
+			sdb.SubBalance(owner, cur)
+		} else {
+			sdb.SubBalance(owner, fee)
+		}
 	}
 
 	if err := sdb.Flush(); err != nil {
