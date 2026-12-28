@@ -2,11 +2,56 @@ package site
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func TestLiveNavigationLinks(t *testing.T) {
+	// Links must remain available when the node is offline.
+	offline := httptest.NewServer(http.NotFoundHandler())
+	defer offline.Close()
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want map[string]string
+	}{
+		{"defaults", Config{}, map[string]string{
+			"portal": "http://127.0.0.1:18080", "dex": "http://127.0.0.1:18200",
+			"lend": "http://127.0.0.1:18380", "energy": "http://127.0.0.1:18480",
+		}},
+		{"custom", Config{
+			PortalURL: " https://suite.example/ ", DEXURL: "https://dex.example/trade?pair=TRX",
+			LendURL: "/lend/", EnergyURL: "http://localhost:8000/#energy",
+		}, map[string]string{
+			"portal": "https://suite.example/", "dex": "https://dex.example/trade?pair=TRX",
+			"lend": "/lend/", "energy": "http://localhost:8000/#energy",
+		}},
+		{"independent fallbacks", Config{
+			PortalURL: "javascript:void(0)", DEXURL: "/dex", EnergyURL: "https://user@example.org/",
+		}, map[string]string{
+			"portal": DefaultPortalURL, "dex": "/dex", "lend": DefaultLendURL, "energy": DefaultEnergyURL,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			cfg.HTTPURL, cfg.RPCURL, cfg.GRPCAddr = offline.URL, offline.URL, "127.0.0.1:1"
+			rec := httptest.NewRecorder()
+			NewServer(cfg).Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/api/live", nil))
+			var live struct {
+				Links map[string]string `json:"links"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &live); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusOK || !maps.Equal(live.Links, tc.want) {
+				t.Fatalf("status %d, links %v, want %v", rec.Code, live.Links, tc.want)
+			}
+		})
+	}
+}
 
 func TestSiteLiveBlockAndProbe(t *testing.T) {
 	httpUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

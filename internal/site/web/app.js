@@ -34,6 +34,10 @@ async function fetchLive() {
   try {
     const res = await fetch("/api/live", { cache: "no-store" });
     const d = await res.json();
+    document.querySelectorAll("a[data-eco]").forEach((link) => {
+      const url = d.links?.[link.dataset.eco];
+      if (url) link.href = url;
+    });
     ui.lastTickAt = Date.now();
 
     const head = d.headBlock || 0;

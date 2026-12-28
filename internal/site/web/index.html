@@ -30,10 +30,10 @@
           <span id="livePillText">连接中…</span>
         </div>
         <div class="eco-links">
-          <a href="http://127.0.0.1:18080" target="_blank" rel="noopener">总览</a>
-          <a href="http://127.0.0.1:18200" target="_blank" rel="noopener">DEX</a>
-          <a href="http://127.0.0.1:18380" target="_blank" rel="noopener">Lend</a>
-          <a href="http://127.0.0.1:18480" target="_blank" rel="noopener">Energy</a>
+          <a data-eco="portal" href="http://127.0.0.1:18080" target="_blank" rel="noopener">总览</a>
+          <a data-eco="dex" href="http://127.0.0.1:18200" target="_blank" rel="noopener">DEX</a>
+          <a data-eco="lend" href="http://127.0.0.1:18380" target="_blank" rel="noopener">Lend</a>
+          <a data-eco="energy" href="http://127.0.0.1:18480" target="_blank" rel="noopener">Energy</a>
         </div>
       </div>
     </div>
@@ -284,13 +284,16 @@
           <h2>3 条命令接入 TRON Nile</h2>
           <p class="section-sub">编译单文件 Go 二进制，接入真实 Nile P2P 网络并开放 HTTP / EVM / gRPC。</p>
           <div class="eco-cards">
-            <a class="eco-pill" href="http://127.0.0.1:18200" target="_blank" rel="noopener">
+            <a class="eco-pill" data-eco="portal" href="http://127.0.0.1:18080" target="_blank" rel="noopener">
+              <strong>TRON 总览</strong><span>生态控制台 ↗</span>
+            </a>
+            <a class="eco-pill" data-eco="dex" href="http://127.0.0.1:18200" target="_blank" rel="noopener">
               <strong>TRON Perp DEX</strong><span>永续交易终端 ↗</span>
             </a>
-            <a class="eco-pill" href="http://127.0.0.1:18380" target="_blank" rel="noopener">
+            <a class="eco-pill" data-eco="lend" href="http://127.0.0.1:18380" target="_blank" rel="noopener">
               <strong>Lend-Solvent</strong><span>隔离借贷协议 ↗</span>
             </a>
-            <a class="eco-pill" href="http://127.0.0.1:18480" target="_blank" rel="noopener">
+            <a class="eco-pill" data-eco="energy" href="http://127.0.0.1:18480" target="_blank" rel="noopener">
               <strong>TRON Energy</strong><span>能量租赁平台 ↗</span>
             </a>
           </div>

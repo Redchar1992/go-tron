@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -24,6 +25,14 @@ import (
 //go:embed web/*
 var webFS embed.FS
 
+// Default navigation targets for the local TRON suite.
+const (
+	DefaultPortalURL = "http://127.0.0.1:18080"
+	DefaultDEXURL    = "http://127.0.0.1:18200"
+	DefaultLendURL   = "http://127.0.0.1:18380"
+	DefaultEnergyURL = "http://127.0.0.1:18480"
+)
+
 // Config configures upstream endpoints for the go-tron official site & live explorer.
 type Config struct {
 	HTTPURL    string
@@ -31,6 +40,10 @@ type Config struct {
 	GRPCAddr   string
 	RemoteNile string
 	ProcName   string
+	PortalURL  string
+	DEXURL     string
+	LendURL    string
+	EnergyURL  string
 	HTTPClient *http.Client
 }
 
@@ -46,15 +59,15 @@ type Server struct {
 }
 
 const (
-	defaultPerpVaultEVM   = "0x662ae3a939a985260a417d035d175ab9f82730c6"
-	defaultPerpVaultB58   = "TKHRJdJ3cTGS8d3gZR7kTcbAezdTjW7yzp"
-	defaultMockUSDTEVM    = "0x096a4fc7c28d4ff9a4fefdd1fa6debbc522dc38c"
-	defaultMockUSDTB58    = "TApzSSvogm16wGT3WHoeigVEtocUGDr2RZ"
-	defaultLendMorphoEVM  = "0x84e5B02B5aED3F66c10dbF53d1D4ca0AFa631BF4"
-	defaultLendLoanEVM    = "0xB8fA0154Fd3991a16cb74462439f7fE6a76E769c"
-	defaultEnergyPoolB58  = "TCrDi83pUoK17GbwxN1SckM3YNXzahWvoN"
-	balanceOfSelectorHex  = "0x70a08231"
-	totalSupplySelector   = "0x18160ddd"
+	defaultPerpVaultEVM  = "0x662ae3a939a985260a417d035d175ab9f82730c6"
+	defaultPerpVaultB58  = "TKHRJdJ3cTGS8d3gZR7kTcbAezdTjW7yzp"
+	defaultMockUSDTEVM   = "0x096a4fc7c28d4ff9a4fefdd1fa6debbc522dc38c"
+	defaultMockUSDTB58   = "TApzSSvogm16wGT3WHoeigVEtocUGDr2RZ"
+	defaultLendMorphoEVM = "0x84e5B02B5aED3F66c10dbF53d1D4ca0AFa631BF4"
+	defaultLendLoanEVM   = "0xB8fA0154Fd3991a16cb74462439f7fE6a76E769c"
+	defaultEnergyPoolB58 = "TCrDi83pUoK17GbwxN1SckM3YNXzahWvoN"
+	balanceOfSelectorHex = "0x70a08231"
+	totalSupplySelector  = "0x18160ddd"
 )
 
 var allowedProbeRPCMethods = map[string]bool{
@@ -68,6 +81,23 @@ var allowedProbeRPCMethods = map[string]bool{
 	"eth_call":             true,
 }
 
+// Navigation URLs are published to browsers. Accept web links and paths
+// served by the same reverse proxy, without forwarding URL credentials.
+func navigationURL(raw, fallback string) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return fallback
+	}
+	if (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" {
+		return raw
+	}
+	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && !strings.Contains(raw, "\\") {
+		return raw
+	}
+	return fallback
+}
+
 // NewServer constructs a go-tron official website HTTP server.
 func NewServer(cfg Config) *Server {
 	if cfg.HTTPURL == "" {
@@ -79,6 +109,10 @@ func NewServer(cfg Config) *Server {
 	if cfg.GRPCAddr == "" {
 		cfg.GRPCAddr = "127.0.0.1:50051"
 	}
+	cfg.PortalURL = navigationURL(cfg.PortalURL, DefaultPortalURL)
+	cfg.DEXURL = navigationURL(cfg.DEXURL, DefaultDEXURL)
+	cfg.LendURL = navigationURL(cfg.LendURL, DefaultLendURL)
+	cfg.EnergyURL = navigationURL(cfg.EnergyURL, DefaultEnergyURL)
 	client := cfg.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 4 * time.Second}
@@ -226,17 +260,23 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          nodeInfoErr == nil || rpcOK,
-		"fetchedAt":   time.Now().UTC().Format(time.RFC3339),
-		"network":     "TRON Nile",
-		"headBlock":   head,
-		"headHash":    nodeInfo.HeadBlockID,
-		"headTimeMs":  latestBlockTime,
-		"remoteHead":  remoteHead,
-		"lag":         lag,
-		"p2pPort":     nodeInfo.P2PPort,
-		"p2pVersion":  nodeInfo.P2PVersion,
-		"process":     proc,
+		"ok":         nodeInfoErr == nil || rpcOK,
+		"fetchedAt":  time.Now().UTC().Format(time.RFC3339),
+		"network":    "TRON Nile",
+		"headBlock":  head,
+		"headHash":   nodeInfo.HeadBlockID,
+		"headTimeMs": latestBlockTime,
+		"remoteHead": remoteHead,
+		"lag":        lag,
+		"p2pPort":    nodeInfo.P2PPort,
+		"p2pVersion": nodeInfo.P2PVersion,
+		"process":    proc,
+		"links": map[string]string{
+			"portal": s.cfg.PortalURL,
+			"dex":    s.cfg.DEXURL,
+			"lend":   s.cfg.LendURL,
+			"energy": s.cfg.EnergyURL,
+		},
 		"protocols": map[string]any{
 			"http": map[string]any{"ok": nodeInfoErr == nil, "endpoint": s.cfg.HTTPURL},
 			"evm": map[string]any{

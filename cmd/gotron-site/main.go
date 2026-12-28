@@ -21,6 +21,10 @@ func main() {
 		grpcAddr   = flag.String("grpc", "127.0.0.1:50051", "go-tron gRPC endpoint host:port")
 		remoteNile = flag.String("remote-nile", "https://nile.trongrid.io", "reference Nile HTTP endpoint for lag measurement (empty to disable)")
 		procName   = flag.String("proc-name", "gotron", "local process name to sample live RSS/CPU telemetry")
+		portalURL  = flag.String("portal-url", site.DefaultPortalURL, "ecosystem portal link")
+		dexURL     = flag.String("dex-url", site.DefaultDEXURL, "TRON Perp DEX link")
+		lendURL    = flag.String("lend-url", site.DefaultLendURL, "Lend-Solvent link")
+		energyURL  = flag.String("energy-url", site.DefaultEnergyURL, "TRON Energy link")
 	)
 	flag.Parse()
 
@@ -30,6 +34,10 @@ func main() {
 		GRPCAddr:   *grpcAddr,
 		RemoteNile: *remoteNile,
 		ProcName:   *procName,
+		PortalURL:  *portalURL,
+		DEXURL:     *dexURL,
+		LendURL:    *lendURL,
+		EnergyURL:  *energyURL,
 	})
 
 	httpServer := &http.Server{
