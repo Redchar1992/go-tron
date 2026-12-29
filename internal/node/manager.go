@@ -2564,21 +2564,36 @@ func (m *Manager) reconcileNilePreFixMissingAccount(tx *core.Transaction, err er
 
 // reconcileNilePreFixBalanceDrift reconciles small account balance shortfalls
 // caused by pre-fix standby reward cycles on an upgraded mid-sync Nile DB
-// (only active when --nile-warn-vm-mismatch is set and the on-chain receipt is SUCCESS).
+// (only active when --nile-warn-vm-mismatch is set). Native contracts require
+// an on-chain SUCCESS receipt; VM contracts (Trigger/Create) check callValue
+// before entering TVM, so any included VM receipt (SUCCESS/REVERT/OUT_OF_ENERGY)
+// proves owner.Balance >= callValue on chain.
 func (m *Manager) reconcileNilePreFixBalanceDrift(tx *core.Transaction, err error) bool {
 	if tx == nil || err == nil {
 		return false
 	}
 	rets := tx.GetRet()
-	if len(rets) == 0 || rets[0].GetContractRet() != core.Transaction_Result_SUCCESS {
+	if len(rets) == 0 {
 		return false
 	}
+	ret := rets[0].GetContractRet()
 	contracts := tx.GetRawData().GetContract()
 	if len(contracts) != 1 {
 		return false
 	}
+	ctype := contracts[0].GetType()
+	switch ctype {
+	case core.Transaction_Contract_TriggerSmartContract, core.Transaction_Contract_CreateSmartContract:
+		if ret == core.Transaction_Result_DEFAULT || ret == core.Transaction_Result_UNKNOWN {
+			return false
+		}
+	default:
+		if ret != core.Transaction_Result_SUCCESS {
+			return false
+		}
+	}
 	msg := err.Error()
-	switch contracts[0].GetType() {
+	switch ctype {
 	case core.Transaction_Contract_FreezeBalanceV2Contract:
 		if !strings.Contains(msg, "frozenBalance must be less than or equal to accountBalance") {
 			return false
