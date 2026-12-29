@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"sort"
+	"strconv"
 
 	"github.com/holiman/uint256"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/state"
+	"github.com/Redchar1992/go-tron/internal/tvm"
 )
 
 // vmStateDB adapts the node's chain stores (state.State over the revoking db) to the TVM's
@@ -83,6 +86,9 @@ type vmAccount struct {
 	dirtySlot       map[[32]byte]bool // slots Flush must persist
 	balDirty        bool
 	codeDirty       bool
+	tokens          map[string]int64 // loaded or mutated TRC10 AssetV2 balances (keyed by decimal token ID)
+	tokensLoaded    bool
+	tokensDirty     bool
 	childMetadata   *core.SmartContract // immutable; staged with a nested CREATE's code
 	frozenV2        [2]int64            // new bandwidth and energy principal in this transaction
 	voting          *vmVoteState        // immutable once installed, replaced on the next successful action
@@ -101,6 +107,8 @@ func (a *vmAccount) clone() *vmAccount {
 		balanceErr:    a.balanceErr,
 		balDirty:      a.balDirty,
 		codeDirty:     a.codeDirty,
+		tokensLoaded:  a.tokensLoaded,
+		tokensDirty:   a.tokensDirty,
 		childMetadata: a.childMetadata,
 		frozenV2:      a.frozenV2,
 		voting:        a.voting,
@@ -110,6 +118,12 @@ func (a *vmAccount) clone() *vmAccount {
 	}
 	if a.code != nil {
 		c.code = append([]byte(nil), a.code...)
+	}
+	if len(a.tokens) > 0 {
+		c.tokens = make(map[string]int64, len(a.tokens))
+		for k, v := range a.tokens {
+			c.tokens[k] = v
+		}
 	}
 	c.storage = make(map[[32]byte][32]byte, len(a.storage))
 	for k, v := range a.storage {
@@ -223,6 +237,83 @@ func (s *vmStateDB) SubBalance(addr []byte, amount *uint256.Int) {
 	a.balance.Sub(&a.balance, amount)
 	a.balDirty = true
 	a.exists = true
+}
+
+func (s *vmStateDB) loadTokens(addr []byte, a *vmAccount) error {
+	if a.tokensLoaded {
+		return nil
+	}
+	a.tokens = make(map[string]int64)
+	acct, err := s.st.Accounts.Get(addr)
+	if err == nil {
+		for k, v := range acct.AssetV2 {
+			a.tokens[k] = v
+		}
+	} else if !errors.Is(err, db.ErrNotFound) {
+		return fmt.Errorf("actuator: read TRC10 account %x: %w", addr, err)
+	}
+	a.tokensLoaded = true
+	return nil
+}
+
+// TVMTokenBalance returns addr's working TRC10 AssetV2 balance for tokenID.
+func (s *vmStateDB) TVMTokenBalance(addr []byte, tokenID int64) (int64, error) {
+	a := s.load(addr)
+	if err := s.loadTokens(addr, a); err != nil {
+		return 0, err
+	}
+	return a.tokens[strconv.FormatInt(tokenID, 10)], nil
+}
+
+// TVMTokenTransfer validates and transfers amount of TRC10 tokenID from from to to
+// inside the transaction's journaled working copy (rolled back on Snapshot revert).
+// Matches java-tron Program.callToAddress + VMUtils.validateForSmartContract (TRC10).
+func (s *vmStateDB) TVMTokenTransfer(from, to []byte, tokenID, amount int64, createIfMissing bool) error {
+	if amount <= 0 || bytes.Equal(from, to) {
+		return nil
+	}
+	idStr := strconv.FormatInt(tokenID, 10)
+	if _, err := s.st.AssetIssues.Get([]byte(idStr), true); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return tvm.ErrTransferFailed
+		}
+		return err
+	}
+	src := s.load(from)
+	if !src.exists {
+		return tvm.ErrTransferFailed
+	}
+	if err := s.loadTokens(from, src); err != nil {
+		return err
+	}
+	srcBal := src.tokens[idStr]
+	if srcBal < amount {
+		return tvm.ErrTransferFailed
+	}
+	dst := s.load(to)
+	if !dst.exists {
+		allowCreate := createIfMissing
+		if v, ok, err := s.st.Properties.GetInt64([]byte("ALLOW_TVM_SOLIDITY_059")); err == nil && ok {
+			allowCreate = v == 1
+		}
+		if !allowCreate {
+			return tvm.ErrTransferFailed
+		}
+		dst.exists = true
+		dst.balDirty = true
+	}
+	if err := s.loadTokens(to, dst); err != nil {
+		return err
+	}
+	dstBal := dst.tokens[idStr]
+	if dstBal > math.MaxInt64-amount {
+		return tvm.ErrTransferFailed
+	}
+	src.tokens[idStr] = srcBal - amount
+	src.tokensDirty = true
+	dst.tokens[idStr] = dstBal + amount
+	dst.tokensDirty = true
+	return nil
 }
 
 // GetCode returns the account code (nil if absent).
@@ -434,8 +525,10 @@ func (s *vmStateDB) flushDirty() error {
 	}
 	sort.Strings(dirtyKeys)
 
-	// Pass 1: sweep TRC10 assets for any SELFDESTRUCT accounts before balances
-	// are flushed or destroyed accounts are deleted.
+	// Pass 1: sweep legacy (pre-AssetV2) TRC10 assets for any SELFDESTRUCT accounts
+	// before balances are flushed or destroyed accounts are deleted. AssetV2 balances
+	// are swept in-memory inside TVMSelfDestruct so snapshots/reverts and subsequent
+	// TOKENBALANCE/CALLTOKEN ops observe them cleanly.
 	for _, k := range dirtyKeys {
 		a := s.dirty[k]
 		if len(a.sweptTo) == 0 {
@@ -449,11 +542,14 @@ func (s *vmStateDB) flushDirty() error {
 			}
 			return fmt.Errorf("actuator: selfdestruct read source assets: %w", err)
 		}
+		sweepV2 := !a.tokensLoaded
 		hasAssets := false
-		for _, v := range srcAcct.AssetV2 {
-			if v > 0 {
-				hasAssets = true
-				break
+		if sweepV2 {
+			for _, v := range srcAcct.AssetV2 {
+				if v > 0 {
+					hasAssets = true
+					break
+				}
 			}
 		}
 		if !hasAssets {
@@ -474,7 +570,7 @@ func (s *vmStateDB) flushDirty() error {
 			}
 			dstAcct = NewVMNormalAccount(s.st, a.sweptTo)
 		}
-		if len(srcAcct.AssetV2) > 0 {
+		if sweepV2 && len(srcAcct.AssetV2) > 0 {
 			if dstAcct.AssetV2 == nil {
 				dstAcct.AssetV2 = make(map[string]int64, len(srcAcct.AssetV2))
 			}
@@ -529,10 +625,10 @@ func (s *vmStateDB) flushDirty() error {
 			}
 			continue
 		}
-		if a.balDirty || a.voting != nil {
+		if a.balDirty || a.tokensDirty || a.voting != nil {
 			acct, err := s.st.Accounts.Get(addr)
 			if err != nil {
-				if !errors.Is(err, db.ErrNotFound) || a.frozenV2 != [2]int64{} || (a.voting != nil && !a.balDirty) {
+				if !errors.Is(err, db.ErrNotFound) || a.frozenV2 != [2]int64{} || (a.voting != nil && !a.balDirty && !a.tokensDirty) {
 					return fmt.Errorf("actuator: flush balance: %w", err)
 				}
 				acct = NewVMNormalAccount(s.st, addr)
@@ -556,7 +652,16 @@ func (s *vmStateDB) flushDirty() error {
 					return err
 				}
 			}
-			acct.Balance = int64(a.balance.Uint64())
+			if a.tokensDirty {
+				if len(a.tokens) == 0 {
+					acct.AssetV2 = nil
+				} else {
+					acct.AssetV2 = maps.Clone(a.tokens)
+				}
+			}
+			if a.balDirty {
+				acct.Balance = int64(a.balance.Uint64())
+			}
 			if err := s.st.Accounts.Put(acct); err != nil {
 				return err
 			}

@@ -21,6 +21,12 @@ var (
 	ErrStaticStateChange = errors.New("tvm: state change in static context")
 	// ErrReturnDataOutOfBounds is returned when RETURNDATACOPY reads past the buffer.
 	ErrReturnDataOutOfBounds = errors.New("tvm: return data out of bounds")
+	// ErrTransferFailed mirrors java-tron Program.TransferException (under
+	// ALLOW_TVM_CONSTANTINOPLE): halts the frame without consuming remaining energy.
+	ErrTransferFailed = errors.New("tvm: transfer failed")
+	// ErrInvalidTokenID is returned when a TRC10 opcode receives an invalid token ID
+	// and consumes all remaining energy (java-tron BytecodeExecutionException).
+	ErrInvalidTokenID = errors.New("tvm: invalid token id")
 )
 
 // memLimit is java-tron's 3 MB cap on a single execution's memory (EnergyCost MEM_LIMIT).
@@ -314,10 +320,16 @@ func (in *interpreter) runFrame(sc *scope) *Result {
 	return res
 }
 
-// fail builds a Result for a VM exception: all energy is consumed.
+// fail builds a Result for a VM exception: all energy is consumed, except
+// ErrTransferFailed (java-tron VM.java:93 TransferException) which preserves
+// remaining energy.
 func (in *interpreter) fail(sc *scope, err error) *Result {
+	used := in.meter.limit
+	if errors.Is(err, ErrTransferFailed) {
+		used = in.meter.used
+	}
 	return &Result{
-		EnergyUsed:    in.meter.limit,
+		EnergyUsed:    used,
 		EnergyPenalty: in.penalty,
 		Err:           err,
 		FaultPC:       sc.pc,

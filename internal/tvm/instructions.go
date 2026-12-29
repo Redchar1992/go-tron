@@ -156,7 +156,8 @@ func buildTable() {
 		t[op] = &operation{exec: makeSwap(n), gas: constGas(gasVeryLow), pop: n + 1, push: n + 1}
 	}
 
-	// 0xd0 — TRON token (TRC10) ops (M3.1: read-side plumbing; CALLTOKEN deferred to M3.3).
+	// 0xd0 — TRON token (TRC10) ops.
+	t[CALLTOKEN] = &operation{exec: opCalltoken, gas: gasCalltoken, pop: 8, push: 1}
 	reg(TOKENBALANCE, opTokenbalance, constGas(20), 2, 1)
 	reg(CALLTOKENVALUE, opCalltokenvalue, constGas(gasBase), 0, 1)
 	reg(CALLTOKENID, opCalltokenid, constGas(gasBase), 0, 1)
@@ -200,6 +201,7 @@ func buildTable() {
 	gate(BASEFEE, func(c VMConfig) bool { return c.AllowLondon })
 	gate(SELFBALANCE, func(c VMConfig) bool { return c.AllowIstanbul })
 	transferTrc10 := func(c VMConfig) bool { return c.AllowTransferTrc10 }
+	gate(CALLTOKEN, transferTrc10)
 	gate(TOKENBALANCE, transferTrc10)
 	gate(CALLTOKENVALUE, transferTrc10)
 	gate(CALLTOKENID, transferTrc10)
@@ -824,17 +826,82 @@ func opReturndatacopy(in *interpreter, sc *scope) error {
 	return nil
 }
 
-// ---- TRC10 token plumbing (M3.1: structure only; token transfer is M3.3) ----
+// ---- TRC10 token operations (0xd0..0xd3) ----
 
-func opCalltokenvalue(in *interpreter, sc *scope) error { return sc.stack.push(uint256.Int{}) }
-func opCalltokenid(in *interpreter, sc *scope) error    { return sc.stack.push(uint256.Int{}) }
+const minTokenID = 1_000_000
+
+func opCalltokenvalue(in *interpreter, sc *scope) error {
+	if sc.contract.TokenValue != nil {
+		return sc.stack.push(*sc.contract.TokenValue)
+	}
+	return sc.stack.push(uint256.Int{})
+}
+
+func opCalltokenid(in *interpreter, sc *scope) error {
+	if sc.contract.TokenID != nil {
+		return sc.stack.push(*sc.contract.TokenID)
+	}
+	return sc.stack.push(uint256.Int{})
+}
 
 func opTokenbalance(in *interpreter, sc *scope) error {
-	// pops address, tokenId; TRC10 asset balances are not modeled until M3.3 -> 0.
-	sc.stack.pop()
-	id := sc.stack.peek(0)
-	id.Clear()
+	// java-tron OperationActions.tokenBalanceAction: pops tokenId first (top),
+	// then address second.
+	tokenIDW, _ := sc.stack.pop()
+	addrW := sc.stack.peek(0)
+	var tokenID int64
+	if in.cfg.AllowMultiSign {
+		// java-tron Program.checkTokenIdInTokenBalance:
+		// signed 256-bit value must fit in int64, and must be > MIN_TOKEN_ID (1_000_000).
+		if tokenIDW[3]&(1<<63) != 0 {
+			// Two's-complement negative word: fits in signed int64 only if high 193 bits are all 1.
+			if tokenIDW[3] != ^uint64(0) || tokenIDW[2] != ^uint64(0) || tokenIDW[1] != ^uint64(0) || tokenIDW[0] < (1<<63) {
+				if in.cfg.AllowConstantinople {
+					return ErrTransferFailed
+				}
+				return ErrInvalidTokenID
+			}
+			return ErrInvalidTokenID
+		}
+		if !tokenIDW.IsUint64() || tokenIDW.Uint64() > (1<<63-1) {
+			if in.cfg.AllowConstantinople {
+				return ErrTransferFailed
+			}
+			return ErrInvalidTokenID
+		}
+		tokenID = int64(tokenIDW.Uint64())
+		if tokenID <= minTokenID {
+			return ErrInvalidTokenID
+		}
+	} else {
+		tokenID = int64(tokenIDW.Uint64())
+	}
+	if ts, ok := in.evm.state.(trc10State); ok {
+		bal, err := ts.TVMTokenBalance(wordToAddr(addrW), tokenID)
+		if err != nil {
+			return err
+		}
+		if bal < 0 {
+			bal = 0
+		}
+		addrW.SetUint64(uint64(bal))
+		return nil
+	}
+	addrW.Clear()
 	return nil
+}
+
+func opCalltoken(in *interpreter, sc *scope) error {
+	gasW, _ := sc.stack.pop()
+	addrW, _ := sc.stack.pop()
+	tokenValue, _ := sc.stack.pop()
+	tokenID, _ := sc.stack.pop()
+	inOff, _ := sc.stack.pop()
+	inSize, _ := sc.stack.pop()
+	outOff, _ := sc.stack.pop()
+	outSize, _ := sc.stack.pop()
+	args := sc.mem.get(inOff.Uint64(), inSize.Uint64())
+	return in.evm.doCallToken(in, sc, wordToAddr(&addrW), &tokenValue, &tokenID, clampU64(gasW), args, outOff.Uint64(), outSize.Uint64())
 }
 
 // ---- CALL family ----

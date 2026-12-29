@@ -87,6 +87,39 @@ func (s *vmExecutionState) TVMSelfDestruct(owner, beneficiary []byte) error {
 				}
 			}
 		}
+		// Sweep TRC10 AssetV2 balances in-memory so snapshots/reverts and subsequent
+		// TOKENBALANCE/CALLTOKEN ops in the same transaction observe them immediately.
+		if err := s.loadTokens(owner, a); err != nil {
+			return s.failInput("SELFDESTRUCT tokens", err)
+		}
+		hasV2 := false
+		for _, v := range a.tokens {
+			if v > 0 {
+				hasV2 = true
+				break
+			}
+		}
+		if hasV2 {
+			b := s.load(beneficiary)
+			if b.balanceErr != nil {
+				return s.failInput("SELFDESTRUCT beneficiary", b.balanceErr)
+			}
+			if err := s.loadTokens(beneficiary, b); err != nil {
+				return s.failInput("SELFDESTRUCT beneficiary tokens", err)
+			}
+			if !b.exists {
+				b.exists = true
+				b.balDirty = true
+			}
+			for id, v := range a.tokens {
+				if v > 0 {
+					b.tokens[id] += v
+					b.tokensDirty = true
+				}
+			}
+			clear(a.tokens)
+			a.tokensDirty = true
+		}
 		a.sweptTo = bytes.Clone(beneficiary)
 	} else if destroy {
 		if !a.balance.IsZero() {

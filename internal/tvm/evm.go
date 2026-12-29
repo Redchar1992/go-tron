@@ -1,6 +1,12 @@
 package tvm
 
-import "github.com/holiman/uint256"
+import (
+	"bytes"
+	"errors"
+	"math"
+
+	"github.com/holiman/uint256"
+)
 
 // EVM is the cross-frame execution context: the account state, the block context, the
 // config, and the current call depth. It runs the top-level message frame and the nested
@@ -228,6 +234,196 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 		evm.depth--
 	}
 	in.penalty += res.EnergyPenalty // ProgramResult.merge includes reverted/faulted children's penalties
+	in.mergeUsage(res.ContractUsage)
+
+	in.meter.restore(budget - res.EnergyUsed)
+
+	if res.Err != nil || res.Reverted {
+		evm.state.RevertToSnapshot(snap)
+		evm.logs = evm.logs[:logMark]
+		if res.Err != nil {
+			sc.returnData = nil
+		} else {
+			sc.returnData = res.Return
+			writeReturn(sc.mem, outOff, res.Return, outSize)
+		}
+		return sc.stack.push(uint256.Int{})
+	}
+	transient.commit()
+	sc.returnData = res.Return
+	writeReturn(sc.mem, outOff, res.Return, outSize)
+	return sc.stack.push(*uint256.NewInt(1))
+}
+
+// doCallToken executes CALLTOKEN (0xd0), mirroring java-tron OperationActions.callTokenAction
+// + Program.callToAddress with TRC10 token transfer semantics.
+func (evm *EVM) doCallToken(in *interpreter, sc *scope, to []byte,
+	tokenValue, tokenID *uint256.Int, requested uint64, args []byte, outOff, outSize uint64) error {
+
+	transfersValue := tokenValue != nil && !tokenValue.IsZero()
+	if in.readOnly && transfersValue {
+		return ErrStaticStateChange
+	}
+
+	if outSize != 0 {
+		sc.mem.resize(outOff + outSize)
+	}
+
+	// Pre-AllowMultiSign: tokenId == 0 behaves as a normal TRX CALL.
+	if !evm.cfg.AllowMultiSign && (tokenID == nil || tokenID.IsZero()) {
+		return evm.doCall(in, sc, kindCall, to, tokenValue, requested, args, outOff, outSize)
+	}
+
+	available := in.meter.remaining()
+	childGas, err := evm.callEnergyFor(sc.contract.CodeAddr, requested, available)
+	if err != nil {
+		return err
+	}
+
+	if evm.depth >= maxCallDepth {
+		sc.returnData = nil
+		return sc.stack.push(uint256.Int{})
+	}
+
+	// Program.callToAddress: endowment must fit in signed int64 (BigInteger.longValueExact).
+	if !tokenValue.IsUint64() || tokenValue.Uint64() > math.MaxInt64 {
+		if evm.cfg.AllowConstantinople {
+			return ErrTransferFailed
+		}
+		return ErrInvalidTokenID
+	}
+	endowment := int64(tokenValue.Uint64())
+
+	// Program.checkTokenId: under AllowMultiSign, CALLTOKEN requires tokenId in (1_000_000, MaxInt64].
+	var tid int64
+	if evm.cfg.AllowMultiSign {
+		if tokenID == nil || !tokenID.IsUint64() || tokenID.Uint64() > math.MaxInt64 || tokenID.Uint64() <= minTokenID {
+			if evm.cfg.AllowConstantinople {
+				return ErrTransferFailed
+			}
+			return ErrInvalidTokenID
+		}
+		tid = int64(tokenID.Uint64())
+	} else {
+		tid = int64(tokenID.Uint64())
+	}
+
+	ts, hasTRC10 := evm.state.(trc10State)
+	var senderBal int64
+	if hasTRC10 {
+		senderBal, err = ts.TVMTokenBalance(sc.contract.Self, tid)
+		if err != nil {
+			return err
+		}
+	}
+	if senderBal < endowment {
+		sc.returnData = nil
+		return sc.stack.push(uint256.Int{})
+	}
+
+	in.meter.spend(childGas)
+	budget := childGas
+	if transfersValue {
+		budget += stipendCall
+	}
+
+	snap := evm.state.Snapshot()
+	logMark := len(evm.logs)
+
+	if !bytes.Equal(sc.contract.Self, to) && endowment > 0 {
+		if !hasTRC10 {
+			evm.state.RevertToSnapshot(snap)
+			evm.logs = evm.logs[:logMark]
+			in.meter.restore(budget)
+			if evm.cfg.AllowConstantinople {
+				return ErrTransferFailed
+			}
+			return ErrInvalidTokenID
+		}
+		if err := ts.TVMTokenTransfer(sc.contract.Self, to, tid, endowment, evm.cfg.AllowSolidity059); err != nil {
+			evm.state.RevertToSnapshot(snap)
+			evm.logs = evm.logs[:logMark]
+			in.meter.restore(budget)
+			if errors.Is(err, ErrTransferFailed) && !evm.cfg.AllowConstantinople {
+				return ErrInvalidTokenID
+			}
+			return err
+		}
+	}
+
+	child := &Contract{
+		Self:       to,
+		CodeAddr:   to,
+		Caller:     sc.contract.Self,
+		Origin:     sc.contract.Origin,
+		Value:      new(uint256.Int),
+		TokenValue: tokenValue.Clone(),
+		TokenID:    tokenID.Clone(),
+		Input:      args,
+		Code:       evm.state.GetCode(to),
+	}
+
+	// Precompiled contract lookup (matches OperationActions.exeCall).
+	pcCfg := evm.cfg
+	if string(to) == string(precompileAddr(0x20003)) || string(to) == string(precompileAddr(0x20009)) {
+		if src, ok := evm.state.(interface {
+			TVMCompatibleEVM(preset bool) (bool, error)
+		}); ok {
+			active, err := src.TVMCompatibleEVM(evm.cfg.Forward6364)
+			if err != nil {
+				evm.state.RevertToSnapshot(snap)
+				evm.logs = evm.logs[:logMark]
+				return err
+			}
+			pcCfg.Forward6364 = active
+		}
+	}
+	pc := lookupPrecompile(to, pcCfg, evm.perm)
+	if pc == nil {
+		var err error
+		pc, err = lookupResourcePrecompile(evm.state, to, child.Caller)
+		if err != nil {
+			evm.state.RevertToSnapshot(snap)
+			evm.logs = evm.logs[:logMark]
+			return err
+		}
+	}
+	if pc == nil && !evm.cfg.AllowOsaka && string(to) == string(precompileAddr(0x0100)) {
+		if src, ok := evm.state.(interface{ TVMP256Verify(int) (bool, error) }); ok {
+			active, err := src.TVMP256Verify(sc.pc)
+			if err != nil {
+				evm.state.RevertToSnapshot(snap)
+				evm.logs = evm.logs[:logMark]
+				return err
+			}
+			if active {
+				pc = p256Verify{}
+			}
+		}
+	}
+	if pc != nil {
+		out, used, perr := runPrecompile(pc, child.Input, budget, evm.cfg)
+		in.meter.restore(budget - used)
+		if perr != nil {
+			evm.state.RevertToSnapshot(snap)
+			evm.logs = evm.logs[:logMark]
+			sc.returnData = nil
+			return sc.stack.push(uint256.Int{})
+		}
+		sc.returnData = out
+		writeReturn(sc.mem, outOff, out, outSize)
+		return sc.stack.push(*uint256.NewInt(1))
+	}
+
+	evm.internalNonce++
+	res := &Result{}
+	transient := transientFrame{parent: in.transient}
+	if len(child.Code) > 0 {
+		evm.depth++
+		res = evm.run(child, budget, in.readOnly, &transient)
+		evm.depth--
+	}
+	in.penalty += res.EnergyPenalty
 	in.mergeUsage(res.ContractUsage)
 
 	in.meter.restore(budget - res.EnergyUsed)

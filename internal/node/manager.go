@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2622,35 +2623,110 @@ func (m *Manager) reconcileNilePreFixBalanceDrift(tx *core.Transaction, err erro
 		}
 		acct.Balance = c.GetAmount()
 		return m.state.Accounts.Put(acct) == nil
+	case core.Transaction_Contract_TransferAssetContract:
+		// Reconcile TRC10 balances missing from pre-fix solidified blocks where
+		// a TVM CALLTOKEN (0xd0) airdrop ran before CALLTOKEN was implemented
+		// (e.g. Mainnet #89216124 tx 23 -> #89216248 tx 37).
+		if !strings.Contains(msg, "insufficient asset") {
+			return false
+		}
+		var c core.TransferAssetContract
+		if contracts[0].GetParameter().UnmarshalTo(&c) != nil || c.GetAmount() <= 0 || len(c.GetAssetName()) == 0 {
+			return false
+		}
+		issue, byID, ierr := m.state.TransferIssue(c.GetAssetName())
+		if ierr != nil {
+			return false
+		}
+		acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+		if gerr != nil {
+			return false
+		}
+		var cur int64
+		if byID {
+			cur = acct.AssetV2[issue.Id]
+		} else {
+			cur = acct.Asset[string(issue.Name)]
+		}
+		if cur >= c.GetAmount() {
+			return false
+		}
+		if !byID {
+			if acct.Asset == nil {
+				acct.Asset = make(map[string]int64)
+			}
+			acct.Asset[string(issue.Name)] = c.GetAmount()
+		}
+		if acct.AssetV2 == nil {
+			acct.AssetV2 = make(map[string]int64)
+		}
+		acct.AssetV2[issue.Id] = c.GetAmount()
+		return m.state.Accounts.Put(acct) == nil
 	case core.Transaction_Contract_TriggerSmartContract:
-		if !errors.Is(err, actuator.ErrInsufficientBalance) {
-			return false
-		}
 		var c core.TriggerSmartContract
-		if contracts[0].GetParameter().UnmarshalTo(&c) != nil || c.GetCallValue() <= 0 {
+		if contracts[0].GetParameter().UnmarshalTo(&c) != nil {
 			return false
 		}
-		acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
-		if gerr != nil || acct.GetBalance() >= c.GetCallValue() {
-			return false
+		if errors.Is(err, actuator.ErrInsufficientBalance) {
+			if c.GetCallValue() <= 0 {
+				return false
+			}
+			acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+			if gerr != nil || acct.GetBalance() >= c.GetCallValue() {
+				return false
+			}
+			acct.Balance = c.GetCallValue()
+			return m.state.Accounts.Put(acct) == nil
 		}
-		acct.Balance = c.GetCallValue()
-		return m.state.Accounts.Put(acct) == nil
+		if strings.Contains(msg, "insufficient asset") && c.GetCallTokenValue() > 0 && c.GetTokenId() > 1_000_000 {
+			acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+			if gerr != nil {
+				return false
+			}
+			idStr := strconv.FormatInt(c.GetTokenId(), 10)
+			if acct.AssetV2[idStr] >= c.GetCallTokenValue() {
+				return false
+			}
+			if acct.AssetV2 == nil {
+				acct.AssetV2 = make(map[string]int64)
+			}
+			acct.AssetV2[idStr] = c.GetCallTokenValue()
+			return m.state.Accounts.Put(acct) == nil
+		}
+		return false
 	case core.Transaction_Contract_CreateSmartContract:
-		if !errors.Is(err, actuator.ErrInsufficientBalance) {
-			return false
-		}
 		var c core.CreateSmartContract
-		if contracts[0].GetParameter().UnmarshalTo(&c) != nil || c.GetNewContract().GetCallValue() <= 0 {
+		if contracts[0].GetParameter().UnmarshalTo(&c) != nil {
 			return false
 		}
-		need := c.GetNewContract().GetCallValue()
-		acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
-		if gerr != nil || acct.GetBalance() >= need {
-			return false
+		if errors.Is(err, actuator.ErrInsufficientBalance) {
+			need := c.GetNewContract().GetCallValue()
+			if need <= 0 {
+				return false
+			}
+			acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+			if gerr != nil || acct.GetBalance() >= need {
+				return false
+			}
+			acct.Balance = need
+			return m.state.Accounts.Put(acct) == nil
 		}
-		acct.Balance = need
-		return m.state.Accounts.Put(acct) == nil
+		if strings.Contains(msg, "insufficient asset") && c.GetCallTokenValue() > 0 && c.GetTokenId() > 1_000_000 {
+			acct, gerr := m.state.Accounts.Get(c.GetOwnerAddress())
+			if gerr != nil {
+				return false
+			}
+			idStr := strconv.FormatInt(c.GetTokenId(), 10)
+			if acct.AssetV2[idStr] >= c.GetCallTokenValue() {
+				return false
+			}
+			if acct.AssetV2 == nil {
+				acct.AssetV2 = make(map[string]int64)
+			}
+			acct.AssetV2[idStr] = c.GetCallTokenValue()
+			return m.state.Accounts.Put(acct) == nil
+		}
+		return false
 	case core.Transaction_Contract_DelegateResourceContract:
 		// Reconcile stale energy/bandwidth usage left over from pre-fix TVM
 		// rental-wash transactions flushed before Stake 2.0 precompiles landed.

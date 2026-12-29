@@ -183,6 +183,26 @@ func gasCall(in *interpreter, sc *scope) (uint64, error) {
 	return cost, nil
 }
 
+// gasCalltoken: java-tron EnergyCost.getCallTokenCost — 40 + (tokenValue? 9000 +
+// (dead callee? 25000)) + memory expansion (in/out).
+// Stack: gas, address, tokenValue, tokenId, inOff, inSize, outOff, outSize.
+func gasCalltoken(in *interpreter, sc *scope) (uint64, error) {
+	value := sc.stack.peek(2)
+	mem, err := callArgsMem(sc, sc.stack.peek(4), sc.stack.peek(5), sc.stack.peek(6), sc.stack.peek(7))
+	if err != nil {
+		return 0, err
+	}
+	cost := uint64(40) + mem
+	if !value.IsZero() {
+		cost += vtCall
+		to := wordToAddr(sc.stack.peek(1))
+		if !in.evm.state.Exist(to) && lookupPrecompile(to, in.cfg, in.evm.perm) == nil {
+			cost += newAcctCall
+		}
+	}
+	return cost, nil
+}
+
 // gasCallCode: 40 + (value? 9000) + memory expansion. No new-account surcharge (CALLCODE
 // keeps the caller's context). Stack as CALL.
 func gasCallcode(in *interpreter, sc *scope) (uint64, error) {

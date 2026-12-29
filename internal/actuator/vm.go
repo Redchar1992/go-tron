@@ -87,7 +87,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	sdb := newVMStateDB(ctx.State, ctx.Block.Provider)
 
 	var owner, contractAddr, code, input []byte
-	var callValue, consumeUserPercent, originEnergyLimit int64
+	var callValue, callTokenValue, tokenID, consumeUserPercent, originEnergyLimit int64
 	var origin []byte
 	var versionMetadata, deployedMetadata *core.SmartContract
 
@@ -101,6 +101,8 @@ func (a vmActuator) Execute(ctx *Context) error {
 		contractAddr = tvm.CreateContractAddress(owner, ctx.TxID)
 		code = sc.GetBytecode()
 		callValue = sc.GetCallValue()
+		callTokenValue = csc.GetCallTokenValue()
+		tokenID = csc.GetTokenId()
 		consumeUserPercent = sc.GetConsumeUserResourcePercent()
 		originEnergyLimit = sc.GetOriginEnergyLimit()
 		origin = append([]byte(nil), owner...)
@@ -115,6 +117,8 @@ func (a vmActuator) Execute(ctx *Context) error {
 		code = sdb.GetCode(contractAddr)
 		input = tsc.GetData()
 		callValue = tsc.GetCallValue()
+		callTokenValue = tsc.GetCallTokenValue()
+		tokenID = tsc.GetTokenId()
 		metadata, versionKnown, err := contractMetadata(ctx, contractAddr)
 		if err != nil {
 			return err
@@ -191,22 +195,6 @@ func (a vmActuator) Execute(ctx *Context) error {
 	}
 	value := uint256.NewInt(uint64(callValue))
 
-	// Snapshot before any state mutation so a revert/fault restores the pre-call state
-	// (including the value transfer). The energy burn is applied AFTER the revert so it
-	// still costs the caller even on a reverted execution (java-tron semantics).
-	snap := sdb.Snapshot()
-	if a.create {
-		sdb.CreateAccount(contractAddr)
-	}
-	if callValue > 0 {
-		ownerBal := sdb.GetBalance(owner)
-		if ownerBal.Lt(value) {
-			return fmt.Errorf("actuator: %w: callValue %d exceeds balance %s", ErrInsufficientBalance, callValue, ownerBal)
-		}
-		sdb.SubBalance(owner, value)
-		sdb.AddBalance(contractAddr, value)
-	}
-
 	// Proposal parameter 76 controls PUSH0. An explicit zero overrides the version
 	// preset. A checkpoint fails on a missing native property; only a local
 	// world with no stored switch falls back to its diagnostic preset.
@@ -222,6 +210,14 @@ func (a vmActuator) Execute(ctx *Context) error {
 		cfg.AllowShanghai = shanghai == 1
 	}
 	if !ctx.State.DB.IsCheckpointView() {
+		if trc10, trc10OK, err := ctx.State.Properties.GetInt64([]byte("ALLOW_TVM_TRANSFER_TRC10")); err != nil {
+			return fmt.Errorf("actuator: AllowTvmTransferTrc10 switch: %w", err)
+		} else if trc10OK {
+			if trc10 != 0 && trc10 != 1 {
+				return fmt.Errorf("actuator: invalid ALLOW_TVM_TRANSFER_TRC10 %d", trc10)
+			}
+			cfg.AllowTransferTrc10 = trc10 == 1
+		}
 		if ms, msOK, err := ctx.State.Properties.GetInt64([]byte("ALLOW_MULTI_SIGN")); err != nil {
 			return fmt.Errorf("actuator: AllowMultiSign switch: %w", err)
 		} else if msOK {
@@ -239,6 +235,50 @@ func (a vmActuator) Execute(ctx *Context) error {
 				return fmt.Errorf("actuator: invalid ALLOW_SHIELDED_TRC20_TRANSACTION %d", sh)
 			}
 			cfg.AllowShieldedTRC20Transaction = sh == 1
+		}
+	}
+	if !cfg.AllowTransferTrc10 {
+		callTokenValue = 0
+		tokenID = 0
+	} else {
+		if callTokenValue < 0 {
+			return fmt.Errorf("actuator: tokenValue must be >= 0, got %d", callTokenValue)
+		}
+		if cfg.AllowMultiSign {
+			if tokenID != 0 && tokenID <= 1_000_000 {
+				return fmt.Errorf("actuator: tokenId must be > 1000000, got %d", tokenID)
+			}
+			if callTokenValue > 0 && tokenID == 0 {
+				return fmt.Errorf("actuator: invalid arguments with tokenValue = %d, tokenId = 0", callTokenValue)
+			}
+		}
+	}
+
+	// Snapshot before any state mutation so a revert/fault restores the pre-call state
+	// (including TRX/TRC10 value transfers). The energy burn is applied AFTER the revert
+	// so it still costs the caller even on a reverted execution (java-tron semantics).
+	snap := sdb.Snapshot()
+	if a.create {
+		sdb.CreateAccount(contractAddr)
+	}
+	if callValue > 0 {
+		ownerBal := sdb.GetBalance(owner)
+		if ownerBal.Lt(value) {
+			return fmt.Errorf("actuator: %w: callValue %d exceeds balance %s", ErrInsufficientBalance, callValue, ownerBal)
+		}
+		sdb.SubBalance(owner, value)
+		sdb.AddBalance(contractAddr, value)
+	}
+	if callTokenValue > 0 {
+		ownerTokenBal, err := sdb.TVMTokenBalance(owner, tokenID)
+		if err != nil {
+			return err
+		}
+		if ownerTokenBal < callTokenValue {
+			return fmt.Errorf("actuator: insufficient asset \"%d\": %d < %d", tokenID, ownerTokenBal, callTokenValue)
+		}
+		if err := sdb.TVMTokenTransfer(owner, contractAddr, tokenID, callTokenValue, cfg.AllowSolidity059); err != nil {
+			return fmt.Errorf("actuator: transfer TRC10 token %d: %w", tokenID, err)
 		}
 	}
 	// A native read set need not contain unrelated proposal rows. Only
@@ -278,12 +318,14 @@ func (a vmActuator) Execute(ctx *Context) error {
 	}
 	evm.SetPermissionReader(accountPermissions{ctx.State}) // validatemultisign (0x0a) state source
 	frame := &tvm.Contract{
-		Self:     contractAddr,
-		CodeAddr: contractAddr,
-		Caller:   owner,
-		Origin:   owner,
-		Value:    value,
-		Code:     code,
+		Self:       contractAddr,
+		CodeAddr:   contractAddr,
+		Caller:     owner,
+		Origin:     owner,
+		Value:      value,
+		TokenValue: uint256.NewInt(uint64(callTokenValue)),
+		TokenID:    uint256.NewInt(uint64(tokenID)),
+		Code:       code,
 	}
 	var res *tvm.Result
 	if a.create {
@@ -442,6 +484,8 @@ func vmResultKind(res *tvm.Result) string {
 		return "STACK_TOO_LARGE"
 	case errors.Is(res.Err, tvm.ErrStaticStateChange):
 		return "STATE_CHANGE_IN_STATIC"
+	case errors.Is(res.Err, tvm.ErrTransferFailed):
+		return "TRANSFER_FAILED"
 	default:
 		return "FAULT"
 	}

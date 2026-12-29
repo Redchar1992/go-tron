@@ -1,10 +1,20 @@
 package tvm
 
 import (
+	"bytes"
+	"math"
+
 	"github.com/holiman/uint256"
 
 	"github.com/Redchar1992/go-tron/internal/crypto"
 )
+
+// trc10State is an optional StateDB extension implemented by ledger-backed and
+// in-memory states to support TVM TRC10 operations (CALLTOKEN 0xd0, TOKENBALANCE 0xd1).
+type trc10State interface {
+	TVMTokenBalance(addr []byte, tokenID int64) (int64, error)
+	TVMTokenTransfer(from, to []byte, tokenID, amount int64, createIfMissing bool) error
+}
 
 // StateDB is the cross-contract account state the TVM reads and mutates: balances, code,
 // and per-contract storage, plus snapshot/revert so a failed CALL/CREATE frame
@@ -39,6 +49,7 @@ type account struct {
 	balance uint256.Int
 	code    []byte
 	storage map[[32]byte][32]byte
+	tokens  map[int64]int64
 }
 
 func (a *account) clone() *account {
@@ -49,6 +60,12 @@ func (a *account) clone() *account {
 	c.storage = make(map[[32]byte][32]byte, len(a.storage))
 	for k, v := range a.storage {
 		c.storage[k] = v
+	}
+	if len(a.tokens) > 0 {
+		c.tokens = make(map[int64]int64, len(a.tokens))
+		for k, v := range a.tokens {
+			c.tokens[k] = v
+		}
 	}
 	return c
 }
@@ -167,4 +184,49 @@ func (s *MemStateDB) RevertToSnapshot(id int) {
 	}
 	s.accounts = s.snaps[id]
 	s.snaps = s.snaps[:id]
+}
+
+// SetTokenBalance sets an account's TRC10 token balance in MemStateDB (for tests).
+func (s *MemStateDB) SetTokenBalance(addr []byte, tokenID, amount int64) {
+	a := s.getOrCreate(addr)
+	if a.tokens == nil {
+		a.tokens = make(map[int64]int64)
+	}
+	a.tokens[tokenID] = amount
+}
+
+// TVMTokenBalance returns addr's TRC10 balance for tokenID (0 if absent).
+func (s *MemStateDB) TVMTokenBalance(addr []byte, tokenID int64) (int64, error) {
+	a := s.get(addr)
+	if a == nil || a.tokens == nil {
+		return 0, nil
+	}
+	return a.tokens[tokenID], nil
+}
+
+// TVMTokenTransfer moves amount of tokenID from from to to inside MemStateDB.
+func (s *MemStateDB) TVMTokenTransfer(from, to []byte, tokenID, amount int64, createIfMissing bool) error {
+	if amount <= 0 || bytes.Equal(from, to) {
+		return nil
+	}
+	src := s.get(from)
+	if src == nil || src.tokens[tokenID] < amount {
+		return ErrTransferFailed
+	}
+	dst := s.get(to)
+	if dst == nil {
+		if !createIfMissing {
+			return ErrTransferFailed
+		}
+		dst = s.getOrCreate(to)
+	}
+	if dst.tokens == nil {
+		dst.tokens = make(map[int64]int64)
+	}
+	if dst.tokens[tokenID] > math.MaxInt64-amount {
+		return ErrTransferFailed
+	}
+	src.tokens[tokenID] -= amount
+	dst.tokens[tokenID] += amount
+	return nil
 }

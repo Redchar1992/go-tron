@@ -73,13 +73,15 @@ type BlockContext struct {
 // CodeAddr is the address the code was loaded from; for DELEGATECALL/CALLCODE it differs
 // from Self (code runs in the caller's storage context). For a normal frame CodeAddr == Self.
 type Contract struct {
-	Self     []byte // 20-byte storage/context address
-	CodeAddr []byte // 20-byte address the code came from (== Self unless DELEGATE/CALLCODE)
-	Caller   []byte // 20-byte address that invoked this frame
-	Origin   []byte // 20-byte tx origin
-	Value    *uint256.Int
-	Input    []byte // calldata
-	Code     []byte
+	Self       []byte // 20-byte storage/context address
+	CodeAddr   []byte // 20-byte address the code came from (== Self unless DELEGATE/CALLCODE)
+	Caller     []byte // 20-byte address that invoked this frame
+	Origin     []byte // 20-byte tx origin
+	Value      *uint256.Int
+	TokenValue *uint256.Int // TRC10 calltokenvalue (nil treated as 0)
+	TokenID    *uint256.Int // TRC10 calltokenid (nil treated as 0)
+	Input      []byte       // calldata
+	Code       []byte
 }
 
 // Result is the outcome of executing a frame.
