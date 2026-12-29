@@ -159,7 +159,11 @@ func (s *vmStateDB) load(addr []byte) *vmAccount {
 	}
 	acct, err := s.st.Accounts.Get(addr)
 	if err == nil {
-		a.balance.SetUint64(uint64(acct.GetBalance()))
+		if bal := acct.GetBalance(); bal >= 0 {
+			a.balance.SetUint64(uint64(bal))
+		} else if s.st.DB.IsCheckpointView() {
+			a.balanceErr = fmt.Errorf("negative stored account balance %d", bal)
+		}
 		a.exists = true
 		if !bytes.Equal(acct.Address, addr) {
 			a.balanceErr = errors.New("account address mismatch")
@@ -170,7 +174,11 @@ func (s *vmStateDB) load(addr []byte) *vmAccount {
 		a.balanceErr = err
 		if s.provider != nil {
 			if bal, ok := s.provider.Balance(addr); ok {
-				a.balance.SetUint64(uint64(bal))
+				if bal >= 0 {
+					a.balance.SetUint64(uint64(bal))
+				} else {
+					a.balanceErr = fmt.Errorf("negative provider account balance %d", bal)
+				}
 				a.exists = true
 			}
 		}
@@ -660,6 +668,9 @@ func (s *vmStateDB) flushDirty() error {
 				}
 			}
 			if a.balDirty {
+				if !a.balance.IsUint64() || a.balance.Uint64() > math.MaxInt64 {
+					return fmt.Errorf("actuator: flush balance out of int64 range for %x: %s", addr, a.balance.Dec())
+				}
 				acct.Balance = int64(a.balance.Uint64())
 			}
 			if err := s.st.Accounts.Put(acct); err != nil {
