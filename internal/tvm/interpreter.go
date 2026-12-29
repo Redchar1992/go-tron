@@ -60,9 +60,8 @@ type VMConfig struct {
 	AllowOsaka          bool // P256VERIFY precompile 0x0100 (ALLOW_TVM_OSAKA); CLZ uses native reader
 
 	// AllowShieldedTRC20Transaction gates the shielded-TRC-20 precompiles (0x1000001..4).
-	// It is proposal #39, DISABLED by default and off on mainnet & a from-genesis chain, so
-	// those addresses are ordinary account calls (not precompiles) — see shielded.go. Not
-	// version-derivable, so VMConfigForVersion leaves it false.
+	// Proposal #39 is independent of block version. Until activated these
+	// addresses are ordinary account calls.
 	AllowShieldedTRC20Transaction bool
 
 	// Staking / voting TVM opcode gates (0xd5..0xdf, see staking_ops.go). Each is a

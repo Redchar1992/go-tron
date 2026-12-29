@@ -149,7 +149,7 @@ func TestMainnetLiveNodeBootstrapAndPQIsolation(t *testing.T) {
 
 func TestMainnetTVMCompatibleEVMAndShieldedGates(t *testing.T) {
 	// Helper: deploy a contract that STATICCALLs a target precompile address (0x20003 or 0x1000001)
-	// and returns 1 byte (call success flag).
+	// and returns two words (call success flag and return-data length).
 	buildCaller := func(precompile uint32) []byte {
 		var addr20 [20]byte
 		addr20[16] = byte(precompile >> 24)
@@ -169,7 +169,10 @@ func TestMainnetTVMCompatibleEVMAndShieldedGates(t *testing.T) {
 			0xfa,       // STATICCALL
 			0x60, 0x00, // PUSH1 0
 			0x52,       // MSTORE
+			0x3d,       // RETURNDATASIZE
 			0x60, 0x20, // PUSH1 32
+			0x52,       // MSTORE
+			0x60, 0x40, // PUSH1 64
 			0x60, 0x00, // PUSH1 0
 			0xf3, // RETURN
 		)
@@ -212,17 +215,21 @@ func TestMainnetTVMCompatibleEVMAndShieldedGates(t *testing.T) {
 		if err != nil || len(res.Receipts) != 1 || res.Receipts[0].Reverted {
 			t.Fatalf("apply failed: res=%+v err=%v", res, err)
 		}
-		return res.Receipts[0].Return
+		ret, reverted, err := actuator.ConstantCall(st, actuator.BlockContext{Version: tvm.LatestForkVersion}, owner, contractAddr, nil, 0)
+		if err != nil || reverted || !bytes.Equal(ret, res.Receipts[0].Return) {
+			t.Fatalf("shielded=%d constant=%x apply=%x reverted=%v err=%v", shielded, ret, res.Receipts[0].Return, reverted, err)
+		}
+		return ret
 	}
 
-	// With ALLOW_SHIELDED_TRC20_TRANSACTION == 1 (live TRON Mainnet), calling 0x1000001
-	// hits the fail-closed shielded precompile (returns 0 on stack).
-	if ret := runCall(t, 0, 1, 0x1000001); len(ret) != 32 || ret[31] != 0 {
-		t.Fatalf("shielded=1 call 0x1000001 returned %x, want 0 (fail-closed precompile)", ret)
+	// An empty proof is invalid. The precompile succeeds with a 32-byte
+	// false result. Calling an empty account succeeds with no result.
+	if ret := runCall(t, 0, 1, 0x1000001); len(ret) != 64 || ret[31] != 1 || ret[63] != 32 {
+		t.Fatalf("shielded=1 call 0x1000001 returned %x, want success and 32 bytes", ret)
 	}
 	// With ALLOW_SHIELDED_TRC20_TRANSACTION == 0, 0x1000001 is an empty EOA (returns 1).
-	if ret := runCall(t, 0, 0, 0x1000001); len(ret) != 32 || ret[31] != 1 {
-		t.Fatalf("shielded=0 call 0x1000001 returned %x, want 1 (empty EOA)", ret)
+	if ret := runCall(t, 0, 0, 0x1000001); len(ret) != 64 || ret[31] != 1 || ret[63] != 0 {
+		t.Fatalf("shielded=0 call 0x1000001 returned %x, want success and empty data", ret)
 	}
 
 	// Verify ALLOW_TVM_COMPATIBLE_EVM == 0 disables 0x20003 ethRipemd160 (empty return data -> 0 bytes),

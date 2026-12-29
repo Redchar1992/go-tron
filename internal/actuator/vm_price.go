@@ -27,6 +27,7 @@ type vmExecutionState struct {
 	cancun             *bool
 	blob               *bool
 	osaka              *bool
+	shielded           *bool
 	solidity059        *bool
 	constantinople     *bool
 	versions           map[string]int32
@@ -54,6 +55,14 @@ func (s *vmExecutionState) proposal(slot **bool, key string) (bool, error) {
 		*slot = &on
 	}
 	return **slot, nil
+}
+
+func (s *vmExecutionState) TVMShieldedTRC20(pc int) (bool, error) {
+	on, err := s.proposal(&s.shielded, "ALLOW_SHIELDED_TRC20_TRANSACTION")
+	if err != nil {
+		return false, s.failInput(fmt.Sprintf("shielded TRC20 pc=%d", pc), err)
+	}
+	return on, nil
 }
 
 func (s *vmExecutionState) TVMLondon() (bool, error) {

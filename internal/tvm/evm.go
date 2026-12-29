@@ -172,42 +172,11 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 	}
 
 	// Precompiled contract: run natively instead of as bytecode.
-	pcCfg := evm.cfg
-	if string(to) == string(precompileAddr(0x20003)) || string(to) == string(precompileAddr(0x20009)) {
-		if src, ok := evm.state.(interface {
-			TVMCompatibleEVM(preset bool) (bool, error)
-		}); ok {
-			active, err := src.TVMCompatibleEVM(evm.cfg.Forward6364)
-			if err != nil {
-				evm.state.RevertToSnapshot(snap)
-				evm.logs = evm.logs[:logMark]
-				return err
-			}
-			pcCfg.Forward6364 = active
-		}
-	}
-	pc := lookupPrecompile(to, pcCfg, evm.perm)
-	if pc == nil {
-		var err error
-		pc, err = lookupResourcePrecompile(evm.state, to, child.Caller)
-		if err != nil {
-			evm.state.RevertToSnapshot(snap)
-			evm.logs = evm.logs[:logMark]
-			return err
-		}
-	}
-	if pc == nil && !evm.cfg.AllowOsaka && string(to) == string(precompileAddr(0x0100)) {
-		if src, ok := evm.state.(interface{ TVMP256Verify(int) (bool, error) }); ok {
-			active, err := src.TVMP256Verify(sc.pc)
-			if err != nil {
-				evm.state.RevertToSnapshot(snap)
-				evm.logs = evm.logs[:logMark]
-				return err
-			}
-			if active {
-				pc = p256Verify{}
-			}
-		}
+	pc, err := evm.callPrecompile(to, child.Caller, sc.pc)
+	if err != nil {
+		evm.state.RevertToSnapshot(snap)
+		evm.logs = evm.logs[:logMark]
+		return err
 	}
 	if pc != nil {
 		out, used, perr := runPrecompile(pc, child.Input, budget, evm.cfg)
@@ -364,42 +333,11 @@ func (evm *EVM) doCallToken(in *interpreter, sc *scope, to []byte,
 	}
 
 	// Precompiled contract lookup (matches OperationActions.exeCall).
-	pcCfg := evm.cfg
-	if string(to) == string(precompileAddr(0x20003)) || string(to) == string(precompileAddr(0x20009)) {
-		if src, ok := evm.state.(interface {
-			TVMCompatibleEVM(preset bool) (bool, error)
-		}); ok {
-			active, err := src.TVMCompatibleEVM(evm.cfg.Forward6364)
-			if err != nil {
-				evm.state.RevertToSnapshot(snap)
-				evm.logs = evm.logs[:logMark]
-				return err
-			}
-			pcCfg.Forward6364 = active
-		}
-	}
-	pc := lookupPrecompile(to, pcCfg, evm.perm)
-	if pc == nil {
-		var err error
-		pc, err = lookupResourcePrecompile(evm.state, to, child.Caller)
-		if err != nil {
-			evm.state.RevertToSnapshot(snap)
-			evm.logs = evm.logs[:logMark]
-			return err
-		}
-	}
-	if pc == nil && !evm.cfg.AllowOsaka && string(to) == string(precompileAddr(0x0100)) {
-		if src, ok := evm.state.(interface{ TVMP256Verify(int) (bool, error) }); ok {
-			active, err := src.TVMP256Verify(sc.pc)
-			if err != nil {
-				evm.state.RevertToSnapshot(snap)
-				evm.logs = evm.logs[:logMark]
-				return err
-			}
-			if active {
-				pc = p256Verify{}
-			}
-		}
+	pc, err := evm.callPrecompile(to, child.Caller, sc.pc)
+	if err != nil {
+		evm.state.RevertToSnapshot(snap)
+		evm.logs = evm.logs[:logMark]
+		return err
 	}
 	if pc != nil {
 		out, used, perr := runPrecompile(pc, child.Input, budget, evm.cfg)

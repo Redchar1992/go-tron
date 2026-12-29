@@ -40,11 +40,11 @@ type configEnergy interface {
 // contracts (blake2F) are resolved in lookupPrecompile instead.
 var precompiles = func() map[string]Precompile {
 	m := map[string]Precompile{
-		string(precompileAddr(0x01)):    ecrecover{},
-		string(precompileAddr(0x02)):    sha256Hash{},
-		string(precompileAddr(0x03)):    tronRipemd160{}, // TRON: sha256(sha256(x)[:20]), NOT RIPEMD-160
-		string(precompileAddr(0x04)):    dataCopy{},
-		string(precompileAddr(0x05)):    bigModExp{},
+		string(precompileAddr(0x01)): ecrecover{},
+		string(precompileAddr(0x02)): sha256Hash{},
+		string(precompileAddr(0x03)): tronRipemd160{}, // TRON: sha256(sha256(x)[:20]), NOT RIPEMD-160
+		string(precompileAddr(0x04)): dataCopy{},
+		string(precompileAddr(0x05)): bigModExp{},
 		string(precompileAddr(0x06)): bn128Add{},       // alt_bn128 G1 addition (EIP-196)
 		string(precompileAddr(0x07)): bn128ScalarMul{}, // alt_bn128 G1 scalar-mul (EIP-196)
 		string(precompileAddr(0x08)): bn128Pairing{},   // alt_bn128 pairing check (EIP-197)
@@ -60,6 +60,42 @@ func precompileAddr(v uint64) []byte {
 	a[0] = addrPrefix
 	binary.BigEndian.PutUint64(a[13:21], v)
 	return a
+}
+
+var shieldedContracts = map[string]Precompile{
+	string(precompileAddr(0x1000001)): shieldedProof{energyVerifyMintProof, verifyMintProof},
+	string(precompileAddr(0x1000002)): shieldedProof{energyVerifyTransferProof, verifyTransferProof},
+	string(precompileAddr(0x1000003)): shieldedProof{energyVerifyBurnProof, verifyBurnProof},
+	string(precompileAddr(0x1000004)): merkleHash{},
+}
+
+// Resolve the same proposal gates for CALL, STATICCALL and CALLTOKEN.
+// Read a native proposal only when the corresponding address is reached,
+// including in a constant call or a checkpoint with a limited read set.
+func (evm *EVM) callPrecompile(to, caller []byte, pc int) (Precompile, error) {
+	cfg := evm.cfg
+	var err error
+	switch {
+	case shieldedContracts[string(to)] != nil:
+		if src, ok := evm.state.(interface{ TVMShieldedTRC20(int) (bool, error) }); ok {
+			cfg.AllowShieldedTRC20Transaction, err = src.TVMShieldedTRC20(pc)
+		}
+	case string(to) == string(precompileAddr(0x20003)) || string(to) == string(precompileAddr(0x20009)):
+		if src, ok := evm.state.(interface{ TVMCompatibleEVM(bool) (bool, error) }); ok {
+			cfg.Forward6364, err = src.TVMCompatibleEVM(cfg.Forward6364)
+		}
+	case !cfg.AllowOsaka && string(to) == string(precompileAddr(0x0100)):
+		if src, ok := evm.state.(interface{ TVMP256Verify(int) (bool, error) }); ok {
+			cfg.AllowOsaka, err = src.TVMP256Verify(pc)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if contract := lookupPrecompile(to, cfg, evm.perm); contract != nil {
+		return contract, nil
+	}
+	return lookupResourcePrecompile(evm.state, to, caller)
 }
 
 // lookupPrecompile returns the precompile at addr under the active fork config, or nil.
@@ -92,20 +128,8 @@ func lookupPrecompile(addr []byte, cfg VMConfig, perm AccountPermissionReader) P
 			return validateMultiSign{perm: perm}
 		}
 	}
-	// Shielded-TRC-20 precompiles: present only when allowShieldedTRC20Transaction is on
-	// (off by default / on mainnet / from-genesis => these are ordinary account calls). The
-	// zk verification is deferred, so the resolved contract fails closed (see shielded.go).
 	if cfg.AllowShieldedTRC20Transaction {
-		switch string(addr) {
-		case string(precompileAddr(0x1000001)):
-			return shieldedDeferred{energy: energyVerifyMintProof}
-		case string(precompileAddr(0x1000002)):
-			return shieldedDeferred{energy: energyVerifyTransferProof}
-		case string(precompileAddr(0x1000003)):
-			return shieldedDeferred{energy: energyVerifyBurnProof}
-		case string(precompileAddr(0x1000004)):
-			return shieldedDeferred{energy: energyMerkleHash}
-		}
+		return shieldedContracts[string(addr)]
 	}
 	return nil
 }

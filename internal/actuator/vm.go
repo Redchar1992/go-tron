@@ -226,16 +226,6 @@ func (a vmActuator) Execute(ctx *Context) error {
 			}
 			cfg.AllowMultiSign = ms == 1
 		}
-		// Reflect ALLOW_SHIELDED_TRC20_TRANSACTION (1 on live TRON mainnet) so calls to
-		// 0x1000001..4 fail closed instead of silently executing as empty EOA calls.
-		if sh, shOK, err := ctx.State.Properties.GetInt64([]byte("ALLOW_SHIELDED_TRC20_TRANSACTION")); err != nil {
-			return fmt.Errorf("actuator: AllowShieldedTRC20Transaction switch: %w", err)
-		} else if shOK {
-			if sh != 0 && sh != 1 {
-				return fmt.Errorf("actuator: invalid ALLOW_SHIELDED_TRC20_TRANSACTION %d", sh)
-			}
-			cfg.AllowShieldedTRC20Transaction = sh == 1
-		}
 	}
 	if !cfg.AllowTransferTrc10 {
 		callTokenValue = 0

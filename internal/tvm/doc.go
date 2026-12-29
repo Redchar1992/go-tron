@@ -42,9 +42,8 @@
 // Implemented in M3.5d: bn128 add/mul/pairing (0x06-0x08, incl. the Istanbul re-pricing
 // 500/40000 -> 150/6000) + blake2F (0x20009) via gnark-crypto; TRON batchvalidatesign /
 // validatemultisign (0x09/0x0a, see multisig.go); the shielded-TRC-20 precompile addresses
-// (0x1000001..4) wired behind their default-off gate (see shielded.go — the zk proof
-// verification itself is a deferred Sapling/Groth16 milestone, unreachable while the gate is
-// off); and the staking/voting opcodes (0xd5..0xdf) wired behind their default-off proposal
+// (0x1000001..4) with Sapling proof, signature and Merkle verification (shielded.go);
+// and the staking/voting opcodes (0xd5..0xdf) wired behind their default-off proposal
 // gates (see staking_ops.go — the Stake2.0 write-side + reward/vote state machine is a
 // deferred milestone, so enabled execution fails closed). NOT yet implemented: TRC10
 // token-transfer mechanics. Remaining milestone: differential VM replay + fuzzing (M3.5e).

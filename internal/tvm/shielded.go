@@ -1,42 +1,153 @@
 package tvm
 
-import "errors"
+import (
+	"encoding/binary"
+	"math"
 
-// TRON shielded-TRC-20 precompiles (TIP-135): verifymintproof (0x1000001),
-// verifytransferproof (0x1000002), verifyburnproof (0x1000003), and merklehash (0x1000004).
-//
-// Availability-gated on allowShieldedTRC20Transaction (chain-parameter #39).
-// Note: on live TRON mainnet this parameter is enabled (1), whereas on a fresh
-// from-genesis chain its default is 0. When the gate is off, java-tron's
-// getContractForAddr returns null for 0x1000001..4 so a CALL to them is an
-// ordinary account call. When the gate is on, lookupPrecompile returns
-// shieldedDeferred which charges java-tron's exact fixed energy and fails closed.
-//
-// DEFERRED (external zk crypto): java-tron's actual proof verification is JLibrustzcash — the
-// JNI binding to Rust librustzcash (zcash Sapling: Groth16 over BLS12-381, JubJub Pedersen
-// hashes, RedJubjub binding signatures, nullifier derivation). A byte-identical Go
-// implementation is a large standalone milestone (a Sapling verifier port), out of scope for
-// M3.5d and unreachable while the gate is off. Until it lands, if a chain config explicitly
-// turns the gate ON, these precompiles fail CLOSED (Run returns an error → the CALL fails and
-// the forwarded energy is consumed) rather than silently accept or reject an unverified
-// proof. The fixed java-tron energy costs are recorded so the deferred path charges the same
-// price and so the eventual real implementation slots in without a cost change.
-var errShieldedUnsupported = errors.New(
-	"tvm: shielded TRC-20 proof verification not implemented (needs a Sapling/Groth16 zk verifier)")
-
-// Fixed per-call energy of each shielded precompile (java-tron getEnergyForData constants).
-const (
-	energyVerifyMintProof     = 150_000 // 0x1000001
-	energyVerifyTransferProof = 200_000 // 0x1000002
-	energyVerifyBurnProof     = 150_000 // 0x1000003
-	energyMerkleHash          = 500     // 0x1000004
+	jubjub "github.com/consensys/gnark-crypto/ecc/bls12-381/twistededwards"
 )
 
-// shieldedDeferred is a placeholder for a shielded-TRC-20 precompile whose zk verification is
-// not yet implemented. It carries java-tron's fixed energy cost and fails closed. It is only
-// reachable when AllowShieldedTRC20Transaction is explicitly enabled (never on the default /
-// mainnet / from-genesis path).
-type shieldedDeferred struct{ energy uint64 }
+// TIP-135. The proof contracts return a zero word on invalid input or
+// verification failure. MerkleHash alone signals a failed CALL.
+const (
+	energyVerifyMintProof     = 150_000
+	energyVerifyTransferProof = 200_000
+	energyVerifyBurnProof     = 150_000
+	energyMerkleHash          = 500
+	saplingTreeWidth          = 1 << 32
+)
 
-func (s shieldedDeferred) RequiredEnergy([]byte) uint64 { return s.energy }
-func (shieldedDeferred) Run([]byte) ([]byte, error)     { return nil, errShieldedUnsupported }
+type shieldedProof struct {
+	energy uint64
+	verify func([]byte) []byte
+}
+
+func (p shieldedProof) RequiredEnergy([]byte) uint64 { return p.energy }
+func (p shieldedProof) Run(data []byte) ([]byte, error) {
+	if out := p.verify(data); out != nil {
+		return out, nil
+	}
+	return make([]byte, 32), nil
+}
+
+type merkleHash struct{}
+
+func (merkleHash) RequiredEnergy([]byte) uint64 { return energyMerkleHash }
+func (merkleHash) Run(data []byte) ([]byte, error) {
+	if len(data) < 96 || saplingLong(data) >= 63 {
+		return nil, errPrecompileFailure
+	}
+	hash := saplingMerkleHash(int(data[31]), [32]byte(data[32:64]), [32]byte(data[64:96]))
+	return hash[:], nil
+}
+
+// DataWord.longValueSafe saturates at Long.MAX_VALUE on overflow.
+func saplingLong(word []byte) int64 {
+	if [24]byte(word[:24]) != ([24]byte{}) || word[24]&0x80 != 0 {
+		return math.MaxInt64
+	}
+	return int64(binary.BigEndian.Uint64(word[24:32]))
+}
+
+func verifyMintProof(data []byte) []byte {
+	if len(data) != 1504 {
+		return nil
+	}
+	count := saplingLong(data[1472:])
+	if count >= saplingTreeWidth {
+		return nil
+	}
+	cv, ok := checkSaplingOutput(data[:288])
+	if !ok {
+		return nil
+	}
+	cv.Neg(&cv)
+	if !verifyBinding(cv, -saplingLong(data[352:384]), data[288:352], data[384:416]) {
+		return nil
+	}
+	return insertSaplingLeaves(data[416:1472], uint64(count), [][32]byte{[32]byte(data[:32])})
+}
+
+func verifyBurnProof(data []byte) []byte {
+	if len(data) != 512 {
+		return nil
+	}
+	hash := data[480:]
+	cv, ok := checkSaplingSpend(data[:320], data[320:384], hash)
+	if !ok || !verifyBinding(cv, saplingLong(data[384:416]), data[416:480], hash) {
+		return nil
+	}
+	out := make([]byte, 32)
+	out[31] = 1
+	return out
+}
+
+// Read a length-prefixed transfer array without trusting the offset or
+// allocating from a caller-supplied length. Each array has 1 or 2 entries.
+func saplingArray(data, offset []byte, width int) [][]byte {
+	start := saplingLong(offset)
+	if start > int64(len(data)-32) {
+		return nil
+	}
+	count := saplingLong(data[start:])
+	if count < 1 || count > 2 {
+		return nil
+	}
+	body := data[start+32:]
+	if int(count)*width > len(body) {
+		return nil
+	}
+	items := make([][]byte, count)
+	for i := range items {
+		items[i] = body[i*width : (i+1)*width]
+	}
+	return items
+}
+
+func verifyTransferProof(data []byte) []byte {
+	switch len(data) {
+	case 2080, 2368, 2464, 2752:
+	default:
+		return nil
+	}
+	count := saplingLong(data[1280:])
+	if count >= saplingTreeWidth-1 {
+		return nil
+	}
+	spends := saplingArray(data, data[:32], 320)
+	auth := saplingArray(data, data[32:64], 64)
+	outputs := saplingArray(data, data[64:96], 288)
+	if len(spends) == 0 || len(spends) != len(auth) || len(outputs) == 0 {
+		return nil
+	}
+	// Nullifiers and output note commitments must each be distinct.
+	for _, items := range [][][]byte{spends, outputs} {
+		if len(items) == 2 && [32]byte(items[0]) == [32]byte(items[1]) {
+			return nil
+		}
+	}
+	hash := data[160:192]
+	var sum jubjub.PointAffine
+	sum.Y.SetOne()
+	for i, spend := range spends {
+		cv, ok := checkSaplingSpend(spend, auth[i], hash)
+		if !ok {
+			return nil
+		}
+		sum.Add(&sum, &cv)
+	}
+	leaves := make([][32]byte, len(outputs))
+	for i, output := range outputs {
+		cv, ok := checkSaplingOutput(output)
+		if !ok {
+			return nil
+		}
+		cv.Neg(&cv)
+		sum.Add(&sum, &cv)
+		leaves[i] = [32]byte(output)
+	}
+	if !verifyBinding(sum, saplingLong(data[192:224]), data[96:160], hash) {
+		return nil
+	}
+	return insertSaplingLeaves(data[224:1280], uint64(count), leaves)
+}
