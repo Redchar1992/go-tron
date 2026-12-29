@@ -2520,7 +2520,18 @@ func (m *Manager) reconcileNilePreFixMissingAccount(tx *core.Transaction, err er
 		return false
 	}
 	rets := tx.GetRet()
-	if len(rets) == 0 || rets[0].GetContractRet() != core.Transaction_Result_SUCCESS {
+	if len(rets) == 0 {
+		return false
+	}
+	ret := rets[0].GetContractRet()
+	contracts := tx.GetRawData().GetContract()
+	isVM := len(contracts) == 1 && (contracts[0].GetType() == core.Transaction_Contract_TriggerSmartContract ||
+		contracts[0].GetType() == core.Transaction_Contract_CreateSmartContract)
+	if isVM {
+		if ret == core.Transaction_Result_DEFAULT || ret == core.Transaction_Result_UNKNOWN {
+			return false
+		}
+	} else if ret != core.Transaction_Result_SUCCESS {
 		return false
 	}
 	if errors.Is(err, db.ErrNotFound) {
@@ -2549,18 +2560,34 @@ func (m *Manager) reconcileNilePreFixMissingAccount(tx *core.Transaction, err er
 	}
 	if !strings.Contains(msg, "account creation fee") &&
 		!strings.Contains(msg, "bandwidth fee") &&
+		!strings.Contains(msg, "multi-sign fee") &&
+		!strings.Contains(msg, "memo fee") &&
+		!strings.Contains(msg, "contract fee") &&
 		!strings.Contains(msg, "MAX_CREATE_ACCOUNT_TX_SIZE") {
 		return false
 	}
-	target, tErr := actuator.NativeTransferTarget(tx)
-	if tErr != nil || len(target) != 21 {
+	if target, tErr := actuator.NativeTransferTarget(tx); tErr == nil && len(target) == 21 {
+		if has, hErr := m.state.Accounts.Has(target); hErr == nil && !has {
+			return m.state.Accounts.Put(actuator.NewVMNormalAccount(m.state, target)) == nil
+		}
+	}
+	// If the target account already exists (or this is a non-transfer contract
+	// such as TriggerSmartContract), top up only the exact fee-plan shortfall
+	// caused by prior solidified state drift (e.g. pre-fix OUT_OF_TIME DEX drift).
+	plan, pErr := m.planTransactionFee(tx, bandwidth.ResultInBlock)
+	if pErr != nil || plan == nil {
 		return false
 	}
-	has, hErr := m.state.Accounts.Has(target)
-	if hErr != nil || has {
+	need := plan.charge.NetFee + plan.multiSignFee + plan.memoFee + plan.accountFee + plan.contractFee
+	if need <= 0 {
 		return false
 	}
-	return m.state.Accounts.Put(actuator.NewVMNormalAccount(m.state, target)) == nil
+	acct, gErr := m.feeAccount(plan)
+	if gErr != nil || acct.GetBalance() >= need {
+		return false
+	}
+	acct.Balance = need
+	return m.state.Accounts.Put(acct) == nil
 }
 
 // reconcileNilePreFixBalanceDrift reconciles small account balance shortfalls

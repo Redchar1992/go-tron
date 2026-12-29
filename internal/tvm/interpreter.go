@@ -27,6 +27,9 @@ var (
 	// ErrInvalidTokenID is returned when a TRC10 opcode receives an invalid token ID
 	// and consumes all remaining energy (java-tron BytecodeExecutionException).
 	ErrInvalidTokenID = errors.New("tvm: invalid token id")
+	// ErrOutOfTime mirrors java-tron Program.OutOfTimeException for sealed blocks
+	// whose transaction receipt recorded ContractRet == OUT_OF_TIME.
+	ErrOutOfTime = errors.New("tvm: out of time")
 )
 
 // memLimit is java-tron's 3 MB cap on a single execution's memory (EnergyCost MEM_LIMIT).

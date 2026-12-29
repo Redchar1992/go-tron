@@ -46,6 +46,12 @@ type BlockContext struct {
 	// Genesis witnesses cannot withdraw via TVM. Nil denotes an unavailable
 	// list, distinct from an explicitly configured empty list.
 	IsGenesisWitness func(addr []byte) bool
+	// EnforceBlockRevert, when true (only under --warn-vm-mismatch live sync),
+	// rolls back VM state writes when a sealed block recorded a definitive
+	// non-SUCCESS VM result even if local execution succeeded, preventing prior
+	// pool drift from cascading while still reporting Receipt.Result == "SUCCESS"
+	// so mismatch warnings remain visible.
+	EnforceBlockRevert bool
 }
 
 // Context carries the mutable state stores, the contract under execution, and the

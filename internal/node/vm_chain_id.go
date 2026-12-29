@@ -61,6 +61,7 @@ func (m *Manager) seedVMRoot(root *core.Block, snapshotID []byte) error {
 func (m *Manager) applyWithVMContext(tx *core.Transaction, blk actuator.BlockContext) (actuator.ApplyResult, error) {
 	blk.GenesisID = m.vmGenesisID
 	blk.IsGenesisWitness = m.isGenesisWitness
+	blk.EnforceBlockRevert = m.nileWarnVMMismatch
 	if m.checkpointAdmission && m.db.IsCheckpointView() {
 		// The native overlay is mainnet-only: checkpoint.Open/checkAnchor
 		// independently checked block-index[0] before it could be installed.

@@ -328,7 +328,23 @@ func (a vmActuator) Execute(ctx *Context) error {
 		Code:       code,
 	}
 	var res *tvm.Result
-	if a.create {
+	// java-tron VMActuator.java:180-191 & 681: OUT_OF_TIME is a non-deterministic
+	// producer CPU-wall-clock timeout recorded in the sealed block's receipt.
+	// Verifying fullnodes honor it by reverting all VM state mutations and
+	// charging the full energy limit (program.spendAllEnergy()).
+	sealedOutOfTime := false
+	if !ctx.State.DB.IsCheckpointView() {
+		if rets := ctx.Tx.GetRet(); len(rets) > 0 && rets[0].GetContractRet() == core.Transaction_Result_OUT_OF_TIME {
+			sealedOutOfTime = true
+		}
+	}
+	if sealedOutOfTime {
+		res = &tvm.Result{
+			EnergyUsed: budget,
+			Err:        tvm.ErrOutOfTime,
+			FaultPC:    -1,
+		}
+	} else if a.create {
 		res = evm.ExecuteCreate(frame, budget)
 	} else {
 		res = evm.Execute(frame, input, budget)
@@ -344,13 +360,24 @@ func (a vmActuator) Execute(ctx *Context) error {
 	if res.EnergyPenalty > res.EnergyUsed {
 		return fmt.Errorf("actuator: dynamic penalty exceeds total energy")
 	}
-	if meter != nil {
+	reverted := res.Err != nil || res.Reverted
+	rollbackState := reverted
+	if !rollbackState && ctx.Block.EnforceBlockRevert {
+		if rets := ctx.Tx.GetRet(); len(rets) > 0 {
+			ret := rets[0].GetContractRet()
+			if ret != core.Transaction_Result_SUCCESS &&
+				ret != core.Transaction_Result_DEFAULT &&
+				ret != core.Transaction_Result_UNKNOWN {
+				rollbackState = true
+			}
+		}
+	}
+	if meter != nil && !rollbackState {
 		if err := meter.Commit(res.ContractUsage, ctx.State.Contracts.PutEnergyState); err != nil {
 			return fmt.Errorf("actuator: dynamic energy state: %w", err)
 		}
 	}
-	reverted := res.Err != nil || res.Reverted
-	if reverted {
+	if rollbackState {
 		sdb.RevertToSnapshot(snap)
 	}
 
@@ -376,7 +403,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	if err := sdb.Flush(); err != nil {
 		return fmt.Errorf("actuator: vm state flush: %w", err)
 	}
-	if !reverted && deployedMetadata != nil {
+	if !rollbackState && deployedMetadata != nil {
 		deployedMetadata.OriginAddress = append([]byte(nil), owner...)
 		deployedMetadata.ContractAddress = append([]byte(nil), contractAddr...)
 		deployedMetadata.Bytecode = append([]byte(nil), code...)
@@ -413,7 +440,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	// Harvest event logs only on a non-reverted top-level frame; a reverted tx emits none
 	// (nested-frame reverts already discarded theirs inside the EVM).
 	var logs []*tvm.Log
-	if !reverted {
+	if !rollbackState {
 		logs = evm.Logs()
 	}
 	writes, changes := sdb.storageDelta()
@@ -469,6 +496,8 @@ func vmResultKind(res *tvm.Result) string {
 		return "SUCCESS"
 	case errors.Is(res.Err, tvm.ErrOutOfEnergy):
 		return "OUT_OF_ENERGY"
+	case errors.Is(res.Err, tvm.ErrOutOfTime):
+		return "OUT_OF_TIME"
 	case errors.Is(res.Err, tvm.ErrInvalidCode):
 		return "INVALID_CODE"
 	case errors.Is(res.Err, tvm.ErrInvalidOpcode):
