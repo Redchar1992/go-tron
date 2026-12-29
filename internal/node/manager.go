@@ -2566,25 +2566,45 @@ func (m *Manager) reconcileNilePreFixMissingAccount(tx *core.Transaction, err er
 		!strings.Contains(msg, "MAX_CREATE_ACCOUNT_TX_SIZE") {
 		return false
 	}
-	if target, tErr := actuator.NativeTransferTarget(tx); tErr == nil && len(target) == 21 {
-		if has, hErr := m.state.Accounts.Has(target); hErr == nil && !has {
-			return m.state.Accounts.Put(actuator.NewVMNormalAccount(m.state, target)) == nil
-		}
-	}
-	// If the target account already exists (or this is a non-transfer contract
-	// such as TriggerSmartContract), top up only the exact fee-plan shortfall
-	// caused by prior solidified state drift (e.g. pre-fix OUT_OF_TIME DEX drift).
 	plan, pErr := m.planTransactionFee(tx, bandwidth.ResultInBlock)
 	if pErr != nil || plan == nil {
+		// MAX_CREATE_ACCOUNT_TX_SIZE fails in planTransactionFee before chargeTransactionFee.
+		if strings.Contains(msg, "MAX_CREATE_ACCOUNT_TX_SIZE") {
+			if target, tErr := actuator.NativeTransferTarget(tx); tErr == nil && len(target) == 21 {
+				if has, hErr := m.state.Accounts.Has(target); hErr == nil && !has {
+					return m.state.Accounts.Put(actuator.NewVMNormalAccount(m.state, target)) == nil
+				}
+			}
+		}
 		return false
+	}
+	// Only materialize a missing transfer target when the error specifically points
+	// to an unexpected account creation (zero bandwidth fee + account creation fee
+	// shortfall, as with pre-fix 0-TRX SELFDESTRUCT targets). When bandwidth fee
+	// itself fails, the target may genuinely be new on chain and it is the fee payer
+	// whose balance drifted — top up the exact fee plan instead of pre-creating target.
+	reconciled := false
+	if strings.Contains(msg, "account creation fee") && plan.charge.NetFee == 0 {
+		if target, tErr := actuator.NativeTransferTarget(tx); tErr == nil && len(target) == 21 {
+			if has, hErr := m.state.Accounts.Has(target); hErr == nil && !has {
+				if m.state.Accounts.Put(actuator.NewVMNormalAccount(m.state, target)) != nil {
+					return false
+				}
+				reconciled = true
+				plan, pErr = m.planTransactionFee(tx, bandwidth.ResultInBlock)
+				if pErr != nil || plan == nil {
+					return reconciled
+				}
+			}
+		}
 	}
 	need := plan.charge.NetFee + plan.multiSignFee + plan.memoFee + plan.accountFee + plan.contractFee
 	if need <= 0 {
-		return false
+		return reconciled
 	}
 	acct, gErr := m.feeAccount(plan)
 	if gErr != nil || acct.GetBalance() >= need {
-		return false
+		return reconciled
 	}
 	acct.Balance = need
 	return m.state.Accounts.Put(acct) == nil
