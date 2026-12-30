@@ -476,6 +476,35 @@ in the JSON object. An unactivated address returns `{}`.
 
 See [mainnet log rotation](deploy/README.md) for the sync log policy and setup.
 
+### Checking balances with a Lite snapshot
+
+During block execution, each native TRX and TRC10 transfer checks the sender
+and recipient balances read back from the revocable state. The check uses
+balances after transaction fees and the amount in the signed transfer. A
+wrong debit or credit rejects the entire block, including with
+`--warn-vm-mismatch`. No older blocks, second database, or external calls
+are needed for this check.
+
+To spot-check previously accumulated TRX drift, add
+`--lite-balance-url "$BALANCE_HISTORY_ORIGIN"` to a live sync command.
+Use a trusted HTTP(S) origin on the same network that records
+[historical balances](https://developers.tron.network/reference/getaccountbalance).
+Prefer HTTPS or a private connection. This is off by default. Every 30
+seconds the node selects one native TRX recipient from the latest solid
+block, reads its balance at that block, then releases the chain lock before
+sending the public address, height and full block ID to the reference.
+It skips previously compared blocks.
+
+- `lite balance mismatch` reports both amounts in SUN. Investigate the
+  indicated account at the logged block ID. Remote data never changes
+  local state or block acceptance.
+- `lite balance unverified` means that the sample provided no comparison.
+  This includes missing history, a different block ID or height, a zero
+  reference balance, unavailable state and blocks without TRX transfers.
+- `lite balance sample matched` covers one account at one block. Neither
+  check certifies the imported snapshot, contract storage, TRC20 balances,
+  resource accounting or all other chain state.
+
 ## Incremental slice: guarded shadow and Witness bring-up
 
 Witness mode now has an explicit safety boundary. Set `witness.address` and either provide a

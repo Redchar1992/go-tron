@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,30 @@ import (
 	"github.com/Redchar1992/go-tron/internal/block"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
+
+func TestTransferPostStateRevokesBlock(t *testing.T) {
+	m, parent := feeManager(t, 1_000_000_000)
+	// Model a damaged imported sender row. The transfer code will write
+	// to the embedded address instead of debiting the signed owner.
+	corrupt := &core.Account{Address: addrC, Balance: 500_000_000}
+	if err := m.db.Put(append([]byte("a/"), addrB...), enc(t, corrupt)); err != nil {
+		t.Fatal(err)
+	}
+	first := timedTransfer(t, addrA, addrC, 20_000_000)
+	second := timedTransfer(t, addrB, addrA, 100_000_000)
+	b := mkBlock(t, 1, parent, 1000, first, second)
+	before := trcState(t, m)
+	journaled := false
+	m.SetBlockJournalSink(func([]byte, []*core.Block) error { journaled = true; return nil })
+	err := m.PushBlock(b)
+	if !errors.Is(err, actuator.ErrTransferPostState) || !strings.Contains(err.Error(), "tx 1") {
+		t.Fatalf("expected second transfer post-state error: %v", err)
+	}
+	if journaled || !reflect.DeepEqual(trcState(t, m), before) || !bytes.Equal(m.Head().ID, parent) ||
+		m.db.Depth() != 0 || m.khaos.Contains(localBlockID(t, b)) {
+		t.Fatal("post-state failure left a partial block")
+	}
+}
 
 func TestManagerTransferAddressRollback(t *testing.T) {
 	for _, mode := range []string{"trx", "name", "id"} {

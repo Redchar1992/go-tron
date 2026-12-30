@@ -15,7 +15,11 @@ import (
 // signer for synthetic children, including two competing branches.
 func nileChildManager(t *testing.T) *Manager {
 	t.Helper()
-	store := db.NewMemKV()
+	return nileChildManagerWithStore(t, db.NewMemKV())
+}
+
+func nileChildManagerWithStore(t *testing.T, store db.KV) *Manager {
+	t.Helper()
 	cfg := nileLedgerFixture(t, store, signedNileBlocks(t))
 	m := openNileLedger(t, cfg, store).manager
 	putMemoTestProperty(t, m.state.Properties, "ALLOW_MULTI_SIGN", 1)

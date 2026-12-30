@@ -130,6 +130,26 @@ func (d *Database) Get(key []byte) ([]byte, error) {
 	return d.base.Get(key)
 }
 
+// GetAtDepth reads the base plus the oldest depth sessions. The merged
+// overlay includes newer writes and must not be used for a solid-state read.
+// The caller must pin the session stack while resolving and using depth.
+func (d *Database) GetAtDepth(key []byte, depth int) ([]byte, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if depth < 0 || depth > len(d.sessions) {
+		return nil, fmt.Errorf("db: session depth %d outside [0,%d]", depth, len(d.sessions))
+	}
+	for i := depth - 1; i >= 0; i-- {
+		if e, ok := d.sessions[i].writes[string(key)]; ok {
+			if e.deleted {
+				return nil, ErrNotFound
+			}
+			return bytes.Clone(e.value), nil
+		}
+	}
+	return d.base.Get(key)
+}
+
 // Has reports whether key is visible (respecting overlay tombstones).
 func (d *Database) Has(key []byte) (bool, error) {
 	d.mu.RLock()

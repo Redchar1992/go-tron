@@ -2617,7 +2617,7 @@ func (m *Manager) reconcileNilePreFixMissingAccount(tx *core.Transaction, err er
 // before entering TVM, so any included VM receipt (SUCCESS/REVERT/OUT_OF_ENERGY)
 // proves owner.Balance >= callValue on chain.
 func (m *Manager) reconcileNilePreFixBalanceDrift(tx *core.Transaction, err error) bool {
-	if tx == nil || err == nil {
+	if tx == nil || err == nil || errors.Is(err, actuator.ErrTransferPostState) {
 		return false
 	}
 	rets := tx.GetRet()

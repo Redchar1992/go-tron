@@ -118,8 +118,26 @@ func planAssetTransfer(ctx *Context) (*transferAssetPlan, error) {
 }
 
 func (transferAssetActuator) Validate(ctx *Context) error {
-	_, err := planAssetTransfer(ctx)
-	return err
+	p, err := planAssetTransfer(ctx)
+	if err != nil {
+		return err
+	}
+	// In name mode the old V2 mirror can differ. Use the authoritative
+	// pre-transfer balances and check both representations after execution.
+	c := &transferCheck{
+		owner: p.tc.OwnerAddress, recipient: p.tc.ToAddress, amount: p.tc.Amount,
+		assetID: p.issue.Id,
+	}
+	if p.byID {
+		c.ownerBefore = p.owner.GetAssetV2()[c.assetID]
+		c.recipientBefore = p.receiver.GetAssetV2()[c.assetID]
+	} else {
+		c.assetName = string(p.issue.Name)
+		c.ownerBefore = p.owner.GetAsset()[c.assetName]
+		c.recipientBefore = p.receiver.GetAsset()[c.assetName]
+	}
+	ctx.transfer = c
+	return nil
 }
 
 func (transferAssetActuator) Execute(ctx *Context) error {

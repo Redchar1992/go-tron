@@ -64,6 +64,7 @@ type Context struct {
 	TxID     []byte // SHA-256(raw_data): the java-tron transaction id
 	Block    BlockContext
 	Receipt  *Receipt
+	transfer *transferCheck // validated inputs, captured after transaction fees
 	// TVM Stake 2.0 processors share the native implementation but differ
 	// in the order of floating-point operations for the recall cap.
 	fromVM bool
@@ -401,6 +402,12 @@ func Apply(st *state.State, tx *core.Transaction, blk BlockContext) (ApplyResult
 		if err := act.Execute(ctx); err != nil {
 			return out, fmt.Errorf("contract %d (%v) execute: %w", i, c.GetType(), err)
 		}
+		switch c.GetType() {
+		case core.Transaction_Contract_TransferContract, core.Transaction_Contract_TransferAssetContract:
+			if err := ctx.transfer.verify(st); err != nil {
+				return out, fmt.Errorf("contract %d (%v) %w: %w", i, c.GetType(), ErrTransferPostState, err)
+			}
+		}
 		if ctx.Receipt != nil {
 			out.Receipts = append(out.Receipts, ctx.Receipt)
 		}
@@ -446,8 +453,14 @@ func (transferActuator) Validate(ctx *Context) error {
 	if owner.GetBalance() < tc.GetAmount() {
 		return ErrInsufficientBalance
 	}
-	_, err = nativeTransferCredit("TRX", to.GetBalance(), tc.GetAmount())
-	return err
+	if _, err := nativeTransferCredit("TRX", to.GetBalance(), tc.GetAmount()); err != nil {
+		return err
+	}
+	ctx.transfer = &transferCheck{
+		owner: tc.OwnerAddress, recipient: tc.ToAddress, amount: tc.Amount,
+		ownerBefore: owner.Balance, recipientBefore: to.GetBalance(),
+	}
+	return nil
 }
 
 func (transferActuator) Execute(ctx *Context) error {

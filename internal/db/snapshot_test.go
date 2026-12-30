@@ -24,6 +24,54 @@ func assertMissing(t *testing.T, d *Database, key string) {
 	}
 }
 
+func TestGetAtDepth(t *testing.T) {
+	d := NewDatabase(NewMemKV())
+	key := []byte("balance")
+	put := func(value string) {
+		t.Helper()
+		if err := d.Put(key, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("base")
+	d.BuildSession()
+	put("solid")
+	d.BuildSession()
+	if err := d.Delete(key); err != nil {
+		t.Fatal(err)
+	}
+	d.BuildSession()
+	put("head")
+	for depth, want := range []string{"base", "solid", "", "head"} {
+		got, err := d.GetAtDepth(key, depth)
+		if depth == 2 {
+			if !errors.Is(err, ErrNotFound) || got != nil {
+				t.Fatal("ignored tombstone")
+			}
+			continue
+		}
+		if err != nil || string(got) != want {
+			t.Fatalf("depth %d: %q, %v", depth, got, err)
+		}
+		got[0] = '!'
+		again, err := d.GetAtDepth(key, depth)
+		if err != nil || string(again) != want {
+			t.Fatal("leaked session buffer")
+		}
+	}
+	for _, depth := range []int{-1, 4} {
+		if _, err := d.GetAtDepth(key, depth); err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatal("invalid depth treated as account evidence")
+		}
+	}
+	if err := d.CommitBottomAtomic(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.GetAtDepth(key, 0); err != nil || string(got) != "solid" || mustGet(t, d, "balance") != "head" {
+		t.Fatalf("flushed state %q, %v", got, err)
+	}
+}
+
 func TestNoSessionWritesGoToBase(t *testing.T) {
 	d := NewDatabase(NewMemKV())
 	if err := d.Put([]byte("a"), []byte("1")); err != nil {

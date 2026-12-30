@@ -77,7 +77,15 @@ func (s *AccountStore) Put(a *core.Account) error {
 
 // Get returns the account at addr, or db.ErrNotFound.
 func (s *AccountStore) Get(addr []byte) (*core.Account, error) {
-	b, err := s.db.Get(nsKey(accountPrefix, addr))
+	return decodeAccount(s.db.Get(nsKey(accountPrefix, addr)))
+}
+
+// GetAtDepth reads a point in the current revocable block window.
+func (s *AccountStore) GetAtDepth(addr []byte, depth int) (*core.Account, error) {
+	return decodeAccount(s.db.GetAtDepth(nsKey(accountPrefix, addr), depth))
+}
+
+func decodeAccount(b []byte, err error) (*core.Account, error) {
 	if err != nil {
 		return nil, err
 	}

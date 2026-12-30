@@ -32,6 +32,7 @@ func main() {
 		solidity           = flag.Bool("solidity", false, "run as a solidity (confirmed-state) node")
 		p2pDisable         = flag.Bool("p2p-disable", false, "disable P2P networking (isolated API/diagnostics)")
 		liveSync           = flag.Bool("live-sync", false, "enable real TRON java-tron P2P sync for mainnet or nile (non-producing fullnode only)")
+		liteBalanceURL     = flag.String("lite-balance-url", "", "optional balance-history node origin for read-only TRX spot checks of solid blocks")
 		nileSync           = flag.Bool("nile-sync", false, "alias for --live-sync (backward compatible with Nile deployments)")
 		warnVMMismatch     = flag.Bool("warn-vm-mismatch", false, "log VM result mismatches as warnings during live sync instead of halting")
 		nileWarnVMMismatch = flag.Bool("nile-warn-vm-mismatch", false, "alias for --warn-vm-mismatch")
@@ -80,6 +81,21 @@ func main() {
 	if *showVersion {
 		fmt.Println("gotron", version.String())
 		return
+	}
+
+	var balanceEndpoint string
+	if *liteBalanceURL != "" {
+		if !(*liveSync || *nileSync) || *witness || *solidity || *p2pDisable ||
+			*importSnapshot != "" || *replayPath != "" || *contractPath != "" {
+			fmt.Fprintln(os.Stderr, "--lite-balance-url requires a live non-producing sync node")
+			os.Exit(2)
+		}
+		var err error
+		balanceEndpoint, err = balanceHistoryEndpoint(*liteBalanceURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 	}
 
 	if *importSnapshot != "" {
@@ -236,7 +252,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	<-ctx.Done()
+	if balanceEndpoint != "" {
+		monitorSolidBalances(ctx, log, n.Manager(), balanceEndpoint)
+	} else {
+		<-ctx.Done()
+	}
 	log.Info("shutdown signal received")
 	if err := n.Stop(); err != nil {
 		log.Error("node stop failed", "err", err)
