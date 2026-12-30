@@ -156,12 +156,63 @@ func TestOsakaSignatureCalldata(t *testing.T) {
 	}
 }
 
+func TestFixedSlotSignatureOffsets(t *testing.T) {
+	// Before Osaka the fixed-slot reader can also see a missing header word.
+	short := make([]byte, 3*wordSize)
+	if _, err := (validateMultiSign{cfg: VMConfig{AllowSelfdestructRestriction: true}}).Run(short); !errors.Is(err, errPrecompileFailure) {
+		t.Errorf("missing signature offset: %v", err)
+	}
+	if out, err := (validateMultiSign{}).Run(short); err != nil || !bytes.Equal(out, word(0)) {
+		t.Errorf("legacy short header: %x %v", out, err)
+	}
+
+	cfg := VMConfig{AllowSolidity059: true, AllowOsaka: true, AllowSelfdestructRestriction: true}
+	for _, pc := range []struct {
+		addr              uint64
+		words, offsetWord int
+	}{
+		{9, 11, 1},  // BatchValidateSign
+		{10, 10, 3}, // ValidateMultiSign
+	} {
+		p := lookupPrecompile(precompileAddr(pc.addr), cfg, nil)
+		for _, tc := range []struct {
+			name                    string
+			offset, count, relative int // offsets in words
+			fault                   bool
+		}{
+			{"missing count", pc.words, 0, 0, true},
+			{"missing item offset", pc.words - 1, 1, 0, true},
+			// Signature bytes start two words after the array base plus the relative offset.
+			{"past end", 4, 1, pc.words - 5, true},
+			{"zero padded at end", 4, 1, pc.words - 6, false},
+			{"over count limit", pc.words - 1, 17, 0, false},
+		} {
+			in := make([]byte, pc.words*wordSize)
+			copy(in[pc.offsetWord*wordSize:], word(tc.offset*wordSize))
+			if tc.offset < pc.words {
+				copy(in[tc.offset*wordSize:], word(tc.count))
+				copy(in[(tc.offset+1)*wordSize:], word(tc.relative*wordSize))
+			}
+			out, used, err := runPrecompile(p, in, 9000, cfg)
+			if pc.addr == 10 && tc.fault {
+				if !errors.Is(err, errPrecompileFailure) || len(out) != 0 || used != 9000 {
+					t.Errorf("multi %s: %x %d %v", tc.name, out, used, err)
+				}
+			} else if err != nil || !bytes.Equal(out, word(0)) || used != 1500 {
+				t.Errorf("precompile %d %s: %x %d %v", pc.addr, tc.name, out, used, err)
+			}
+		}
+	}
+}
+
 func TestStrictECDSAPrecompiles(t *testing.T) {
 	// Vectors from PrecompiledContractsTest, BatchValidateSignContractTest
 	// and ValidateMultiSignContractTest. Invalid signers are soft failures.
 	hash := word(1)
 	s := newSigner(7)
-	infinity := append([]byte{0x41}, crypto.Keccak256(nil)[12:]...)
+	// java-tron ConfigLoaderTest.assertRecoveryMode returns the full address word.
+	legacyWord := w(t, "41dcc703c0e500b653ca82273b7bfad8045d85a470")
+	infinity := legacyWord[11:]
 	sig := make([]byte, 65)
 	secp256k1.Params().Gx.FillBytes(sig[:32])
 	sig[63], sig[64] = 1, 27
@@ -174,11 +225,13 @@ func TestStrictECDSAPrecompiles(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		cfg := VMConfig{AllowSolidity059: true, AllowStrictECDSAValidation: strict}
 		want := byte(1)
+		wantWord := legacyWord
 		if strict {
 			want = 0
+			wantWord = nil
 		}
 		out, err := lookupPrecompile(precompileAddr(1), cfg, nil).Run(input)
-		if err != nil || len(out) != 32*int(want) {
+		if err != nil || !bytes.Equal(out, wantWord) {
 			t.Errorf("ecrecover strict=%v: %x %v", strict, out, err)
 		}
 		out, err = lookupPrecompile(precompileAddr(9), cfg, nil).Run(batch)

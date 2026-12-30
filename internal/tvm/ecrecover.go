@@ -2,17 +2,10 @@ package tvm
 
 import "github.com/Redchar1992/go-tron/internal/crypto"
 
-// ecrecoverRun implements the 0x01 ecrecover precompile: recover the signer's public key
-// from (hash, v, r, s) and return its 20-byte Ethereum-style address, left-padded into a
-// 32-byte word. Faithful to java-tron PrecompiledContracts.ECRecover:
-//
-//   - input is hash(32) || v(32) || r(32) || s(32), right-padded with zeros;
-//   - v must be 27 or 28 and bytes [32:63] must be zero;
-//   - on any validation/recovery failure it returns an EMPTY result (the call still
-//     "succeeds" — the EVM ecrecover contract reports failure as empty output, not a
-//     revert);
-//   - TRON deviation from its own address format: the OUTPUT is the Ethereum 20-byte
-//     address (keccak(pubXY)[12:32]), NOT a 0x41-prefixed TRON address.
+// ecrecoverRun implements java-tron's ECRecover (0x01). It returns the signer's
+// 21-byte TRON address left-padded to a 32-byte word, with 0x41 at byte 11.
+// Input is hash(32) || v(32) || r(32) || s(32), right-padded with zeros.
+// Invalid signatures produce an empty result and the call still succeeds.
 func ecrecoverRun(input []byte) ([]byte, error) {
 	return ecrecover{}.recover(input)
 }
@@ -39,6 +32,6 @@ func (e ecrecover) recover(input []byte) ([]byte, error) {
 		return nil, nil
 	}
 	out := make([]byte, 32)
-	copy(out[12:], addr[1:])
+	copy(out[11:], addr)
 	return out, nil
 }

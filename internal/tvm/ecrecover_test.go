@@ -11,8 +11,14 @@ import (
 	"github.com/Redchar1992/go-tron/internal/crypto"
 )
 
-// TestEcrecover signs a hash with a fixed key, then recovers the signer address through
-// the precompile and checks it equals keccak(pubXY)[12:32].
+func signerWord(priv *secp256k1.PrivateKey) []byte {
+	pub := priv.PubKey().SerializeUncompressed()
+	want := make([]byte, 32)
+	want[11] = 0x41
+	copy(want[12:], crypto.Keccak256(pub[1:])[12:])
+	return want
+}
+
 func TestEcrecover(t *testing.T) {
 	privBytes := make([]byte, 32)
 	privBytes[31] = 0x2a // deterministic non-trivial key
@@ -33,18 +39,8 @@ func TestEcrecover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out) != 32 {
-		t.Fatalf("output len = %d, want 32", len(out))
-	}
-
-	// Expected address: last 20 bytes of keccak256 of the 64-byte uncompressed pubkey.
-	pub := priv.PubKey().SerializeUncompressed()
-	want := crypto.Keccak256(pub[1:])
-	if !bytes.Equal(out[12:32], want[12:32]) {
-		t.Fatalf("recovered addr = %x, want %x", out[12:32], want[12:32])
-	}
-	if !bytes.Equal(out[0:12], make([]byte, 12)) {
-		t.Fatalf("output not left-padded: %x", out)
+	if want := signerWord(priv); !bytes.Equal(out, want) {
+		t.Fatalf("recovered addr = %x, want %x", out, want)
 	}
 }
 
@@ -101,9 +97,7 @@ func TestEcrecoverViaCall(t *testing.T) {
 	if r.Err != nil {
 		t.Fatalf("err = %v", r.Err)
 	}
-	pub := priv.PubKey().SerializeUncompressed()
-	want := crypto.Keccak256(pub[1:])
-	if !bytes.Equal(r.Return[12:32], want[12:32]) {
-		t.Fatalf("call ecrecover = %x, want %x", r.Return[12:32], want[12:32])
+	if want := signerWord(priv); !bytes.Equal(r.Return, want) {
+		t.Fatalf("call ecrecover = %x, want %x", r.Return, want)
 	}
 }

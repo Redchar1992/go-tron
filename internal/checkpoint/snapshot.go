@@ -364,6 +364,7 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		// A known absent version vote vector means the fork has not passed.
 		// New proposal rows may also be provably absent in an older snapshot.
 		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || name == "FORK_VERSION_27" ||
+			name == "ALLOW_TVM_OSAKA" || name == "ALLOW_TVM_SELFDESTRUCT_RESTRICTION" ||
 			name == "ALLOW_STRICT_ECDSA_VALIDATION" || name == "CLOSE_EXCHANGE" ||
 			name == "ALLOW_HARDEN_EXCHANGE_CALCULATION") && errors.Is(e, db.ErrNotFound) {
 			return nil, e

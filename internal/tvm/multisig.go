@@ -115,19 +115,24 @@ func (s abiSignature) recover(hash []byte, strict bool) []byte {
 	return crypto.RecoverTVMAddress(hash, prefix[:], strict)
 }
 
-func signatureArray(words [][]byte, offset int, data []byte, limit int, fixed bool) []abiSignature {
+func signatureArray(words [][]byte, offset int, data []byte, limit int, fixed bool) ([]abiSignature, error) {
 	if offset >= len(words) {
-		return nil
+		return nil, errPrecompileFailure
 	}
 	n := intValueSafe(words[offset])
-	if n > limit || n > len(words)-offset-1 {
-		return nil
+	// Fixed-slot contracts reject excessive counts before reading item offsets.
+	if n > limit {
+		return nil, nil
+	}
+	if n > len(words)-offset-1 {
+		return nil, errPrecompileFailure
 	}
 	out := make([]abiSignature, n)
 	for i := range out {
 		pos := offset + 1 + intValueSafe(words[offset+i+1])/wordSize
+		// Arrays.copyOfRange permits a zero-padded read starting exactly at EOF.
 		if pos >= len(words) {
-			return nil
+			return nil, errPrecompileFailure
 		}
 		length := 65
 		if !fixed {
@@ -135,11 +140,11 @@ func signatureArray(words [][]byte, offset int, data []byte, limit int, fixed bo
 		}
 		start := (pos + 1) * wordSize
 		if length > math.MaxInt32-start {
-			return nil
+			return nil, errPrecompileFailure
 		}
 		out[i] = abiSignature{data[start:min(len(data), start+length)], length}
 	}
-	return out
+	return out, nil
 }
 
 // ---- 0x09 batchvalidatesign ----
@@ -172,7 +177,10 @@ func (b batchValidateSign) Run(in []byte) (out []byte, err error) {
 		return res, nil
 	}
 	hash := words[0]
-	sigs := signatureArray(words, intValueSafe(words[1])/wordSize, in, batchMaxSize, b.cfg.AllowSelfdestructRestriction)
+	sigs, err := signatureArray(words, intValueSafe(words[1])/wordSize, in, batchMaxSize, b.cfg.AllowSelfdestructRestriction)
+	if err != nil {
+		return res, nil
+	}
 	cnt := len(sigs)
 	off := intValueSafe(words[2]) / wordSize
 	if cnt == 0 || off+cnt >= len(words) || intValueSafe(words[off]) != cnt {
@@ -216,7 +224,11 @@ func (v validateMultiSign) Run(in []byte) (out []byte, err error) {
 		}
 	}()
 	words := parseWords(in)
+	fixed := v.cfg.AllowSelfdestructRestriction
 	if len(words) < 4 {
+		if fixed {
+			return nil, errPrecompileFailure
+		}
 		return dataFalse, nil
 	}
 	address := toTronAddress(words[0])
@@ -229,7 +241,11 @@ func (v validateMultiSign) Run(in []byte) (out []byte, err error) {
 	combine = append(combine, data...)
 	hash := crypto.Sha256(combine)
 
-	sigs := signatureArray(words, intValueSafe(words[3])/wordSize, in, multiSignMax, v.cfg.AllowSelfdestructRestriction)
+	// ValidateMultiSign reads the fixed-slot count and offsets before its try/catch.
+	sigs, err := signatureArray(words, intValueSafe(words[3])/wordSize, in, multiSignMax, fixed)
+	if fixed && err != nil {
+		return nil, err
+	}
 	if len(sigs) == 0 {
 		return dataFalse, nil
 	}
