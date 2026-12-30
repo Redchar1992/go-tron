@@ -64,7 +64,9 @@ func (m *Manager) applyBandwidthPlan(p *transactionFeePlan, payer *core.Account)
 		}
 		return nil
 	}
-	bandwidth.ApplyWithParams(payer, p.charge, p.now, p.params)
+	if err := bandwidth.ApplyWithParams(payer, p.charge, p.now, p.params); err != nil {
+		return err
+	}
 	if pool := p.charge.PublicAfter; pool != nil {
 		return m.state.Properties.SavePublicBandwidth(*pool)
 	}

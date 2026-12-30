@@ -31,7 +31,7 @@ func applyVMStake2Op(st *state.State, op vmStake2Op) error {
 	if !ok {
 		return fmt.Errorf("unknown stake2 contract type %v", op.contract.GetType())
 	}
-	ctx := &Context{State: st, Contract: op.contract}
+	ctx := &Context{State: st, Contract: op.contract, fromVM: true}
 	if err := act.Execute(ctx); err != nil {
 		return err
 	}
@@ -133,7 +133,7 @@ func (s *vmExecutionState) stageStake2Op(owner []byte, contract *core.Transactio
 	}
 	balBefore := acctBefore.GetBalance()
 
-	ctx := &Context{State: s.st, Contract: contract}
+	ctx := &Context{State: s.st, Contract: contract, fromVM: true}
 	if err := act.Validate(ctx); err != nil {
 		return false, 0, nil
 	}

@@ -66,6 +66,18 @@ func mulDivEnergy(a, b, d int64) (int64, error) {
 	return v.Int64(), nil
 }
 
+// Reservations are VMActuator's pre-execution stake charges. The creator
+// reserves only its contribution to the total limit.
+func (b EnergyBudget) Reservations(total int64) (caller, origin int64) {
+	fee := b.FeeLimit / EnergyPrice(b.Price)
+	caller = min(b.CallerLeft, fee)
+	if !b.SamePayer {
+		liquid := max(0, b.Balance-b.CallValue) / EnergyPrice(b.Price)
+		origin = total - min(fee, b.CallerLeft+liquid)
+	}
+	return caller, origin
+}
+
 func (b EnergyBudget) Limit() (int64, error) {
 	if b.Balance < 0 || b.FeeLimit < 0 || b.Fixed && b.CallValue < 0 || b.CallerLeft < 0 || b.CallerFrozenSun < 0 || b.CallerGlobal < 0 || b.OriginLeft < 0 {
 		return 0, errors.New("negative energy budget input")

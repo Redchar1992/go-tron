@@ -24,10 +24,13 @@ func TestRecallNativeBoundaries(t *testing.T) {
 			r.RawSize, r.Optimized = 40001, true
 		}
 		p := WindowPolicy{Stake2: true, Scaled: scaled}
-		if got := o.WithRecalledUsage(0, r, 51, p); got != o {
+		if got, err := p.Recall(o, 0, r, 51); err != nil || got != o {
 			t.Fatal("zero recall rewrote owner")
 		}
-		got := o.WithRecalledUsage(30, r, 50, p)
+		got, err := p.Recall(o, 30, r, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
 		sz := int64(55)
 		if scaled {
 			sz = 55001

@@ -64,6 +64,9 @@ type Context struct {
 	TxID     []byte // SHA-256(raw_data): the java-tron transaction id
 	Block    BlockContext
 	Receipt  *Receipt
+	// TVM Stake 2.0 processors share the native implementation but differ
+	// in the order of floating-point operations for the recall cap.
+	fromVM bool
 }
 
 // Actuator validates and executes one contract type against state.

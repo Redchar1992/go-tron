@@ -54,12 +54,36 @@ func TestFractionalBandwidthWeightFork(t *testing.T) {
 	for _, v := range []struct{ sun, legacy, stake2 int64 }{{999_999, 0, 1}, {1_000_000, 2, 2}, {1_000_001, 2, 2}} {
 		a := &core.Account{AcquiredDelegatedFrozenV2BalanceForBandwidth: v.sun}
 		p.Window.Stake2 = false
-		if got := StakedLimit(a, p); got != v.legacy {
+		if got, err := StakedLimit(a, p); err != nil || got != v.legacy {
 			t.Fatalf("legacy %d sun: %d", v.sun, got)
 		}
 		p.Window.Stake2 = true
-		if got := StakedLimit(a, p); got != v.stake2 {
+		if got, err := StakedLimit(a, p); err != nil || got != v.stake2 {
 			t.Fatalf("Stake2 %d sun: %d", v.sun, got)
 		}
+	}
+}
+
+func TestHardenBandwidthLanes(t *testing.T) {
+	a := &core.Account{AcquiredDelegatedFrozenV2BalanceForBandwidth: 7_000_000}
+	p := Params{TotalNetLimit: 61, TotalNetWeight: 7}
+	p.Window.Stake2 = true
+	for _, harden := range []bool{false, true} {
+		p.Window.Harden = harden
+		charge, err := Plan(61, a, 0, p, nil)
+		if err != nil || charge.fromStake != harden {
+			t.Fatalf("harden=%t: %+v, %v", harden, charge, err)
+		}
+	}
+	a.FreeNetUsage = 10_000_000_000_000
+	p.FreeNetLimit = a.FreeNetUsage + 100
+	charge, err := Plan(100, a, 0, p, func() (PublicPool, error) {
+		return PublicPool{Limit: p.FreeNetLimit, Usage: a.FreeNetUsage}, nil
+	})
+	if err != nil || charge.PublicAfter == nil || charge.PublicAfter.Usage != p.FreeNetLimit {
+		t.Fatalf("public usage: %+v, %v", charge, err)
+	}
+	if err := ApplyWithParams(a, charge, 0, p); err != nil || a.FreeNetUsage != p.FreeNetLimit {
+		t.Fatalf("free usage %d, %v", a.FreeNetUsage, err)
 	}
 }

@@ -159,19 +159,32 @@ func (a vmActuator) Execute(ctx *Context) error {
 	if err != nil {
 		return fmt.Errorf("actuator: read energy fee: %w", err)
 	}
-	callerAcct := lookupAccount(ctx, owner)
+	callerAcct, err := energyPayer(ctx.State, owner)
+	if err != nil {
+		return fmt.Errorf("actuator: caller energy account: %w", err)
+	}
 	callerStake := stakedEnergyInput(callerAcct, nowMs, props)
-	callerEnergy, callerGlobal := resource.VMStake(callerStake)
+	callerEnergy, callerGlobal, err := props.window.VMStake(callerStake)
+	if err != nil {
+		return fmt.Errorf("actuator: caller energy: %w", err)
+	}
 	samePayer := a.create || len(origin) == 0 || bytes.Equal(origin, owner)
 	fixed := resource.FixedEnergyRatio(ctx.Block.Number)
 	var originEnergy int64
+	var originAcct *core.Account
 	if !samePayer {
-		originAcct := lookupAccount(ctx, origin)
+		originAcct, err = energyPayer(ctx.State, origin)
+		if err != nil {
+			return fmt.Errorf("actuator: origin energy account: %w", err)
+		}
 		if originAcct == nil && tvm.VMConfigForVersion(ctx.Block.Version).AllowConstantinople {
 			// A missing creator after Constantinople is explicitly caller-only.
 			samePayer, fixed = true, true
-		} else {
-			originEnergy, _ = resource.VMStake(stakedEnergyInput(originAcct, nowMs, props))
+		} else if !fixed || consumeUserPercent < 100 {
+			originEnergy, _, err = props.window.VMStake(stakedEnergyInput(originAcct, nowMs, props))
+			if err != nil {
+				return fmt.Errorf("actuator: origin energy: %w", err)
+			}
 		}
 	}
 	pricing := resource.EnergyBudget{Fixed: fixed, SamePayer: samePayer, Balance: int64(sdb.GetBalance(owner).Uint64()),
@@ -317,6 +330,35 @@ func (a vmActuator) Execute(ctx *Context) error {
 		TokenID:    uint256.NewInt(uint64(tokenID)),
 		Code:       code,
 	}
+	// VMActuator reserves the caller and creator limits before the first
+	// instruction. Staged Stake 2.0 reads and writes share this DB overlay.
+	nowSlot := callerStake.NowSlot
+	var callerReserve, originReserve *resource.EnergyReservation
+	var optimize bool
+	reserving := props.window.Stake2 && fixed && (a.create || len(code) != 0)
+	if reserving {
+		optimize, err = ctx.State.Properties.AllowTVMResourceOptimization()
+		if err != nil {
+			return err
+		}
+		ctx.State.DB.BuildSession()
+		defer func() {
+			if reserving {
+				ctx.State.DB.Revoke()
+			}
+		}()
+		callerAmount, originAmount := pricing.Reservations(energyLimit)
+		callerReserve, err = props.reserve(ctx.State, callerAcct, callerAmount, nowSlot)
+		if err != nil {
+			return fmt.Errorf("actuator: reserve caller energy: %w", err)
+		}
+		if !samePayer {
+			originReserve, err = props.reserve(ctx.State, originAcct, originAmount, nowSlot)
+			if err != nil {
+				return fmt.Errorf("actuator: reserve origin energy: %w", err)
+			}
+		}
+	}
 	var res *tvm.Result
 	// java-tron VMActuator.java:180-191 & 681: OUT_OF_TIME is a non-deterministic
 	// producer CPU-wall-clock timeout recorded in the sealed block's receipt.
@@ -369,6 +411,11 @@ func (a vmActuator) Execute(ctx *Context) error {
 	}
 	if rollbackState {
 		sdb.RevertToSnapshot(snap)
+		if reserving {
+			ctx.State.DB.Revoke()
+			reserving = false
+			callerReserve, originReserve = nil, nil
+		}
 	}
 
 	bill := resource.Bill{
@@ -408,22 +455,20 @@ func (a vmActuator) Execute(ctx *Context) error {
 		}
 	}
 
-	// Record the caller's staked-energy consumption (EnergyProcessor.useEnergy): decay-and-
-	// add the usage average and stamp the consume slot, so later transactions see depleted
-	// (and time-recovering) stake instead of an infinite well. java-tron runs this for every
-	// nonzero energy bill, including reverted/all-burned ones (a zero stake share still stamps the slot).
-	// Update both fee payers after Flush so their debited balances are not clobbered.
-	nowSlot := resource.HeadSlot(nowMs, props.genesisTimestamp)
-	// ReceiptCapsule.payEnergyBill returns before updating either account on
-	// zero total. Otherwise even a zero stake share refreshes an existing payer.
-	if bill.EnergyUsageTotal > 0 {
-		if len(origin) > 0 && !bytes.Equal(origin, owner) {
-			if err := chargeCallerEnergy(ctx, origin, bill.OriginEnergyUsage, nowSlot, nowMs); err != nil {
-				return fmt.Errorf("actuator: origin energy usage write-back: %w", err)
-			}
+	// Remove the temporary charge only after staged recalls have merged their
+	// windows. Settle each distinct payer once, including a zero stake share.
+	if !samePayer {
+		if err := props.settleEnergy(ctx.State, origin, originReserve, bill.OriginEnergyUsage, bill.EnergyUsageTotal, nowSlot, nowMs, optimize); err != nil {
+			return fmt.Errorf("actuator: origin energy usage write-back: %w", err)
 		}
-		if err := chargeCallerEnergy(ctx, owner, bill.EnergyUsage, nowSlot, nowMs); err != nil {
-			return fmt.Errorf("actuator: energy usage write-back: %w", err)
+	}
+	if err := props.settleEnergy(ctx.State, owner, callerReserve, bill.EnergyUsage, bill.EnergyUsageTotal, nowSlot, nowMs, optimize); err != nil {
+		return fmt.Errorf("actuator: energy usage write-back: %w", err)
+	}
+	if reserving {
+		reserving = false
+		if _, err := ctx.State.DB.Commit(); err != nil {
+			return fmt.Errorf("actuator: commit VM energy: %w", err)
 		}
 	}
 

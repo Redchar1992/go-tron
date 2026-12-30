@@ -44,28 +44,50 @@ func TVMCheckUnDelegateClean(amount, resourceLimit, usedBalance int64) int64 {
 // resource limit and its share of receiver usage. frozen includes ALL four
 // eligible kinds of receiver stake, before subtracting the principal.
 func RecalledUsage(sun, frozen, recovered, limit, weight int64) int64 {
-	cap := resourceLong((float64(sun) / float64(trxPrecision)) * (float64(limit) / float64(weight)))
-	share := resourceLong(float64(recovered) * (float64(sun) / float64(frozen)))
-	return min(cap, share)
+	cap := (float64(sun) / float64(trxPrecision)) * (float64(limit) / float64(weight))
+	return cappedRecall(sun, frozen, recovered, cap)
 }
 
-// WithRecalledUsage is ResourceProcessor.unDelegateIncrease. Unlike ordinary
+// TVMRecalledUsage mirrors UnDelegateResourceProcessor. It multiplies by
+// the network limit before dividing by weight, unlike the native actuator.
+func TVMRecalledUsage(sun, frozen, recovered, limit, weight int64) int64 {
+	cap := float64(sun) / float64(trxPrecision) * float64(limit) / float64(weight)
+	return cappedRecall(sun, frozen, recovered, cap)
+}
+
+func cappedRecall(sun, frozen, recovered int64, cap float64) int64 {
+	share := resourceLong(float64(recovered) * (float64(sun) / float64(frozen)))
+	return min(resourceLong(cap), share)
+}
+
+// Recall is ResourceProcessor.unDelegateIncrease. Unlike ordinary
 // consumption, transferred usage brings its receiver's REMAINING window with
 // it, rather than starting another 24h period. recv is already aged to now.
-func (w UsageWindow) WithRecalledUsage(amount int64, recv UsageWindow, now int64, p WindowPolicy) UsageWindow {
+func (p WindowPolicy) Recall(w UsageWindow, amount int64, recv UsageWindow, now int64) (UsageWindow, error) {
 	if amount <= 0 {
-		return w
+		return w, nil
 	}
-	o := w.Consume(0, now, p)
+	o, err := p.Consume(w, 0, now)
+	if err != nil {
+		return UsageWindow{}, err
+	}
 	used := o.Usage + amount
+	a, b := o.slots(), recv.slots()
+	full := DefaultWindowSlots
 	if p.Scaled {
-		a, b := max(int64(0), o.scaledSlots()), max(int64(0), recv.scaledSlots())
-		o.RawSize = min(DefaultWindowSlots*windowSizePrecision, divideCeil(o.Usage*a+amount*b, used))
-		o.Optimized = true
-	} else {
-		a, b := max(int64(0), o.slots()), max(int64(0), recv.slots())
-		o.RawSize = (o.Usage*a + amount*b) / used
+		a, b = o.scaledSlots(), recv.scaledSlots()
+		full *= windowSizePrecision
+	}
+	o.RawSize = full
+	if used != 0 {
+		o.RawSize, err = p.weighted(o.Usage, max(0, a), amount, max(0, b), used, p.Scaled)
+		if err != nil {
+			return UsageWindow{}, err
+		}
+		if p.Scaled {
+			o.RawSize = min(full, o.RawSize)
+		}
 	}
 	o.Usage = used
-	return o
+	return o, nil
 }

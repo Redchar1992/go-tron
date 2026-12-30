@@ -25,7 +25,7 @@ var (
 	errAccountRequestShape  = errors.New("invalid account request object")
 )
 
-// Only the explicitly configured Nile HTTP route uses this parser. The
+// Wallet resource reads share this parser with configured account lookups. The
 // legacy handler, RPC parameters and account reply encoding are unchanged.
 func parseNileHTTPAccountTarget(r *http.Request) ([]byte, *walletAccountFailure) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {

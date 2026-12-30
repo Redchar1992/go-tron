@@ -448,7 +448,8 @@ provides an archive-backed sync source.
 
 The HTTP listener exposes `/healthz`, `/wallet/getnowblock`, `/wallet/getblockbynum`,
 `/wallet/getblockbyid`, retained `/wallet/gettransactionbyid` and
-`/wallet/gettransactioninfobyid`, `/wallet/getaccount`, `/wallet/getnodeinfo`,
+`/wallet/gettransactioninfobyid`, `/wallet/getaccount`, `/wallet/getaccountresource`,
+`/wallet/getchainparameters`, `/wallet/getnodeinfo`,
 `/wallet/getshadowstatus`, and signed `/wallet/broadcasttransaction`; optional JSON-RPC exposes
 `web3_clientVersion`, `net_version`, `eth_chainId`, `eth_blockNumber`, `eth_getBalance`,
 retained `eth_getBlockByNumber`/`eth_getBlockByHash` and transaction hash lookups, and
@@ -466,6 +467,14 @@ go test ./internal/api -run 'Test(Wallet|JSONRPC|Server)' -count=1
 go test ./internal/api -run TestGRPCWalletReadAndBroadcast -count=1
 go test ./internal/p2p -run 'TestSignedTransactionRelay' -count=1
 ```
+
+Both `/wallet/getaccountresource` and `/wallet/getchainparameters` accept GET and
+POST and read the local ledger at one head. For an account lookup, pass
+`address` in the GET query or POST a JSON object with a hex address. For a
+Base58Check address, include `visible=true` in the query or `"visible":true`
+in the JSON object. An unactivated address returns `{}`.
+
+See [mainnet log rotation](deploy/README.md) for the sync log policy and setup.
 
 ## Incremental slice: guarded shadow and Witness bring-up
 

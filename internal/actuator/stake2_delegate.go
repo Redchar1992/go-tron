@@ -292,7 +292,7 @@ func (a unDelegateResourceActuator) Execute(ctx *Context) error {
 		return err
 	}
 	if err == nil {
-		if err := recallAccounts(st, owner, rc, res, balance, now); err != nil {
+		if err := recallAccounts(ctx, owner, rc, res, balance, now); err != nil {
 			return err
 		}
 		if err := st.Accounts.Put(rc); err != nil {

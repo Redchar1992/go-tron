@@ -73,7 +73,7 @@ func TestPlanCreateAccountRequiresStakedBandwidth(t *testing.T) {
 func TestStakedLimitAvoidsInt64ProductOverflow(t *testing.T) {
 	p := Params{TotalNetLimit: 43_200_000_000, TotalNetWeight: 1}
 	a := &core.Account{Frozen: []*core.Account_Frozen{{FrozenBalance: 9_000_000_000_000_000_000}}}
-	if got := StakedLimit(a, p); got <= 0 {
+	if got, err := StakedLimit(a, p); err != nil || got <= 0 {
 		t.Fatalf("staked limit = %d, want positive saturated limit", got)
 	}
 }

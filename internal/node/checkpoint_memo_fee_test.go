@@ -31,7 +31,8 @@ func memoReadSet(t *testing.T, memo []byte, present bool) (string, checkpoint.An
 	stores := nativeStores{}
 	storeAnchor(t, stores, parent)
 	for key, value := range map[string]int64{
-		"ALLOW_TRANSACTION_FEE_POOL": 0, "ALLOW_BLACKHOLE_OPTIMIZATION": 1,
+		"ALLOW_HARDEN_RESOURCE_CALCULATION": 0,
+		"ALLOW_TRANSACTION_FEE_POOL":        0, "ALLOW_BLACKHOLE_OPTIMIZATION": 1,
 		burnStock: 20, ordinaryNetStock: 40, createNetStock: 60,
 		"ALLOW_CREATION_OF_CONTRACTS": 0, "FREE_NET_LIMIT": 600, "TOTAL_NET_LIMIT": 1,
 		"TOTAL_NET_WEIGHT": 0, "TRANSACTION_FEE": 10, "UNFREEZE_DELAY_DAYS": 0,

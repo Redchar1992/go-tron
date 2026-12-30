@@ -1,6 +1,9 @@
 package resource
 
-import "math"
+import (
+	"errors"
+	"math"
+)
 
 // This file derives an account's currently-available STAKED energy — the quantity fed to
 // Bill.CallerEnergy / Bill.OriginEnergy and to the VM's pre-execution budget.
@@ -78,38 +81,36 @@ func AvailableStakedEnergy(in StakedEnergyInput) int64 {
 	return 0
 }
 
-// VMStake returns RepositoryImpl's (available, global) quota used by VMActuator.
-// Unlike EnergyProcessor.calculateGlobalEnergyLimitV2 it always counts whole TRX,
-// even after Stake 2.0. The VM takes this snapshot before executing the call.
+// VMStake retains the pre-TIP-833 oracle entry point.
 func VMStake(in StakedEnergyInput) (int64, int64) {
-	in.SupportUnfreezeDelay = false
-	return AvailableStakedEnergy(in), globalEnergyLimit(in)
+	left, limit, _ := (WindowPolicy{}).VMStake(in)
+	return left, limit
 }
 
-// globalEnergyLimit mirrors EnergyProcessor.calculateGlobalEnergyLimit and its V2 variant.
-// V1: staked TRX must reach at least 1 whole TRX; the weight is an integer TRX count.
-// V2 (Stake2.0/supportUnfreezeDelay): the weight is a fractional TRX amount. Both scale by
-// the global totalEnergyLimit/totalEnergyWeight ratio, computed in float64 exactly as
-// java-tron's `(long)(weight * ((double) totalLimit / totalWeight))`.
+// VMStake mirrors RepositoryImpl. The VM uses whole TRX even after Stake 2.0,
+// but always recovers usage with the account's own window.
+func (p WindowPolicy) VMStake(in StakedEnergyInput) (int64, int64, error) {
+	p.Stake2 = false
+	// RepositoryImpl divides directly after the whole-TRX threshold.
+	// The zero-weight shortcut in the Stake 2.0 quota formula does not apply.
+	if p.Harden && in.FrozenBalanceForEnergy >= trxPrecision && in.TotalEnergyWeight == 0 {
+		return 0, 0, errors.New("resource: zero total energy weight for staked VM account")
+	}
+	limit, err := p.GlobalLimit(in.FrozenBalanceForEnergy, in.TotalEnergyCurrentLimit, in.TotalEnergyWeight)
+	if err != nil {
+		return 0, 0, err
+	}
+	used, err := p.IncreaseUsage(in.EnergyUsage, 0, in.LatestConsumeSlot, in.NowSlot, in.WindowSize)
+	return max(0, limit-used), limit, err
+}
+
 func globalEnergyLimit(in StakedEnergyInput) int64 {
-	froze := in.FrozenBalanceForEnergy
-	if in.SupportUnfreezeDelay {
-		if in.TotalEnergyWeight == 0 {
-			return 0
-		}
-		weight := float64(froze) / float64(trxPrecision)
-		return int64(weight * (float64(in.TotalEnergyCurrentLimit) / float64(in.TotalEnergyWeight)))
-	}
-	if froze < trxPrecision {
+	if !in.SupportUnfreezeDelay && in.TotalEnergyWeight <= 0 {
 		return 0
 	}
-	// V1: allowNewReward guards a zero/negative weight; without it java-tron asserts >0
-	// (a live-node invariant). We clamp to 0 to stay total.
-	if in.TotalEnergyWeight <= 0 {
-		return 0
-	}
-	weight := froze / trxPrecision
-	return int64(float64(weight) * (float64(in.TotalEnergyCurrentLimit) / float64(in.TotalEnergyWeight)))
+	p := WindowPolicy{Stake2: in.SupportUnfreezeDelay}
+	limit, _ := p.GlobalLimit(in.FrozenBalanceForEnergy, in.TotalEnergyCurrentLimit, in.TotalEnergyWeight)
+	return limit
 }
 
 // recoverEnergyUsage decays a stored energy_usage forward from its last-consume slot to
@@ -152,7 +153,7 @@ func roundHalfUp(x float64) int64 {
 	if x-n >= 0.5 {
 		n++
 	}
-	return int64(n)
+	return resourceLong(n)
 }
 
 // HeadSlot is java-tron's RepositoryImpl.getSlotByTimestampMs. During tx

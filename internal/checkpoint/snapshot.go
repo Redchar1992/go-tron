@@ -362,7 +362,10 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		// HistoryBlockHashUtil deploy may have skipped an occupied address.
 		// An explicit missing marker means off; an uncaptured point is unknown.
 		// A known absent version vote vector means the fork has not passed.
-		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || name == "FORK_VERSION_27") && errors.Is(e, db.ErrNotFound) {
+		// The two resource switches also default to zero on an observed
+		// absence (DynamicPropertiesStore). Unknown read-set points still fail.
+		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || name == "FORK_VERSION_27" ||
+			name == "ALLOW_HARDEN_RESOURCE_CALCULATION" || name == "ALLOW_TVM_RESOURCE_OPTIMIZATION") && errors.Is(e, db.ErrNotFound) {
 			return nil, e
 		}
 		if e != nil {

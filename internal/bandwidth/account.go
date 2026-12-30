@@ -2,7 +2,6 @@ package bandwidth
 
 import (
 	"fmt"
-	"math"
 
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/resource"
@@ -99,28 +98,9 @@ func FrozenBandwidth(a *core.Account) int64 {
 	return frozen
 }
 
-// StakedLimit mirrors calculateGlobalNetLimit[V2]. The JVM divides the global
-// limits as double before multiplying. Stake 2.0 counts fractional staked TRX.
-func StakedLimit(a *core.Account, p Params) int64 {
-	if p.TotalNetWeight == 0 {
-		return 0
-	}
-	sun := FrozenBandwidth(a)
-	weight := float64(sun / 1_000_000)
-	if p.Window.Stake2 {
-		weight = float64(sun) / 1_000_000
-	} else if sun < 1_000_000 {
-		return 0
-	}
-	n := weight * (float64(p.TotalNetLimit) / float64(p.TotalNetWeight))
-	// Java's narrowing double -> long saturates, unlike a Go uint-sized product.
-	if n >= float64(math.MaxInt64) {
-		return math.MaxInt64
-	}
-	if n <= float64(math.MinInt64) {
-		return math.MinInt64
-	}
-	return int64(n)
+// StakedLimit mirrors BandwidthProcessor.calculateGlobalNetLimit[V2].
+func StakedLimit(a *core.Account, p Params) (int64, error) {
+	return p.Window.GlobalLimit(FrozenBandwidth(a), p.TotalNetLimit, p.TotalNetWeight)
 }
 
 type PublicPool struct{ Limit, Usage, LastSlot int64 }
@@ -144,7 +124,15 @@ func stakeCharge(size int, a *core.Account, headMS int64, p Params) (Charge, err
 	if err := checkSlot("staked", w.LastSlot, now); err != nil {
 		return Charge{}, err
 	}
-	left := StakedLimit(a, p) - w.Recovered(now, p.Window)
+	limit, err := StakedLimit(a, p)
+	if err != nil {
+		return Charge{}, err
+	}
+	used, err := p.Window.Recover(w, now)
+	if err != nil {
+		return Charge{}, err
+	}
+	left := limit - used
 	c := Charge{Size: size, NetRemaining: max(0, left)}
 	if a != nil && int64(size) <= left {
 		c.fromStake = true
@@ -167,7 +155,10 @@ func Plan(size int, a *core.Account, headMS int64, p Params, public func() (Publ
 	if err = checkSlot("free", a.GetLatestConsumeFreeTime(), now); err != nil {
 		return Charge{}, err
 	}
-	used := resource.IncreaseUsage(a.GetFreeNetUsage(), 0, a.GetLatestConsumeFreeTime(), now, resource.DefaultWindowSlots)
+	used, err := p.Window.IncreaseUsage(a.GetFreeNetUsage(), 0, a.GetLatestConsumeFreeTime(), now, resource.DefaultWindowSlots)
+	if err != nil {
+		return Charge{}, err
+	}
 	free := p.FreeNetLimit - used
 	c.FreeRemaining = max(0, free)
 	if a != nil && n <= free {
@@ -181,13 +172,19 @@ func Plan(size int, a *core.Account, headMS int64, p Params, public func() (Publ
 		if err = checkSlot("public", pool.LastSlot, now); err != nil {
 			return Charge{}, err
 		}
-		used := resource.IncreaseUsage(pool.Usage, 0, pool.LastSlot, now, resource.DefaultWindowSlots)
+		used, err := p.Window.IncreaseUsage(pool.Usage, 0, pool.LastSlot, now, resource.DefaultWindowSlots)
+		if err != nil {
+			return Charge{}, err
+		}
 		left := pool.Limit - used
 		c.FreeRemaining = max(0, min(free, left))
 		if n <= left {
 			c.FreeNetUsed = n
 			c.FreeRemaining -= n
-			pool.Usage = resource.IncreaseUsage(used, n, now, now, resource.DefaultWindowSlots)
+			pool.Usage, err = p.Window.IncreaseUsage(used, n, now, now, resource.DefaultWindowSlots)
+			if err != nil {
+				return Charge{}, err
+			}
 			pool.LastSlot = now
 			c.PublicAfter = &pool
 			return c, nil
@@ -199,19 +196,27 @@ func Plan(size int, a *core.Account, headMS int64, p Params, public func() (Publ
 
 // ApplyWithParams writes only the lane actually used. latest_opration_time
 // is the parent timestamp in ms, but both latest_consume fields are slots.
-func ApplyWithParams(a *core.Account, c Charge, headMS int64, p Params) {
+func ApplyWithParams(a *core.Account, c Charge, headMS int64, p Params) error {
 	if a == nil {
-		return
+		return nil
 	}
-	a.LatestOprationTime = headMS
 	now := resource.HeadSlot(headMS, p.GenesisTimestamp)
 	if c.PublicAfter != nil {
-		old := resource.IncreaseUsage(a.GetFreeNetUsage(), 0, a.GetLatestConsumeFreeTime(), now, resource.DefaultWindowSlots)
-		a.FreeNetUsage = resource.IncreaseUsage(old, c.FreeNetUsed, now, now, resource.DefaultWindowSlots)
-		a.LatestConsumeFreeTime = now
+		free := resource.UsageWindow{Usage: a.GetFreeNetUsage(), LastSlot: a.GetLatestConsumeFreeTime()}
+		fixed := resource.WindowPolicy{Harden: p.Window.Harden}
+		w, err := fixed.Consume(free, c.FreeNetUsed, now)
+		if err != nil {
+			return err
+		}
+		a.FreeNetUsage, a.LatestConsumeFreeTime = w.Usage, now
 	}
 	if c.fromStake {
-		w := netWindow(a).Consume(c.NetUsed, now, p.Window)
+		w, err := p.Window.Consume(netWindow(a), c.NetUsed, now)
+		if err != nil {
+			return err
+		}
 		a.NetUsage, a.LatestConsumeTime, a.NetWindowSize, a.NetWindowOptimized = w.Usage, w.LastSlot, w.RawSize, w.Optimized
 	}
+	a.LatestOprationTime = headMS
+	return nil
 }
