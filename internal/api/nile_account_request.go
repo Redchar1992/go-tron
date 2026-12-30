@@ -21,13 +21,18 @@ var (
 	accountRequestPostQuery = &walletAccountFailure{http.StatusBadRequest, "use only the request body for account address and visible mode"}
 	accountRequestMedia     = &walletAccountFailure{http.StatusUnsupportedMediaType, "account lookup POST requires UTF-8 application/json"}
 	accountRequestJSON      = &walletAccountFailure{http.StatusBadRequest, "expected one JSON object with an address string and optional visible boolean"}
+	accountRequestForm      = &walletAccountFailure{http.StatusBadRequest, "expected a form with one address and optional visible boolean"}
 	accountRequestTooLarge  = &walletAccountFailure{http.StatusRequestEntityTooLarge, "account request body is too large"}
 	errAccountRequestShape  = errors.New("invalid account request object")
 )
 
-// Wallet resource reads share this parser with configured account lookups. The
-// legacy handler, RPC parameters and account reply encoding are unchanged.
 func parseNileHTTPAccountTarget(r *http.Request) ([]byte, *walletAccountFailure) {
+	return parseHTTPAccountTarget(r, false)
+}
+
+// Only getaccountresource accepts form submissions. Both POST formats use
+// the same address validation and reject targets supplied in the query.
+func parseHTTPAccountTarget(r *http.Request, allowForm bool) ([]byte, *walletAccountFailure) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		return nil, accountRequestMethod
 	}
@@ -72,21 +77,26 @@ func parseNileHTTPAccountTarget(r *http.Request) ([]byte, *walletAccountFailure)
 		return nil, accountRequestMedia
 	}
 	media, params, err := mime.ParseMediaType(contentTypes[0])
-	if err != nil || media != "application/json" ||
-		(len(params) != 0 && (len(params) != 1 || !strings.EqualFold(params["charset"], "utf-8"))) {
+	if err != nil || (len(params) != 0 && (len(params) != 1 || !strings.EqualFold(params["charset"], "utf-8"))) {
+		return nil, accountRequestMedia
+	}
+	decode, invalid := readNileAccountObject, accountRequestJSON
+	if allowForm && media == "application/x-www-form-urlencoded" {
+		decode, invalid = readAccountResourceForm, accountRequestForm
+	} else if media != "application/json" {
 		return nil, accountRequestMedia
 	}
 	if r.Body == nil {
-		return nil, accountRequestJSON
+		return nil, invalid
 	}
 	// The body is already bounded by httpHandler's MaxBytesReader.
-	raw, visible, err := readNileAccountObject(r.Body)
+	raw, visible, err := decode(r.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			return nil, accountRequestTooLarge
 		}
-		return nil, accountRequestJSON
+		return nil, invalid
 	}
 	if len(raw) > hex.EncodedLen(address.Length) {
 		return nil, walletAccountBadAddress
@@ -105,6 +115,33 @@ func parseNileHTTPAccountTarget(r *http.Request) ([]byte, *walletAccountFailure)
 		return nil, walletAccountBadAddress
 	}
 	return addr.Bytes(), nil
+}
+
+func readAccountResourceForm(body io.Reader) (string, bool, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return "", false, err
+	}
+	// Bound the number of pairs before allocating a map for untrusted keys.
+	form := string(data)
+	if strings.Count(form, "&") > 1 {
+		return "", false, errAccountRequestShape
+	}
+	fields, err := url.ParseQuery(form)
+	if err != nil || len(fields["address"]) != 1 {
+		return "", false, errAccountRequestShape
+	}
+	if !fields.Has("visible") && len(fields) == 1 {
+		return fields.Get("address"), false, nil
+	}
+	switch fields.Get("visible") {
+	case "true":
+		return fields.Get("address"), true, nil
+	case "false":
+		return fields.Get("address"), false, nil
+	default:
+		return "", false, errAccountRequestShape
+	}
 }
 
 func readNileAccountObject(body io.Reader) (raw string, visible bool, err error) {

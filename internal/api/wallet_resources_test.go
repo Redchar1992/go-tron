@@ -150,7 +150,9 @@ func TestWalletAccountResourceAtHead(t *testing.T) {
 	for _, c := range []struct{ method, query, body string }{
 		{"POST", "", `{"address":"` + resourceAddr + `","visible":false}`},
 		{"POST", "", `{"address":"` + addr.Base58() + `","visible":true}`},
+		{"POST", "?int64_as_string=true", `{"address":"` + resourceAddr + `"}`},
 		{"GET", "?address=" + resourceAddr, ""},
+		{"GET", "?address=" + resourceAddr + "&int64_as_string=false", ""},
 		{"GET", "?visible=true&address=" + addr.Base58(), ""},
 	} {
 		data := resourceHTTP(t, h, c.method, resourceURL+c.query, c.body, 200)
@@ -159,11 +161,77 @@ func TestWalletAccountResourceAtHead(t *testing.T) {
 			t.Fatalf("%s %s: got %s, %v", c.method, c.query, data, err)
 		}
 	}
+	t.Run("int64_as_string", func(t *testing.T) {
+		data := resourceHTTP(t, h, "GET", resourceURL+"?address="+resourceAddr+"&int64_as_string=true", "", 200)
+		const expectedStrings = `{"freeNetUsed":"50","freeNetLimit":"600","NetUsed":"30","NetLimit":"250",
+		"EnergyUsed":"600","EnergyLimit":"1500","TotalNetLimit":"1000","TotalNetWeight":"10",
+		"TotalEnergyLimit":"10000","TotalEnergyWeight":"20","TotalTronPowerWeight":"35",
+		"tronPowerLimit":"6","tronPowerUsed":"5","storageLimit":"99","storageUsed":"11",
+		"assetNetUsed":[{"key":"1000001","value":"10"},{"key":"1000002","value":"4"}],
+		"assetNetLimit":[{"key":"1000001","value":"100"},{"key":"1000002","value":"200"}]}`
+		var got, want map[string]any
+		if err := json.Unmarshal([]byte(expectedStrings), &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &got); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("string resources = %s, %v", data, err)
+		}
+	})
 	if stored, err := b.st.Accounts.Get(raw); err != nil || !proto.Equal(stored, a) {
 		t.Fatalf("resource query changed stored account: %v, %v", stored, err)
 	}
 	b.view.ID[31] ^= 1
 	resourceHTTP(t, h, "GET", resourceURL+"?address="+resourceAddr, "", 502)
+}
+
+func TestWalletAccountResourceForm(t *testing.T) {
+	h, b := resourceServer(t)
+	raw, err := hex.DecodeString(resourceAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := address.FromBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.st.Accounts.Put(&core.Account{Address: raw}); err != nil {
+		t.Fatal(err)
+	}
+	const form = "address=" + resourceAddr
+	for _, tc := range []struct {
+		name, path, body string
+		status           int
+	}{
+		{"hex", resourceURL, form, 200},
+		{"encoded", resourceURL + "?int64_as_string=true", "address=%34" + resourceAddr[1:] + "&visible=false", 200},
+		{"base58", resourceURL, "visible=true&address=" + addr.Base58(), 200},
+		{"wrong visibility", resourceURL, form + "&visible=true", 400},
+		{"missing visibility", resourceURL, "address=" + addr.Base58(), 400},
+		{"invalid visibility", resourceURL, form + "&visible=1", 400},
+		{"duplicate address", resourceURL, form + "&" + form, 400},
+		{"duplicate visibility", resourceURL, form + "&visible=false&visible=true", 400},
+		{"unknown field", resourceURL, form + "&other=1", 400},
+		{"bad escape", resourceURL, form + "&visible=%ZZ", 400},
+		{"query conflict", resourceURL + "?visible=false", form, 400},
+		{"too large", resourceURL, form + strings.Repeat("x", 4<<20), 413},
+		{"getaccount unchanged", "/wallet/getaccount", form, 415},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", tc.path, io.NopCloser(strings.NewReader(tc.body)))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("got %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+			if tc.status == 200 {
+				var got struct{ FreeNetLimit int64 }
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.FreeNetLimit != 600 {
+					t.Fatalf("resource response = %s, %v", rec.Body, err)
+				}
+			}
+		})
+	}
 }
 
 func TestWalletAccountResourceTargets(t *testing.T) {
@@ -208,6 +276,36 @@ func TestWalletAccountResourceHardenSwitch(t *testing.T) {
 		var got struct{ EnergyLimit, NetLimit int64 }
 		if err := json.Unmarshal(data, &got); err != nil || got.EnergyLimit != tc.want || got.NetLimit != tc.want {
 			t.Fatalf("gate=%d: quotas = %s, %v", tc.gate, data, err)
+		}
+	}
+}
+
+func TestWalletChainParametersInt64AsString(t *testing.T) {
+	h, b := resourceServer(t)
+	if err := b.st.Properties.PutInt64([]byte("TOTAL_ENERGY_LIMIT"), 9_007_199_254_740_993); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/wallet/getchainparameters?int64_as_string=true"
+	for _, tc := range []struct{ method, want string }{
+		{"GET", `"9007199254740993"`},
+		{"POST", `9007199254740993`},
+	} {
+		data := resourceHTTP(t, h, tc.method, path, "", 200)
+		var got struct {
+			Params []struct {
+				Key   string
+				Value json.RawMessage
+			} `json:"chainParameter"`
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		values := map[string]string{}
+		for _, param := range got.Params {
+			values[param.Key] = string(param.Value)
+		}
+		if v := values["getTotalEnergyLimit"]; v != tc.want {
+			t.Errorf("%s total energy limit = %s, want %s", tc.method, v, tc.want)
 		}
 	}
 }

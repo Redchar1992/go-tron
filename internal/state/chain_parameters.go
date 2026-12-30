@@ -31,10 +31,10 @@ var chainParameters = [...]struct {
 	{"getAllowDelegateResource", "ALLOW_DELEGATE_RESOURCE", 0},
 	{"getTotalEnergyLimit", "TOTAL_ENERGY_LIMIT", DefaultTotalEnergyLimit},
 	{"getAllowTvmTransferTrc10", "ALLOW_TVM_TRANSFER_TRC10", 0},
-	{"getTotalEnergyCurrentLimit", "TOTAL_ENERGY_CURRENT_LIMIT", DefaultTotalEnergyLimit},
+	{"getTotalEnergyCurrentLimit", "TOTAL_ENERGY_CURRENT_LIMIT", 0}, // derived below
 	{"getAllowMultiSign", "ALLOW_MULTI_SIGN", 0},
 	{"getAllowAdaptiveEnergy", "ALLOW_ADAPTIVE_ENERGY", 0},
-	{"getTotalEnergyTargetLimit", "TOTAL_ENERGY_TARGET_LIMIT", DefaultTotalEnergyLimit / 14_400},
+	{"getTotalEnergyTargetLimit", "TOTAL_ENERGY_TARGET_LIMIT", 0}, // derived below
 	{"getTotalEnergyAverageUsage", "TOTAL_ENERGY_AVERAGE_USAGE", 0},
 	{"getUpdateAccountPermissionFee", "UPDATE_ACCOUNT_PERMISSION_FEE", DefaultUpdateAccountPermissionFee},
 	{"getMultiSignFee", "MULTI_SIGN_FEE", DefaultMultiSignFee},
@@ -101,12 +101,23 @@ var chainParameters = [...]struct {
 
 func (s *PropertyStore) ChainParameters() (*core.ChainParameters, error) {
 	result := &core.ChainParameters{ChainParameter: make([]*core.ChainParameters_ChainParameter, 0, len(chainParameters))}
+	// In wire order the total precedes both limits initialized from it by
+	// DynamicPropertiesStore. Only use these defaults for absent properties.
+	var totalEnergyLimit int64
 	for _, param := range chainParameters {
+		switch param.property {
+		case "TOTAL_ENERGY_CURRENT_LIMIT":
+			param.fallback = totalEnergyLimit
+		case "TOTAL_ENERGY_TARGET_LIMIT":
+			param.fallback = totalEnergyLimit / 14_400
+		}
 		v, err := s.getOr([]byte(param.property), param.fallback)
 		if err != nil {
 			return nil, err
 		}
 		switch param.property {
+		case "TOTAL_ENERGY_LIMIT":
+			totalEnergyLimit = v
 		case "ADAPTIVE_RESOURCE_LIMIT_TARGET_RATIO":
 			v /= 24 * 60
 		case "PROPOSAL_EXPIRE_TIME":
