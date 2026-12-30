@@ -1,6 +1,7 @@
 package actuator
 
 import (
+	"bytes"
 	"errors"
 
 	"github.com/Redchar1992/go-tron/internal/db"
@@ -25,7 +26,7 @@ type energyDynamicProps struct {
 	genesisTimestamp        int64
 	totalEnergyCurrentLimit int64
 	totalEnergyWeight       int64
-	supportUnfreezeDelay    bool
+	window                  resource.WindowPolicy
 	allowNewReward          bool
 }
 
@@ -41,7 +42,7 @@ func energyDynamicPropsFromState(st *state.State) (energyDynamicProps, error) {
 	if err != nil {
 		return energyDynamicProps{}, err
 	}
-	unfreezeDelay, err := st.Properties.SupportUnfreezeDelay()
+	window, err := st.Properties.ResourceWindowPolicy()
 	if err != nil {
 		return energyDynamicProps{}, err
 	}
@@ -57,7 +58,7 @@ func energyDynamicPropsFromState(st *state.State) (energyDynamicProps, error) {
 		genesisTimestamp:        epoch,
 		totalEnergyCurrentLimit: currentLimit,
 		totalEnergyWeight:       weight,
-		supportUnfreezeDelay:    unfreezeDelay,
+		window:                  window,
 		allowNewReward:          newReward,
 	}, nil
 }
@@ -94,40 +95,64 @@ func stakedEnergyInput(a *core.Account, blockTimestampMs int64, props energyDyna
 		NowSlot:                 resource.HeadSlot(blockTimestampMs, props.genesisTimestamp),
 		TotalEnergyCurrentLimit: props.totalEnergyCurrentLimit,
 		TotalEnergyWeight:       props.totalEnergyWeight,
-		SupportUnfreezeDelay:    props.supportUnfreezeDelay,
+		SupportUnfreezeDelay:    props.window.Stake2,
 		AllowNewReward:          props.allowNewReward,
 	}
 }
 
-// lookupAccount reads an account from state, returning nil when absent (never seen on
-// chain) so callers treat it as having no stake.
-func lookupAccount(ctx *Context, addr []byte) *core.Account {
-	a, err := ctx.State.Accounts.Get(addr)
-	if err != nil {
-		return nil
+// A provider-only payer has no local stake. A corrupt row must never be
+// treated as absent or written under a different key during reservation.
+func energyPayer(st *state.State, addr []byte) (*core.Account, error) {
+	a, err := st.Accounts.Get(addr)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, nil
 	}
-	return a
+	if err == nil && !bytes.Equal(a.GetAddress(), addr) {
+		return nil, errors.New("energy payer address mismatch")
+	}
+	return a, err
 }
 
-// chargeCallerEnergy persists EnergyProcessor.useEnergy for both fee payers.
-// On a nonzero bill even a zero stake share advances the clock. Use the same
-// account window as delegation, so a later recall sees the correct remaining
-// duration (including fractional slots), not the previous window.
-func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowSlot, nowMs int64) error {
-	acct, err := ctx.State.Accounts.Get(addr)
-	if errors.Is(err, db.ErrNotFound) {
-		// A provider-only payer in partial replay has no locally visible stake.
+// The provisional charge is visible to TVM Stake 2.0 operations in the
+// execution session, including calls which inspect or reclaim the caller's stake.
+func (p energyDynamicProps) reserve(st *state.State, acct *core.Account, amount, slot int64) (*resource.EnergyReservation, error) {
+	if acct == nil {
+		return nil, nil // a provider-only account has no local resource state
+	}
+	r, err := p.window.Reserve(delegationWindow(acct, core.ResourceCode_ENERGY), amount, slot)
+	if err != nil {
+		return nil, err
+	}
+	saveDelegationWindow(acct, core.ResourceCode_ENERGY, r.Merged)
+	return &r, st.Accounts.Put(acct)
+}
+
+// settleEnergy runs after the VM flush. A failed VM frame pays for its actual
+// burn from the original state, with no committed reservation to subtract.
+func (p energyDynamicProps) settleEnergy(st *state.State, addr []byte, r *resource.EnergyReservation, usage, total, nowSlot, nowMs int64, optimize bool) error {
+	if total == 0 && (r == nil || !optimize) {
+		// TransactionTrace.pay retained a successful zero-bill reservation
+		// until ALLOW_TVM_RESOURCE_OPTIMIZATION enabled explicit write-back.
 		return nil
 	}
-	if err != nil {
+	acct, err := energyPayer(st, addr)
+	if err != nil || acct == nil {
 		return err
 	}
-	policy, err := ctx.State.Properties.ResourceWindowPolicy()
-	if err != nil {
-		return err
+	w := delegationWindow(acct, core.ResourceCode_ENERGY)
+	if r != nil {
+		w, err = p.window.ResetEnergy(*r, w, optimize, p.totalEnergyCurrentLimit)
+		if err != nil {
+			return err
+		}
 	}
-	window := delegationWindow(acct, core.ResourceCode_ENERGY)
-	saveDelegationWindow(acct, core.ResourceCode_ENERGY, window.Consume(usage, nowSlot, policy))
-	acct.LatestOprationTime = nowMs
-	return ctx.State.Accounts.Put(acct)
+	if total > 0 {
+		w, err = p.window.Consume(w, usage, nowSlot)
+		if err != nil {
+			return err
+		}
+		acct.LatestOprationTime = nowMs
+	}
+	saveDelegationWindow(acct, core.ResourceCode_ENERGY, w)
+	return st.Accounts.Put(acct)
 }

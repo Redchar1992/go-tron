@@ -183,8 +183,14 @@ func tvmAccountUsageAndRestore(st *state.State, a *core.Account, kind core.Resou
 		return 0, 0, nil
 	}
 	restoreSlots := w.LastSlot + winSlots - m.slot
-	recovered := resource.IncreaseUsage(w.Usage, 0, w.LastSlot, m.slot, winSlots)
-	bal := resource.TVMUsageBalance(recovered, m.weight, m.limit)
+	recovered, err := m.policy.IncreaseUsage(w.Usage, 0, w.LastSlot, m.slot, winSlots)
+	if err != nil {
+		return 0, 0, err
+	}
+	bal, err := m.policy.UsageBalance(recovered, m.weight, m.limit)
+	if err != nil {
+		return 0, 0, err
+	}
 	return bal, restoreSlots * resource.BlockProducedIntervalMs / 1000, nil
 }
 

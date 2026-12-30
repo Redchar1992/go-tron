@@ -2,13 +2,123 @@ package actuator
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/resource"
 	"github.com/Redchar1992/go-tron/internal/state"
 	"google.golang.org/protobuf/proto"
 )
+
+// Exercise post-execution billing without a provisional charge (revert path).
+func chargeCallerEnergy(ctx *Context, addr []byte, usage, nowSlot, nowMs int64) error {
+	p, err := energyDynamicPropsFromState(ctx.State)
+	if err != nil {
+		return err
+	}
+	return p.settleEnergy(ctx.State, addr, nil, usage, max(usage, 1), nowSlot, nowMs, false)
+}
+
+// A STOP-only call leaves both provisional charges on legacy networks.
+// Once optimized, the zero bill must persist the recovered windows instead.
+// Two PUSH1 instructions charge three energy to each payer after the reset.
+func TestVMEnergyReservationSettlement(t *testing.T) {
+	const slot = int64(600_000_000)
+	caller, origin, contract := addr21(0x51), addr21(0x52), addr21(0x53)
+	for _, tc := range []struct {
+		name                                           string
+		optimize, share                                int64
+		callerUsed, callerSize, originUsed, originSize int64
+	}{
+		{"legacy zero bill", 0, 0, 25_000, 24_040_067, 6_000, 24_166_797},
+		{"optimized zero bill", 1, 0, 5_000, 5_000_333, 1_000, 1_000_777},
+		{"optimized split bill", 1, 3, 5_003, 5_014_605, 1_003, 1_083_926},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, d := newChainState(t, caller, 0, slot*3000)
+			setWindowProperties(t, st, map[string]int64{
+				"UNFREEZE_DELAY_DAYS": 14, "ALLOW_CANCEL_ALL_UNFREEZE_V2": 1,
+				"ALLOW_TVM_RESOURCE_OPTIMIZATION": tc.optimize, "ALLOW_HARDEN_RESOURCE_CALCULATION": 1,
+				"TOTAL_ENERGY_CURRENT_LIMIT": 200_000, "TOTAL_ENERGY_WEIGHT": 2,
+			})
+			seed := func(addr []byte, usage, size, age int64) {
+				t.Helper()
+				a := &core.Account{Address: addr, FrozenV2: []*core.Account_FreezeV2{{Type: core.ResourceCode_ENERGY, Amount: 1_000_000}}}
+				saveDelegationWindow(a, core.ResourceCode_ENERGY, resource.UsageWindow{Usage: usage, RawSize: size, LastSlot: slot - age, Optimized: true})
+				if err := st.Accounts.Put(a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seed(caller, 10_000, 10_000_333, 5_000)
+			seed(origin, 2_000, 2_000_777, 1_000)
+			code := []byte{0}
+			if tc.share != 0 {
+				code = []byte{0x60, 0, 0x60, 0, 0}
+			}
+			if err := st.Contracts.PutCode(contract, code); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Contracts.PutMetadata(&core.SmartContract{
+				ContractAddress: contract, OriginAddress: origin, ConsumeUserResourcePercent: 50, OriginEnergyLimit: 5_000,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			tx := triggerTx(t, caller, contract, nil)
+			tx.RawData.FeeLimit = 2_000_000 // caller cap 20,000, creator cap 5,000
+			r := applyInSession(t, st, d, tx, 89_308_507).Receipts[0]
+			if r.Reverted || r.EnergyLimit != 25_000 || r.Energy.EnergyUsageTotal != 2*tc.share ||
+				r.Energy.EnergyUsage != tc.share || r.Energy.OriginEnergyUsage != tc.share || d.Depth() != 0 {
+				t.Fatalf("unexpected VM settlement: %+v, depth=%d", r, d.Depth())
+			}
+			check := func(addr []byte, usage, size int64) {
+				t.Helper()
+				a, err := st.Accounts.Get(addr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := resource.UsageWindow{Usage: usage, RawSize: size, LastSlot: slot, Optimized: true}
+				if w := delegationWindow(a, core.ResourceCode_ENERGY); w != want {
+					t.Fatalf("payer %x window = %+v, want %+v", addr, w, want)
+				}
+			}
+			check(caller, tc.callerUsed, tc.callerSize)
+			check(origin, tc.originUsed, tc.originSize)
+		})
+	}
+}
+
+func TestVMResetFailureRevokesExecution(t *testing.T) {
+	caller, contract := addr21(0x41), addr21(0x42)
+	st, d := newChainState(t, caller, 1_000_000_000, 3000)
+	setWindowProperties(t, st, map[string]int64{
+		"UNFREEZE_DELAY_DAYS": 14, "ALLOW_CANCEL_ALL_UNFREEZE_V2": 1,
+		"ALLOW_TVM_RESOURCE_OPTIMIZATION": 1, "ALLOW_HARDEN_RESOURCE_CALCULATION": 1,
+		"TOTAL_ENERGY_CURRENT_LIMIT": 5_000,
+	})
+	before := &core.Account{Address: caller, Balance: 1_000_000_000,
+		AccountResource: &core.Account_AccountResource{EnergyUsage: 5_001, LatestConsumeTimeForEnergy: 1}}
+	if err := st.Accounts.Put(before); err != nil {
+		t.Fatal(err)
+	}
+	// SSTORE completes before the optimized reset detects the invalid debt.
+	if err := st.Contracts.PutCode(contract, []byte{0x60, 1, 0x60, 0, 0x55, 0}); err != nil {
+		t.Fatal(err)
+	}
+	d.BuildSession()
+	defer d.Revoke()
+	_, err := Apply(st, triggerTx(t, caller, contract, nil), BlockContext{Number: 89_308_507, Version: 35})
+	if err == nil || !strings.Contains(err.Error(), "reset energy usage exceeds") || d.Depth() != 1 {
+		t.Fatalf("reset rejection: %v, depth=%d", err, d.Depth())
+	}
+	if after, err := st.Accounts.Get(caller); err != nil || !proto.Equal(after, before) {
+		t.Fatalf("rejected settlement changed payer: %v, %v", after, err)
+	}
+	if _, present, err := st.Storage.Get(contract, slot0); err != nil || present {
+		t.Fatalf("rejected settlement retained storage: present=%t, %v", present, err)
+	}
+}
 
 func TestMainnetContractBlockEnergyWriteBack(t *testing.T) {
 	const slot int64 = 596719316

@@ -10,17 +10,30 @@ var (
 	propPublicNetLimit      = []byte("PUBLIC_NET_LIMIT")
 	propPublicNetTime       = []byte("PUBLIC_NET_TIME")
 	propCancelAllUnfreezeV2 = []byte("ALLOW_CANCEL_ALL_UNFREEZE_V2")
+	propHardenResource      = []byte("ALLOW_HARDEN_RESOURCE_CALCULATION")
+	propTVMResourceOpt      = []byte("ALLOW_TVM_RESOURCE_OPTIMIZATION")
 )
 
 // ResourceWindowPolicy mirrors supportUnfreezeDelay and supportAllowCancelAllUnfreezeV2.
 // The scaled window is gated by BOTH the proposal and a positive unfreeze delay.
 func (s *PropertyStore) ResourceWindowPolicy() (resource.WindowPolicy, error) {
-	active, err := s.SupportUnfreezeDelay()
-	if err != nil || !active {
+	harden, err := s.getOr(propHardenResource, 0)
+	if err != nil {
 		return resource.WindowPolicy{}, err
 	}
+	active, err := s.SupportUnfreezeDelay()
+	p := resource.WindowPolicy{Stake2: active, Harden: harden == 1}
+	if err != nil || !active {
+		return p, err
+	}
 	scaled, err := s.getOr(propCancelAllUnfreezeV2, 0)
-	return resource.WindowPolicy{Stake2: true, Scaled: scaled == 1}, err
+	p.Scaled = scaled == 1
+	return p, err
+}
+
+func (s *PropertyStore) AllowTVMResourceOptimization() (bool, error) {
+	v, err := s.getOr(propTVMResourceOpt, 0)
+	return v == 1, err
 }
 
 // SupportAllowCancelAllUnfreezeV2 reports whether Stake 2.0 unfreeze

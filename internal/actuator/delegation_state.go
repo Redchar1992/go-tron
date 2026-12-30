@@ -180,12 +180,16 @@ func delegatable(st *state.State, a *core.Account, r core.ResourceCode, now int6
 	if err != nil {
 		return 0, err
 	}
-	used := resource.DelegationUsedPrincipal(w.Consume(0, m.slot, m.policy).Usage, m.weight, m.limit)
+	aged, err := m.policy.Consume(w, 0, m.slot)
+	if err != nil {
+		return 0, err
+	}
+	used := resource.DelegationUsedPrincipal(aged.Usage, m.weight, m.limit)
 	own := frozenV2Amount(a, r)
 	return own - max(int64(0), used-(eligibleStake(a, r)-own)), nil
 }
-func recallAccounts(st *state.State, owner, receiver *core.Account, r core.ResourceCode, principal, now int64) error {
-	m, err := meterAt(st, r, now)
+func recallAccounts(ctx *Context, owner, receiver *core.Account, r core.ResourceCode, principal, now int64) error {
+	m, err := meterAt(ctx.State, r, now)
 	if err != nil {
 		return err
 	}
@@ -194,12 +198,19 @@ func recallAccounts(st *state.State, owner, receiver *core.Account, r core.Resou
 		return err
 	}
 	// Native updateUsage ages the receiver window before any principal moves.
-	rw := w.Consume(0, m.slot, m.policy)
+	rw, err := m.policy.Consume(w, 0, m.slot)
+	if err != nil {
+		return err
+	}
 	var transfer int64
 	if acquiredDelegatedV2(receiver, r) < principal {
 		setAcquiredDelegatedV2(receiver, r, 0)
 	} else {
-		transfer = resource.RecalledUsage(principal, eligibleStake(receiver, r), rw.Usage, m.limit, m.weight)
+		recall := resource.RecalledUsage
+		if ctx.fromVM {
+			recall = resource.TVMRecalledUsage
+		}
+		transfer = recall(principal, eligibleStake(receiver, r), rw.Usage, m.limit, m.weight)
 		addAcquiredDelegatedV2(receiver, r, -principal)
 	}
 	rw.Usage -= transfer
@@ -209,7 +220,11 @@ func recallAccounts(st *state.State, owner, receiver *core.Account, r core.Resou
 		if err != nil {
 			return err
 		}
-		saveDelegationWindow(owner, r, ow.WithRecalledUsage(transfer, rw, m.slot, m.policy))
+		merged, err := m.policy.Recall(ow, transfer, rw, m.slot)
+		if err != nil {
+			return err
+		}
+		saveDelegationWindow(owner, r, merged)
 	}
 	return nil
 }

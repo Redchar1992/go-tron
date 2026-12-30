@@ -49,7 +49,7 @@ func PlanAsset(size int, payer *core.Account, key []byte, v2 bool, headMS int64,
 		if e := checkSlot(lane, last, now); e != nil {
 			return 0, e
 		}
-		return resource.IncreaseUsage(used, 0, last, now, resource.DefaultWindowSlots), nil
+		return p.Window.IncreaseUsage(used, 0, last, now, resource.DefaultWindowSlots)
 	}
 	public, err := recover("issue public", issue.PublicFreeAssetNetUsage, issue.PublicLatestFreeNetTime)
 	if err != nil {
@@ -87,11 +87,20 @@ func PlanAsset(size int, payer *core.Account, key []byte, v2 bool, headMS int64,
 
 	// Materialize the fixed-window recovery before adding at the current slot,
 	// as the JVM does. The issuer, unlike the holder, does not get an operation timestamp.
-	inc := func(used int64) int64 { return resource.IncreaseUsage(used, n, now, now, resource.DefaultWindowSlots) }
+	pub, err := p.Window.IncreaseUsage(public, n, now, now, resource.DefaultWindowSlots)
+	if err != nil {
+		return nil, err
+	}
+	used, err := p.Window.IncreaseUsage(holder, n, now, now, resource.DefaultWindowSlots)
+	if err != nil {
+		return nil, err
+	}
+	w, err := p.Window.Consume(netWindow(issuer), n, now)
+	if err != nil {
+		return nil, err
+	}
 	a := &AssetCharge{V2: v2, Payer: proto.Clone(payer).(*core.Account), Issuer: proto.Clone(issuer).(*core.Account), Issue: proto.Clone(issue).(*core.AssetIssueContract)}
-	w := netWindow(issuer).Consume(n, now, p.Window)
 	a.Issuer.NetUsage, a.Issuer.LatestConsumeTime, a.Issuer.NetWindowSize, a.Issuer.NetWindowOptimized = w.Usage, w.LastSlot, w.RawSize, w.Optimized
-	pub, used := inc(public), inc(holder)
 	a.Issue.PublicFreeAssetNetUsage, a.Issue.PublicLatestFreeNetTime = pub, now
 	a.Payer.LatestOprationTime = headMS
 	setUsage(&a.Payer.LatestAssetOperationTimeV2, id, now)

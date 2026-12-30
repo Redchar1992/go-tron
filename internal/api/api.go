@@ -202,6 +202,8 @@ func (s *Server) httpHandler() http.Handler {
 	mux.HandleFunc("/wallet/gettransactionbyid", s.handleTransactionByID)
 	mux.HandleFunc("/wallet/gettransactioninfobyid", s.handleTransactionInfoByID)
 	mux.HandleFunc("/wallet/getaccount", s.handleAccount)
+	mux.HandleFunc("/wallet/getaccountresource", s.handleAccountResource)
+	mux.HandleFunc("/wallet/getchainparameters", s.handleChainParameters)
 	mux.HandleFunc("/wallet/listwitnesses", s.handleListWitnesses)
 	mux.HandleFunc("/wallet/getnodeinfo", s.handleNodeInfo)
 	mux.HandleFunc("/wallet/getshadowstatus", s.handleShadowStatus)
