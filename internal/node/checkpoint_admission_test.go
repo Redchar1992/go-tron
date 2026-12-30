@@ -72,15 +72,25 @@ func TestMainnetContractBlockCheckpointWitnessPermission(t *testing.T) {
 				t.Fatalf("accept=%v, want %t: %v", e == nil, tc.want, e)
 			}
 			if tc.want {
-				// Keep accepting a compact recovery header. Unlike a
-				// transaction, the witness signature must end at byte 65.
+				// BlockCapsule accepts compact headers and historical padding.
+				// TIP-935 imposes an inclusive 68-byte upper bound.
 				h.WitnessSignature[64] += 27
 				if e = m.checkCheckpointAdmission(b); e != nil {
 					t.Fatal(e)
 				}
-				h.WitnessSignature = append(h.WitnessSignature, 0)
-				if e = m.checkCheckpointAdmission(b); !errors.Is(e, consensus.ErrSignatureInvalid) {
-					t.Fatalf("accepted trailing witness byte: %v", e)
+				signed := append(bytes.Clone(h.WitnessSignature), 0, 1, 2, 3)
+				for _, strict := range []int64{0, 1, 2} {
+					if e := m.state.Properties.PutInt64([]byte("ALLOW_STRICT_ECDSA_VALIDATION"), strict); e != nil {
+						t.Fatal(e)
+					}
+					for _, n := range []int{64, 65, 66, 67, 68, 69} {
+						h.WitnessSignature = signed[:n]
+						e = m.checkCheckpointAdmission(b)
+						want := n >= 65 && (strict != 1 || n <= 68)
+						if want && e != nil || !want && !errors.Is(e, consensus.ErrSignatureInvalid) {
+							t.Fatalf("strict=%d length=%d: %v", strict, n, e)
+						}
+					}
 				}
 				h.WitnessSignature = nil
 				if e = m.checkCheckpointAdmission(b); !errors.Is(e, consensus.ErrSignatureMissing) {

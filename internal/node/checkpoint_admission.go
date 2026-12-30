@@ -53,7 +53,11 @@ func (m *Manager) checkCheckpointAdmission(b *core.Block) error {
 			return m.checkCheckpointTransferAddresses(b)
 		}
 	}
-	if err := consensus.VerifyWitnessSignature(h, key, crypto.VerifyWitnessKey); err != nil {
+	strict, err := m.state.Properties.AllowStrictECDSAValidation()
+	if err != nil {
+		return err
+	}
+	if err := consensus.VerifyWitnessSignature(h, key, crypto.WitnessVerifier(strict)); err != nil {
 		return err
 	}
 	return m.checkCheckpointTransferAddresses(b)

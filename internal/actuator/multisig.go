@@ -121,6 +121,10 @@ func ValidateTransactionSignatures(st *state.State, tx *core.Transaction) error 
 	if len(tx.GetSignature()) > len(permission.GetKeys()) {
 		return fmt.Errorf("actuator: signature count %d exceeds permission key count %d", len(tx.GetSignature()), len(permission.GetKeys()))
 	}
+	strict, err := st.Properties.AllowStrictECDSAValidation()
+	if err != nil {
+		return err
+	}
 	digest := TxID(tx)
 	weights := make(map[string]int64, len(permission.GetKeys()))
 	for _, key := range permission.GetKeys() {
@@ -131,7 +135,11 @@ func ValidateTransactionSignatures(st *state.State, tx *core.Transaction) error 
 	seen := make(map[string]struct{}, len(tx.GetSignature()))
 	var weight int64
 	for i, signature := range tx.GetSignature() {
-		address, err := gotroncrypto.RecoverAddress(digest, signature)
+		// Wallet admission bounds padding even before consensus activation.
+		if !gotroncrypto.ValidSignatureLength(len(signature)) {
+			return fmt.Errorf("actuator: signature %d: invalid length %d", i, len(signature))
+		}
+		address, err := gotroncrypto.RecoverConsensusAddress(digest, signature, strict)
 		if err != nil {
 			return fmt.Errorf("actuator: signature %d: %w", i, err)
 		}

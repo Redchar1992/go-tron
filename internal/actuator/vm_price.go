@@ -27,6 +27,8 @@ type vmExecutionState struct {
 	cancun             *bool
 	blob               *bool
 	osaka              *bool
+	strictECDSA        *bool
+	fixedSignatures    *bool
 	shielded           *bool
 	solidity059        *bool
 	constantinople     *bool
@@ -90,8 +92,7 @@ func (s *vmExecutionState) TVMBlob(op tvm.OpCode, pc int) (bool, error) {
 	return on, nil
 }
 
-// CLZ is the only Osaka opcode resolved here; P256Verify (0x0100) shares the
-// same lazy ALLOW_TVM_OSAKA observation.
+// CLZ and the Osaka precompiles share a transaction-local observation.
 func (s *vmExecutionState) TVMCLZ(pc int) (bool, error) {
 	if s.inputErr != nil {
 		return false, s.inputErr
@@ -103,16 +104,42 @@ func (s *vmExecutionState) TVMCLZ(pc int) (bool, error) {
 	return on, nil
 }
 
-// TVMP256Verify lazily checks ALLOW_TVM_OSAKA when a CALL targets precompile 0x0100.
-func (s *vmExecutionState) TVMP256Verify(pc int) (bool, error) {
+func (s *vmExecutionState) TVMOsakaPrecompile(pc int) (bool, error) {
 	if s.inputErr != nil {
 		return false, s.inputErr
 	}
 	on, err := s.proposal(&s.osaka, "ALLOW_TVM_OSAKA")
 	if err != nil {
-		return false, s.failInput(fmt.Sprintf("P256VERIFY pc=%d", pc), err)
+		return false, s.failInput(fmt.Sprintf("Osaka precompile pc=%d", pc), err)
 	}
 	return on, nil
+}
+
+// Only the two signature-array precompiles use the #94 and #96 ABI rules.
+func (s *vmExecutionState) TVMSignatureConfig(pc int, arrays bool, cfg tvm.VMConfig) (tvm.VMConfig, error) {
+	if s.inputErr != nil {
+		return cfg, s.inputErr
+	}
+	var err error
+	if arrays {
+		cfg.AllowOsaka, err = s.TVMOsakaPrecompile(pc)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.AllowSelfdestructRestriction, err = s.proposal(&s.fixedSignatures, "ALLOW_TVM_SELFDESTRUCT_RESTRICTION")
+		if err != nil {
+			return cfg, s.failInput(fmt.Sprintf("signature array pc=%d", pc), err)
+		}
+	}
+	if s.strictECDSA == nil {
+		strict, err := s.st.Properties.AllowStrictECDSAValidation()
+		if err != nil {
+			return cfg, s.failInput(fmt.Sprintf("ECDSA pc=%d", pc), err)
+		}
+		s.strictECDSA = &strict
+	}
+	cfg.AllowStrictECDSAValidation = *s.strictECDSA
+	return cfg, nil
 }
 
 // TVMCompatibleEVM lazily checks ALLOW_TVM_COMPATIBLE_EVM for 0x20003/0x20009

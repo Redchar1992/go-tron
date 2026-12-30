@@ -9,7 +9,7 @@ import (
 
 // ApplyProposalParameters applies an approved governance proposal's parameter map
 // to PropertyStore, matching java-tron ProposalService.process (including GreatVoyage
-// v4.8.x mainnet proposals #83..#102).
+// v4.8.3 parameter codes through #104).
 func ApplyProposalParameters(st *state.State, p *core.Proposal) error {
 	params := p.GetParameters()
 	if len(params) == 0 {
@@ -230,8 +230,23 @@ func ApplyProposalParameters(st *state.State, p *core.Proposal) error {
 			err = put("ALLOW_TVM_PRAGUE", val)
 		case 96:
 			err = put("ALLOW_TVM_OSAKA", val)
+		case 97:
+			err = put("ALLOW_HARDEN_RESOURCE_CALCULATION", val)
+		case 98:
+			err = put("ALLOW_HARDEN_EXCHANGE_CALCULATION", val)
+		case 99:
+			err = put("ALLOW_OPTIMIZE_TVM_STORAGE", val)
+		case 100:
+			err = put("ALLOW_STRICT_ECDSA_VALIDATION", val)
+		case 101:
+			// ProposalService narrows the level to int before saveCloseExchange.
+			err = put("CLOSE_EXCHANGE", int64(int32(val)))
 		case 102:
 			err = put("ALLOW_OPTIMIZE_TVM_STORAGE_KEY", val)
+		case 103:
+			err = put("ALLOW_TVM_VOTE_POWER_OPTIMIZATION", val)
+		case 104:
+			err = put("ALLOW_TVM_RESOURCE_OPTIMIZATION", val)
 		}
 		if err != nil {
 			return err

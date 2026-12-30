@@ -50,14 +50,16 @@ type VMConfig struct {
 	// Hardfork/TIP gates (java-tron VMConfig.allowTvm*). An opcode introduced by a fork
 	// faults as an invalid opcode until its gate is enabled. Activation on a real network
 	// is committee-proposal driven; the node maps proposal state -> these flags.
-	AllowTransferTrc10  bool // CALLTOKEN, TOKENBALANCE, CALLTOKENVALUE, CALLTOKENID
-	AllowMultiSign      bool // proposal #20 (VERSION_3_5): ADDRESS/ORIGIN return last 20 bytes
-	AllowConstantinople bool // SHL, SHR, SAR, CREATE2, EXTCODEHASH
-	AllowSolidity059    bool // precompile preset; native ISCONTRACT uses a separate state reader
-	AllowIstanbul       bool // CHAINID, SELFBALANCE
-	AllowLondon         bool // BASEFEE diagnostic preset; native execution reads the proposal
-	AllowShanghai       bool // PUSH0 (proposal parameter 76)
-	AllowOsaka          bool // P256VERIFY precompile 0x0100 (ALLOW_TVM_OSAKA); CLZ uses native reader
+	AllowTransferTrc10           bool // CALLTOKEN, TOKENBALANCE, CALLTOKENVALUE, CALLTOKENID
+	AllowMultiSign               bool // proposal #20 (VERSION_3_5): ADDRESS/ORIGIN return last 20 bytes
+	AllowConstantinople          bool // SHL, SHR, SAR, CREATE2, EXTCODEHASH
+	AllowSolidity059             bool // precompile preset; native ISCONTRACT uses a separate state reader
+	AllowIstanbul                bool // CHAINID, SELFBALANCE
+	AllowLondon                  bool // BASEFEE diagnostic preset; native execution reads the proposal
+	AllowShanghai                bool // PUSH0 (proposal parameter 76)
+	AllowOsaka                   bool // #96 ModExp, signature ABI and P256VERIFY. CLZ uses a native reader.
+	AllowSelfdestructRestriction bool // #94 fixed 65-byte signature slots
+	AllowStrictECDSAValidation   bool // #100 reject recovery to infinity in signature precompiles
 
 	// AllowShieldedTRC20Transaction gates the shielded-TRC-20 precompiles (0x1000001..4).
 	// Proposal #39 is independent of block version. Until activated these

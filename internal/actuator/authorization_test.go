@@ -119,3 +119,41 @@ func TestMainnetContractBlockRejectsIncompletePermissions(t *testing.T) {
 		t.Fatal("nil transaction accepted")
 	}
 }
+
+func TestStrictECDSAActivationAndRevoke(t *testing.T) {
+	signer := testSigner(t, strings.Repeat("16", 32))
+	st, d := newState(t, signer.Address(), 1_000_000)
+	for k, v := range map[string]int64{"TOTAL_SIGN_NUM": 5, "LATEST_BLOCK_HEADER_TIMESTAMP": 1_796_000_000_000, "MAINTENANCE_TIME_INTERVAL": 21_600_000} {
+		if err := st.Properties.PutInt64([]byte(k), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx := signedTransfer(t, signer.Address(), addr21(7), signer)
+	tx.Signature[0][64] += 27
+	wire := append(tx.Signature[0], 1, 2, 3, 4)
+	check := func(n int, blockOK, admissionOK bool) {
+		t.Helper()
+		tx.Signature[0] = wire[:n]
+		for _, validate := range []func(*state.State, []*core.Transaction) (*BlockPermissions, error){CheckBlockPermissions, CheckNileBlockPermissions} {
+			if _, err := validate(st, []*core.Transaction{tx}); (err == nil) != blockOK {
+				t.Fatalf("block length %d: %v", n, err)
+			}
+		}
+		if err := ValidateTransactionSignatures(st, tx); (err == nil) != admissionOK {
+			t.Fatalf("pool length %d: %v", n, err)
+		}
+	}
+	check(64, false, false)
+	check(68, true, true)
+	check(69, true, false)
+	d.BuildSession()
+	if err := ApplyProposalParameters(st, &core.Proposal{Parameters: map[int64]int64{100: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	check(64, false, false)
+	check(65, true, true)
+	check(68, true, true)
+	check(69, false, false)
+	d.Revoke()
+	check(69, true, false)
+}

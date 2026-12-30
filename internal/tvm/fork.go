@@ -4,9 +4,8 @@ package tvm
 // state by the node; these named configs are for tests and for running the VM in a known
 // era. The zero VMConfig is "pre-everything" (only the original TRON opcode set).
 
-// LatestVMConfig enables every implemented hardfork gate — current mainnet behavior
-// (TransferTrc10 + Constantinople + Solidity059 + Istanbul + London + Shanghai), plus the 63/64
-// energy forwarding and the modern memory-cost surcharge.
+// LatestVMConfig enables the version-based diagnostic presets through Shanghai.
+// Osaka and strict ECDSA validation require independent proposal state even at v40.
 func LatestVMConfig() VMConfig {
 	return VMConfig{
 		Forward6364:         true,
@@ -48,9 +47,16 @@ const (
 	verShanghai       = 28 // VERSION_4_7_2: minimum proposal version, NOT a proof of activation
 	verHigherCPULimit = 24 // VERSION_4_5     ProposalUtil.java:550 (ALLOW_HIGHER_LIMIT... -> !LegacyMemCost)
 
-	// LatestForkVersion is the newest ForkBlockVersionEnum value we model
-	// (VERSION_4_8_1_1, Parameter.java). At/after it VMConfigForVersion == LatestVMConfig.
-	LatestForkVersion = 35
+	// Parameter.ForkBlockVersionEnum. These are protocol versions, not
+	// proposal activation heights. 4.8.2.1 shares version 36.
+	ver482  = 36
+	ver4822 = 37
+	ver4823 = 38
+	ver4824 = 39
+	ver483  = 40
+
+	// LatestForkVersion matches Parameter.ChainConstant.BLOCK_VERSION in v4.8.3.
+	LatestForkVersion = ver483
 )
 
 // VMConfigForVersion returns a version preset, not a property snapshot.

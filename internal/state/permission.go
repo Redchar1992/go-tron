@@ -8,6 +8,13 @@ import (
 	"github.com/Redchar1992/go-tron/internal/db"
 )
 
+// AllowStrictECDSAValidation mirrors DynamicPropertiesStore. The property
+// defaults to zero and only the exact value 1 enables TIP-935.
+func (s *PropertyStore) AllowStrictECDSAValidation() (bool, error) {
+	v, _, err := s.GetInt64([]byte("ALLOW_STRICT_ECDSA_VALIDATION"))
+	return v == 1, err
+}
+
 // DuplicateSignaturesByAddress implements ForkController.pass(VERSION_4_7_1).
 // The parent clock and persisted upgrade votes, not the running software
 // or the incoming header version, select the duplicate-signature rule.

@@ -10,6 +10,45 @@ import (
 	"github.com/Redchar1992/go-tron/internal/state"
 )
 
+func TestGreatVoyageProposalPropertyKeys(t *testing.T) {
+	// Check each code in isolation so swapped or aliased keys cannot pass.
+	for code, name := range map[int64]string{
+		83:  "ALLOW_TVM_CANCUN",
+		87:  "ALLOW_STRICT_MATH",
+		88:  "CONSENSUS_LOGIC_OPTIMIZATION",
+		89:  "ALLOW_TVM_BLOB",
+		92:  "PROPOSAL_EXPIRE_TIME",
+		94:  "ALLOW_TVM_SELFDESTRUCT_RESTRICTION",
+		95:  "ALLOW_TVM_PRAGUE",
+		96:  "ALLOW_TVM_OSAKA",
+		97:  "ALLOW_HARDEN_RESOURCE_CALCULATION",
+		98:  "ALLOW_HARDEN_EXCHANGE_CALCULATION",
+		99:  "ALLOW_OPTIMIZE_TVM_STORAGE",
+		100: "ALLOW_STRICT_ECDSA_VALIDATION",
+		101: "CLOSE_EXCHANGE",
+		102: "ALLOW_OPTIMIZE_TVM_STORAGE_KEY",
+		103: "ALLOW_TVM_VOTE_POWER_OPTIMIZATION",
+		104: "ALLOW_TVM_RESOURCE_OPTIMIZATION",
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := state.New(db.NewDatabase(db.NewMemKV()))
+			want := int64(1)
+			switch code {
+			case 92:
+				want = 600_000
+			case 101:
+				want = 2
+			}
+			if err := ApplyProposalParameters(st, &core.Proposal{Parameters: map[int64]int64{code: want}}); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := st.Properties.RequireInt64(name); err != nil || got != want {
+				t.Fatalf("parameter #%d: got %d, %v, want %d", code, got, err, want)
+			}
+		})
+	}
+}
+
 func TestProposalCreateApproveDeleteLifecycle(t *testing.T) {
 	st := state.New(db.NewDatabase(db.NewMemKV()))
 	owner := addr21(0x88)

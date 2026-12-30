@@ -251,6 +251,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	s.add("recent-block", pid[6:8], pid[8:16])
 	s.add("witness_schedule", []byte("active_witnesses"), pb.BlockHeader.RawData.WitnessAddress) // controlled single active producer
 	s.add("properties", []byte("ALLOW_MULTI_SIGN"), n64(1))
+	s.add("properties", []byte("ALLOW_STRICT_ECDSA_VALIDATION"), n64(0))
 	s.add("properties", []byte("TOTAL_SIGN_NUM"), []byte{0, 0, 0, 5})
 	s.add("properties", []byte("MAINTENANCE_TIME_INTERVAL"), n64(21_600_000))
 	s.add("properties", []byte("FORK_VERSION_27"), bytes.Repeat([]byte{1}, 27))

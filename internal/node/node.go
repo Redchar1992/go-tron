@@ -356,7 +356,10 @@ func (n *Node) configureWitness() error {
 		rules.Schedule = n.manager.ScheduledWitness
 	}
 	if signer != nil {
-		rules.VerifySignature = gotroncrypto.VerifyWitnessKey
+		rules.VerifySignature = func(digest, signature, key []byte) bool {
+			strict, err := n.manager.state.Properties.AllowStrictECDSAValidation()
+			return err == nil && gotroncrypto.WitnessVerifier(strict)(digest, signature, key)
+		}
 	}
 	// Manager validation runs under its chain lock and refreshes the concrete active set at
 	// maintenance boundaries. Keep the live callback only in the producer, whose detached

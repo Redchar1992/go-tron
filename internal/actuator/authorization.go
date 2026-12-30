@@ -48,7 +48,7 @@ type precomputedSig struct {
 // recoverBlockSignatures precomputes stateless secp256k1 transaction signer
 // addresses across worker goroutines for larger blocks while keeping all state
 // reads and permission validation strictly serial and deterministic.
-func recoverBlockSignatures(txs []*core.Transaction, limit int64) [][]precomputedSig {
+func recoverBlockSignatures(txs []*core.Transaction, limit int64, strict bool) [][]precomputedSig {
 	workers := runtime.GOMAXPROCS(0)
 	if workers > 6 {
 		workers = 6
@@ -75,7 +75,7 @@ func recoverBlockSignatures(txs []*core.Transaction, limit int64) [][]precompute
 				hash := TxID(tx)
 				row := make([]precomputedSig, len(tx.Signature))
 				for j, sig := range tx.Signature {
-					addr, err := crypto.RecoverTransactionAddress(hash, sig)
+					addr, err := crypto.RecoverConsensusAddress(hash, sig, strict)
 					row[j] = precomputedSig{addr: addr, err: err}
 				}
 				out[i] = row
@@ -101,7 +101,20 @@ func checkBlockPermissions(st *state.State, txs []*core.Transaction, nile bool) 
 	if err != nil {
 		return nil, err
 	}
-	precomputed := recoverBlockSignatures(txs, limit)
+	// Read once from the parent before starting workers. No verification
+	// result is shared across blocks or a proposal activation/revocation.
+	strict, err := st.Properties.AllowStrictECDSAValidation()
+	if err != nil {
+		return nil, err
+	}
+	for i, tx := range txs {
+		for j, sig := range tx.GetSignature() {
+			if len(sig) < 65 || strict && !crypto.ValidSignatureLength(len(sig)) {
+				return nil, fmt.Errorf("tx %d: permission: signature %d: invalid length %d", i, j, len(sig))
+			}
+		}
+	}
+	precomputed := recoverBlockSignatures(txs, limit, strict)
 	r := &BlockPermissions{TotalSignNum: limit, DuplicateByAddress: byAddress}
 	for i, tx := range txs {
 		var extra [][]byte
@@ -115,7 +128,7 @@ func checkBlockPermissions(st *state.State, txs []*core.Transaction, nile bool) 
 		if precomputed != nil {
 			sigs = precomputed[i]
 		}
-		if err := checkParentPermission(st, tx, limit, byAddress, extra, sigs); err != nil {
+		if err := checkParentPermission(st, tx, limit, byAddress, strict, extra, sigs); err != nil {
 			return nil, fmt.Errorf("tx %d: permission: %w", i, err)
 		}
 		r.Transactions++
@@ -131,7 +144,7 @@ func checkBlockPermissions(st *state.State, txs []*core.Transaction, nile bool) 
 	return r, nil
 }
 
-func checkParentPermission(st *state.State, tx *core.Transaction, limit int64, byAddress bool, extra [][]byte, precomputed []precomputedSig) error {
+func checkParentPermission(st *state.State, tx *core.Transaction, limit int64, byAddress, strict bool, extra [][]byte, precomputed []precomputedSig) error {
 	count := len(tx.GetSignature()) + len(extra)
 	if len(tx.GetRawData().GetContract()) != 1 || count == 0 || int64(count) > limit {
 		return fmt.Errorf("expected one contract and 1..%d signatures", limit)
@@ -184,10 +197,10 @@ func checkParentPermission(st *state.State, tx *core.Transaction, limit int64, b
 			return fmt.Errorf("permission %d operations do not allow %v", id, c.Type)
 		}
 	}
-	return checkKeyWeights(tx, p, byAddress, extra, precomputed)
+	return checkKeyWeights(tx, p, byAddress, strict, extra, precomputed)
 }
 
-func checkKeyWeights(tx *core.Transaction, p *core.Permission, byAddress bool, extra [][]byte, precomputed []precomputedSig) error {
+func checkKeyWeights(tx *core.Transaction, p *core.Permission, byAddress, strict bool, extra [][]byte, precomputed []precomputedSig) error {
 	count := len(tx.Signature) + len(extra)
 	if count > len(p.Keys) {
 		return errors.New("more signatures than permission keys")
@@ -209,7 +222,7 @@ func checkKeyWeights(tx *core.Transaction, p *core.Permission, byAddress bool, e
 				if hash == nil {
 					hash = TxID(tx)
 				}
-				key, err = crypto.RecoverTransactionAddress(hash, sig)
+				key, err = crypto.RecoverConsensusAddress(hash, sig, strict)
 			}
 			if err != nil {
 				return fmt.Errorf("signature %d: %w", i, err)

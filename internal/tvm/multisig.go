@@ -1,10 +1,9 @@
 package tvm
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
-
-	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 
 	"github.com/Redchar1992/go-tron/internal/crypto"
 )
@@ -14,14 +13,8 @@ import (
 // lookupPrecompile, not the static map. CONSENSUS-CRITICAL; faithful to java-tron
 // PrecompiledContracts.BatchValidateSign / ValidateMultiSign.
 //
-// SCOPE: this implements the pre-VERSION_4_8_1 behaviour (allowTvmSelfdestructRestriction ==
-// false), which is what a from-genesis chain runs — that proposal (chain-parameter #94,
-// requires block version 34) is not processed by go-tron yet. Under the restriction the
-// signature array is read as fixed 65-byte slots (extractSigArray) with an early MAX_SIZE
-// precheck; without it (here) signatures are read as a normal ABI bytes[] (extractBytesArray)
-// and the size is checked after extraction. For well-formed 65-byte signatures the two paths
-// are identical; they diverge only on malformed calldata. The restricted path activates with
-// proposal processing.
+// #94 selects fixed 65-byte slots. Osaka (#96) checks the outer shape
+// before parsing. Strict ECDSA (#100) applies independently to recovery.
 
 const (
 	wordSize      = 32
@@ -96,66 +89,55 @@ func equalAddressBytes(a, b []byte) bool {
 // malformed/invalid signature — matching PrecompiledContracts.recoverAddrBySign (sign =
 // r||s||v, v normalised via +27 when < 27; empty result on failure).
 func recoverTronAddr(sign, hash []byte) []byte {
-	if len(sign) < 65 {
-		return nil
-	}
-	v := sign[64]
-	if v < 27 {
-		v += 27
-	}
-	if v != 27 && v != 28 {
-		return nil
-	}
-	compact := make([]byte, 65)
-	compact[0] = v
-	copy(compact[1:33], sign[0:32])   // r
-	copy(compact[33:65], sign[32:64]) // s
-	pub, _, err := ecdsa.RecoverCompact(compact, hash)
-	if err != nil || pub == nil {
-		return nil
-	}
-	uncompressed := pub.SerializeUncompressed() // 0x04 || X(32) || Y(32)
-	digest := crypto.Keccak256(uncompressed[1:])
-	addr := make([]byte, 21)
-	addr[0] = addrPrefix
-	copy(addr[1:], digest[12:32])
-	return addr
+	return crypto.RecoverTVMAddress(hash, sign, false)
 }
 
-// extractBytes32Array mirrors PrecompiledContracts.extractBytes32Array: length word at
-// offset, then that many 32-byte words.
-func extractBytes32Array(words [][]byte, offset int) [][]byte {
-	n := intValueSafe(words[offset])
-	out := make([][]byte, n)
-	for i := 0; i < n; i++ {
-		out[i] = words[offset+i+1]
-	}
-	return out
+// TIP-854 checks the total ABI length, not the offsets or signature count.
+// Both contracts have five header words. Their items occupy six or five words.
+func validSignatureABI(in []byte, itemWords int) bool {
+	tail := len(in) - 5*wordSize
+	return tail > 0 && tail%(itemWords*wordSize) == 0
 }
 
-// extractBytesArray mirrors PrecompiledContracts.extractBytesArray (the
-// allowTvmSelfdestructRestriction==false path): length word at offset, then per element an
-// offset word pointing at a (length, data) pair.
-func extractBytesArray(words [][]byte, offset int, data []byte) [][]byte {
-	if offset > len(words)-1 {
+// Keep the declared length for duplicate detection. The ABI permits zero
+// padding beyond the input, but recovery only needs the first 65 bytes.
+type abiSignature struct {
+	data   []byte
+	length int
+}
+
+func (s abiSignature) recover(hash []byte, strict bool) []byte {
+	if s.length < 65 {
+		return nil
+	}
+	var prefix [65]byte
+	copy(prefix[:], s.data)
+	return crypto.RecoverTVMAddress(hash, prefix[:], strict)
+}
+
+func signatureArray(words [][]byte, offset int, data []byte, limit int, fixed bool) []abiSignature {
+	if offset >= len(words) {
 		return nil
 	}
 	n := intValueSafe(words[offset])
-	out := make([][]byte, n)
-	for i := 0; i < n; i++ {
-		bytesOffset := intValueSafe(words[offset+i+1]) / wordSize
-		bytesLen := intValueSafe(words[offset+bytesOffset+1])
-		out[i] = extractBytes(data, (bytesOffset+offset+2)*wordSize, bytesLen)
+	if n > limit || n > len(words)-offset-1 {
+		return nil
 	}
-	return out
-}
-
-// extractBytes mirrors Arrays.copyOfRange(data, off, off+n): n bytes from off, zero-padded
-// past the end of data.
-func extractBytes(data []byte, off, n int) []byte {
-	out := make([]byte, n)
-	if off < len(data) {
-		copy(out, data[off:min(off+n, len(data))])
+	out := make([]abiSignature, n)
+	for i := range out {
+		pos := offset + 1 + intValueSafe(words[offset+i+1])/wordSize
+		if pos >= len(words) {
+			return nil
+		}
+		length := 65
+		if !fixed {
+			length = intValueSafe(words[pos])
+		}
+		start := (pos + 1) * wordSize
+		if length > math.MaxInt32-start {
+			return nil
+		}
+		out[i] = abiSignature{data[start:min(len(data), start+length)], length}
 	}
 	return out
 }
@@ -164,7 +146,7 @@ func extractBytes(data []byte, off, n int) []byte {
 
 // batchValidateSign verifies a batch of (signature, expected-address) pairs against one hash,
 // returning a 32-byte word whose byte i is 1 iff signature i recovers to addresses[i].
-type batchValidateSign struct{}
+type batchValidateSign struct{ cfg VMConfig }
 
 func (batchValidateSign) RequiredEnergy(in []byte) uint64 {
 	cnt := (int64(len(in))/wordSize - 5) / 6
@@ -174,7 +156,10 @@ func (batchValidateSign) RequiredEnergy(in []byte) uint64 {
 	return uint64(cnt) * energyPerSign
 }
 
-func (batchValidateSign) Run(in []byte) (out []byte, err error) {
+func (b batchValidateSign) Run(in []byte) (out []byte, err error) {
+	if b.cfg.AllowOsaka && !validSignatureABI(in, 6) {
+		return nil, errPrecompileFailure
+	}
 	res := make([]byte, wordSize)
 	// java-tron catches any Throwable and returns a 32-byte zero word.
 	defer func() {
@@ -187,14 +172,15 @@ func (batchValidateSign) Run(in []byte) (out []byte, err error) {
 		return res, nil
 	}
 	hash := words[0]
-	sigs := extractBytesArray(words, intValueSafe(words[1])/wordSize, in)
-	addrs := extractBytes32Array(words, intValueSafe(words[2])/wordSize)
+	sigs := signatureArray(words, intValueSafe(words[1])/wordSize, in, batchMaxSize, b.cfg.AllowSelfdestructRestriction)
 	cnt := len(sigs)
-	if cnt == 0 || cnt > batchMaxSize || cnt != len(addrs) {
+	off := intValueSafe(words[2]) / wordSize
+	if cnt == 0 || off+cnt >= len(words) || intValueSafe(words[off]) != cnt {
 		return res, nil
 	}
+	addrs := words[off+1 : off+1+cnt]
 	for i := 0; i < cnt; i++ {
-		if equalAddressBytes(addrs[i], recoverTronAddr(sigs[i], hash)) {
+		if equalAddressBytes(addrs[i], sigs[i].recover(hash, b.cfg.AllowStrictECDSAValidation)) {
 			res[i] = 1
 		}
 	}
@@ -206,7 +192,10 @@ func (batchValidateSign) Run(in []byte) (out []byte, err error) {
 // validateMultiSign checks that the supplied signatures over sha256(address||permissionId||
 // data) meet the account permission's weight threshold. It reads account-permission state via
 // the AccountPermissionReader (nil => always false).
-type validateMultiSign struct{ perm AccountPermissionReader }
+type validateMultiSign struct {
+	perm AccountPermissionReader
+	cfg  VMConfig
+}
 
 func (validateMultiSign) RequiredEnergy(in []byte) uint64 {
 	cnt := (int64(len(in))/wordSize - 5) / 5
@@ -217,6 +206,9 @@ func (validateMultiSign) RequiredEnergy(in []byte) uint64 {
 }
 
 func (v validateMultiSign) Run(in []byte) (out []byte, err error) {
+	if v.cfg.AllowOsaka && !validSignatureABI(in, 5) {
+		return nil, errPrecompileFailure
+	}
 	dataFalse := make([]byte, wordSize)
 	defer func() {
 		if recover() != nil {
@@ -237,8 +229,8 @@ func (v validateMultiSign) Run(in []byte) (out []byte, err error) {
 	combine = append(combine, data...)
 	hash := crypto.Sha256(combine)
 
-	sigs := extractBytesArray(words, intValueSafe(words[3])/wordSize, in)
-	if len(sigs) == 0 || len(sigs) > multiSignMax {
+	sigs := signatureArray(words, intValueSafe(words[3])/wordSize, in, multiSignMax, v.cfg.AllowSelfdestructRestriction)
+	if len(sigs) == 0 {
 		return dataFalse, nil
 	}
 	if v.perm == nil {
@@ -250,21 +242,28 @@ func (v validateMultiSign) Run(in []byte) (out []byte, err error) {
 	}
 
 	var total int64
-	seenAddr := make(map[string]bool)
-	seenSign := make(map[string]bool)
-	for _, sign := range sigs {
-		recovered := recoverTronAddr(sign, hash)
-		merged := append(append([]byte{}, recovered...), sign...)
-		if seenAddr[string(recovered)] && seenSign[string(merged)] {
-			continue // exact (address, signature) duplicate — do not double-count
+	// Repeated identical signatures count once. With at most five entries
+	// compare the zero-padded bytes directly, without copying long suffixes.
+	for i, sign := range sigs {
+		recovered := sign.recover(hash, v.cfg.AllowStrictECDSAValidation)
+		if recovered == nil {
+			return dataFalse, nil
+		}
+		duplicate := false
+		for _, prev := range sigs[:i] {
+			if sign.length == prev.length && bytes.Equal(bytes.TrimRight(sign.data, "\x00"), bytes.TrimRight(prev.data, "\x00")) {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
 		}
 		weight := weightOf(keys, recovered)
 		if weight == 0 {
 			return dataFalse, nil
 		}
 		total += weight
-		seenSign[string(merged)] = true
-		seenAddr[string(recovered)] = true
 	}
 	if total >= threshold {
 		res := make([]byte, wordSize)

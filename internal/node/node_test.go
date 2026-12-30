@@ -15,13 +15,16 @@ import (
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
-func TestWitnessNodeStartsGuardedPrivateProducer(t *testing.T) {
+// Storage and lifecycle tests exercise Start and Stop without binding public API ports.
+func nodeLifecycleConfig(dir, engine string) *config.Config {
 	cfg := config.Default()
-	cfg.Storage.Dir = t.TempDir()
-	cfg.Storage.Engine = "memory"
-	cfg.HTTP.Enable = false
-	cfg.GRPC.Enable = false
-	cfg.JSONRPC.Enable = false
+	cfg.Storage.Dir, cfg.Storage.Engine = dir, engine
+	cfg.HTTP.Enable, cfg.GRPC.Enable, cfg.JSONRPC.Enable = false, false, false
+	return cfg
+}
+
+func TestWitnessNodeStartsGuardedPrivateProducer(t *testing.T) {
+	cfg := nodeLifecycleConfig(t.TempDir(), "memory")
 	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
 	witness, err := address.FromBytes(append([]byte{0x41}, make([]byte, 20)...))
 	if err != nil {
@@ -53,12 +56,7 @@ func TestWitnessNodeSignsWithEnvironmentKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Default()
-	cfg.Storage.Dir = t.TempDir()
-	cfg.Storage.Engine = "memory"
-	cfg.HTTP.Enable = false
-	cfg.GRPC.Enable = false
-	cfg.JSONRPC.Enable = false
+	cfg := nodeLifecycleConfig(t.TempDir(), "memory")
 	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
 	witness, err := address.FromBytes(signer.Address())
 	if err != nil {
@@ -93,12 +91,7 @@ func TestWitnessNodeSignsWithEnvironmentKey(t *testing.T) {
 }
 
 func TestNodeShadowMonitorComparesWithoutMutatingHead(t *testing.T) {
-	cfg := config.Default()
-	cfg.Storage.Dir = t.TempDir()
-	cfg.Storage.Engine = "memory"
-	cfg.HTTP.Enable = false
-	cfg.GRPC.Enable = false
-	cfg.JSONRPC.Enable = false
+	cfg := nodeLifecycleConfig(t.TempDir(), "memory")
 	cfg.Shadow.Enable = true
 	cfg.Shadow.Capacity = 2
 	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
@@ -125,12 +118,7 @@ func TestNodeShadowMonitorComparesWithoutMutatingHead(t *testing.T) {
 }
 
 func TestNodeRecoversJournaledBlockAfterUncleanClose(t *testing.T) {
-	cfg := config.Default()
-	cfg.Storage.Dir = t.TempDir()
-	cfg.Storage.Engine = "pebble"
-	cfg.HTTP.Enable = false
-	cfg.GRPC.Enable = false
-	cfg.JSONRPC.Enable = false
+	cfg := nodeLifecycleConfig(t.TempDir(), "pebble")
 	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	n := New(cfg, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
@@ -158,9 +146,7 @@ func TestNodeRecoversJournaledBlockAfterUncleanClose(t *testing.T) {
 }
 
 func TestNodeOpensPersistentManagerBeforeServices(t *testing.T) {
-	cfg := config.Default()
-	cfg.Storage.Dir = t.TempDir()
-	cfg.Storage.Engine = "pebble"
+	cfg := nodeLifecycleConfig(t.TempDir(), "pebble")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	n := New(cfg, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
 	if err := n.Start(context.Background()); err != nil {
@@ -179,9 +165,7 @@ func TestNodeOpensPersistentManagerBeforeServices(t *testing.T) {
 }
 
 func TestNodeStartRejectsDuplicateStart(t *testing.T) {
-	cfg := config.Default()
-	cfg.Storage.Dir = t.TempDir()
-	cfg.Storage.Engine = "memory"
+	cfg := nodeLifecycleConfig(t.TempDir(), "memory")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	n := New(cfg, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
 	if err := n.Start(context.Background()); err != nil {
@@ -194,9 +178,7 @@ func TestNodeStartRejectsDuplicateStart(t *testing.T) {
 }
 
 func TestNodeBootstrapsAndRestoresGenesisRoot(t *testing.T) {
-	cfg := config.Default()
-	cfg.Storage.Dir = t.TempDir()
-	cfg.Storage.Engine = "pebble"
+	cfg := nodeLifecycleConfig(t.TempDir(), "pebble")
 	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -225,9 +207,7 @@ func TestNodeBootstrapsAndRestoresGenesisRoot(t *testing.T) {
 }
 
 func TestNodePersistsAppliedHeadAndStateAcrossRestart(t *testing.T) {
-	cfg := config.Default()
-	cfg.Storage.Dir = t.TempDir()
-	cfg.Storage.Engine = "pebble"
+	cfg := nodeLifecycleConfig(t.TempDir(), "pebble")
 	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -269,12 +249,7 @@ func TestNodePersistsAppliedHeadAndStateAcrossRestart(t *testing.T) {
 }
 
 func TestNodeRestoresCanonicalBlockAncestryAcrossRestart(t *testing.T) {
-	cfg := config.Default()
-	cfg.Storage.Dir = t.TempDir()
-	cfg.Storage.Engine = "pebble"
-	cfg.HTTP.Enable = false
-	cfg.GRPC.Enable = false
-	cfg.JSONRPC.Enable = false
+	cfg := nodeLifecycleConfig(t.TempDir(), "pebble")
 	cfg.Genesis = &genesis.Config{Timestamp: 1234, ParentHash: "00", Number: 0}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -323,8 +298,7 @@ func TestNodeRestoresCanonicalBlockAncestryAcrossRestart(t *testing.T) {
 func TestNodeRejectsGenesisNetworkMismatch(t *testing.T) {
 	dir := t.TempDir()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	good := config.Default()
-	good.Storage.Dir, good.Storage.Engine = dir, "pebble"
+	good := nodeLifecycleConfig(dir, "pebble")
 	good.Genesis = &genesis.Config{Timestamp: 1, ParentHash: "00", Number: 0}
 	n := New(good, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
 	if err := n.Start(context.Background()); err != nil {
@@ -332,8 +306,7 @@ func TestNodeRejectsGenesisNetworkMismatch(t *testing.T) {
 	}
 	_ = n.Stop()
 
-	bad := config.Default()
-	bad.Storage.Dir, bad.Storage.Engine = dir, "pebble"
+	bad := nodeLifecycleConfig(dir, "pebble")
 	bad.Genesis = &genesis.Config{Timestamp: 2, ParentHash: "00", Number: 0}
 	n = New(bad, Options{Mode: ModeSolidity, P2PDisabled: true}, logger)
 	if err := n.Start(context.Background()); err == nil {
