@@ -60,6 +60,9 @@ func addFrozenV2(a *core.Account, res core.ResourceCode, delta int64) {
 // toward the account's own weight (getFrozenV2BalanceWithDelegated). Energy lives on
 // AccountResource, bandwidth on Account.
 func delegatedOutV2(a *core.Account, res core.ResourceCode) int64 {
+	if res == core.ResourceCode_TRON_POWER {
+		return 0
+	}
 	if res == core.ResourceCode_BANDWIDTH {
 		return a.GetDelegatedFrozenV2BalanceForBandwidth()
 	}
@@ -74,6 +77,14 @@ func weightV2(a *core.Account, res core.ResourceCode) int64 {
 
 // addResourceWeight routes a weight delta to the right network total.
 func addResourceWeight(props *state.PropertyStore, res core.ResourceCode, delta int64) error {
+	if res == core.ResourceCode_TRON_POWER {
+		key := []byte("TOTAL_TRON_POWER_WEIGHT")
+		cur, _, err := props.GetInt64(key)
+		if err != nil {
+			return err
+		}
+		return props.PutInt64(key, cur+delta)
+	}
 	if res == core.ResourceCode_BANDWIDTH {
 		return props.AddTotalNetWeight(delta)
 	}
@@ -276,43 +287,10 @@ func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, r
 	if err != nil {
 		return err
 	}
-	if newModel == 1 {
-		if acct.GetOldTronPower() == -1 {
-			switch res {
-			case core.ResourceCode_BANDWIDTH, core.ResourceCode_ENERGY:
-				return nil
-			}
-		} else {
-			votes, err := st.Votes.Get(owner)
-			if err != nil {
-				if !errors.Is(err, db.ErrNotFound) {
-					return err
-				}
-				votes = &core.Votes{Address: bytes.Clone(owner), OldVotes: cloneVotes(acct.GetVotes())}
-			}
-			acct.Votes = nil
-			votes.NewVotes = nil
-			return st.Votes.Put(votes)
-		}
-	}
-
-	var totalVote int64
-	for _, v := range acct.GetVotes() {
-		totalVote += v.GetVoteCount()
-	}
-	if totalVote == 0 {
+	next, changed := votesAfterUnfreezeV2(acct, res, newModel == 1)
+	if !changed {
 		return nil
 	}
-	var ownedTronPower int64
-	if newModel == 1 {
-		ownedTronPower = allTronPower(acct)
-	} else {
-		ownedTronPower = tronPower(acct)
-	}
-	if ownedTronPower >= totalVote*trxPrecision {
-		return nil
-	}
-
 	votes, err := st.Votes.Get(owner)
 	if err != nil {
 		if !errors.Is(err, db.ErrNotFound) {
@@ -320,6 +298,40 @@ func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, r
 		}
 		votes = &core.Votes{Address: bytes.Clone(owner), OldVotes: cloneVotes(acct.GetVotes())}
 	}
+	votes.NewVotes = next
+	acct.Votes = next
+	return st.Votes.Put(votes)
+}
+
+func votesAfterUnfreezeV2(acct *core.Account, res core.ResourceCode, newModel bool) ([]*core.Vote, bool) {
+	if len(acct.Votes) == 0 {
+		return nil, false
+	}
+	if newModel {
+		if acct.OldTronPower != -1 {
+			return nil, true
+		}
+		if res != core.ResourceCode_TRON_POWER {
+			return nil, false
+		}
+	}
+	var totalVote int64
+	for _, v := range acct.GetVotes() {
+		totalVote += v.GetVoteCount()
+	}
+	if totalVote == 0 {
+		return nil, false
+	}
+	var ownedTronPower int64
+	if newModel {
+		ownedTronPower = allTronPower(acct)
+	} else {
+		ownedTronPower = tronPower(acct)
+	}
+	if ownedTronPower >= totalVote*trxPrecision {
+		return nil, false
+	}
+
 	addVotes := make([]*core.Vote, 0, len(acct.GetVotes()))
 	for _, v := range acct.GetVotes() {
 		// Exact java-tron double arithmetic:
@@ -332,9 +344,7 @@ func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, r
 			})
 		}
 	}
-	votes.NewVotes = addVotes
-	acct.Votes = addVotes
-	return st.Votes.Put(votes)
+	return addVotes, true
 }
 
 // ---- WithdrawExpireUnfreeze ----
@@ -456,20 +466,6 @@ func (a cancelAllUnfreezeV2Actuator) Execute(ctx *Context) error {
 	} {
 		amt := canceled[res]
 		if amt <= 0 {
-			continue
-		}
-		if res == core.ResourceCode_TRON_POWER {
-			oldW := frozenV2Amount(acct, res) / trxPrecision
-			addFrozenV2(acct, res, amt)
-			if delta := frozenV2Amount(acct, res)/trxPrecision - oldW; delta != 0 {
-				cur, _, err := props.GetInt64([]byte("TOTAL_TRON_POWER_WEIGHT"))
-				if err != nil {
-					return err
-				}
-				if err := props.PutInt64([]byte("TOTAL_TRON_POWER_WEIGHT"), cur+delta); err != nil {
-					return err
-				}
-			}
 			continue
 		}
 		oldW := weightV2(acct, res)

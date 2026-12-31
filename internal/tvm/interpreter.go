@@ -70,9 +70,12 @@ type VMConfig struct {
 	// chain-parameter proposal, off by default and on a from-genesis chain (so the opcode
 	// faults as invalid, matching java-tron). Not version-derivable, so VMConfigForVersion
 	// leaves them false. A ledger-backed VM reads the executing state's gates.
-	AllowTvmFreeze   bool // #52, min VERSION_4_2: FREEZE, UNFREEZE, FREEZEEXPIRETIME
-	AllowTvmVote     bool // #59, min VERSION_4_3: VOTEWITNESS, WITHDRAWREWARD
-	AllowTvmFreezeV2 bool // Stake2.0 (supportUnfreezeDelay): FREEZEBALANCEV2..UNDELEGATERESOURCE
+	AllowTvmVotePowerOptimization bool // #103, TIP-944
+	AllowOptimizeTvmStorage       bool // #99
+	AllowOptimizeTvmStorageKey    bool // #102
+	AllowTvmFreeze                bool // #52, min VERSION_4_2: FREEZE, UNFREEZE, FREEZEEXPIRETIME
+	AllowTvmVote                  bool // #59, min VERSION_4_3: VOTEWITNESS, WITHDRAWREWARD
+	AllowTvmFreezeV2              bool // Stake2.0 (supportUnfreezeDelay): FREEZEBALANCEV2..UNDELEGATERESOURCE
 }
 
 // interpreter executes a single contract frame within an EVM.

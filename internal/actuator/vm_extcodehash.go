@@ -64,14 +64,25 @@ func (s *vmExecutionState) extCodeHashAt(addr []byte) ([32]byte, error) {
 	a := s.dirty[key]
 	childCreation := a != nil && a.childMetadata != nil
 	rootCreation := bytes.Equal(addr, s.root) && s.ctx.Contract.GetType() == core.Transaction_Contract_CreateSmartContract
-	if s.st.DB.IsCheckpointView() && (childCreation || rootCreation) {
-		return word, errors.New("checkpoint: EXTCODEHASH ABI refresh of a staged deployment is not supported")
-	}
-
 	code, err := s.extCodeHashCode(addr)
 	if err != nil {
 		return word, err
 	}
+	// ByteUtil.isNullOrZeroArray tests length, not byte contents.
+	if len(code) == 0 {
+		protected, err := s.storageKeyProtection()
+		if err != nil {
+			return word, err
+		}
+		if protected {
+			copy(word[:], crypto.Keccak256(nil))
+			return word, nil
+		}
+	}
+	if s.st.DB.IsCheckpointView() && (childCreation || rootCreation) {
+		return word, errors.New("checkpoint: EXTCODEHASH ABI refresh of a staged deployment is not supported")
+	}
+
 	updated := proto.CloneOf(meta)
 	updated.CodeHash = crypto.Keccak256(code)
 	if childCreation {

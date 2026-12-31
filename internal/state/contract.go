@@ -256,40 +256,119 @@ func (s *StorageStore) Delete(addr []byte, slot [32]byte) error {
 // is checked first; an explicit all-zero value under the 48-byte key is a
 // tombstone that suppresses fallback to the legacy 32-byte key.
 func (s *StorageStore) Get(addr []byte, slot [32]byte) (value [32]byte, present bool, err error) {
-	b, err := s.db.Get(nsKey(storagePrefix, storageRowKey(addr, slot)))
-	if err == nil {
-		copy(value[:], b)
-		return value, true, nil
-	}
-	if !errors.Is(err, db.ErrNotFound) {
-		return [32]byte{}, false, err
-	}
-	if !s.db.IsCheckpointView() {
-		if newKey, oldKey, ok := s.physicalKeys(addr, slot); ok {
-			raw, rerr := s.db.Get(nsKey(rawStoragePrefix, newKey[:]))
-			if rerr == nil {
-				copy(value[:], raw)
-				if value == ([32]byte{}) {
-					// Explicit zero tombstone written by java-tron Storage.putNew.
-					return [32]byte{}, false, nil
-				}
-				return value, true, nil
-			}
-			if !errors.Is(rerr, db.ErrNotFound) {
-				return [32]byte{}, false, rerr
-			}
+	// Checkpoint system writes (e.g. block history) are tracked by their
+	// logical s/ key. TVM execution supplies its proposal snapshot to ReadSlot.
+	row, err := s.ReadSlot(addr, slot, !s.db.IsCheckpointView(), nil)
+	return row.Value, row.Source != SlotAbsent && !(row.Source == SlotNew && row.Value == [32]byte{}), err
+}
 
-			raw, rerr = s.db.Get(nsKey(rawStoragePrefix, oldKey[:]))
-			if rerr == nil {
-				copy(value[:], raw)
-				return value, true, nil
+// SlotSource records which native row supplied a TVM read. In particular a
+// zero SlotNew is a tombstone and must never fall through to a provider.
+type SlotSource uint8
+
+const (
+	SlotAbsent SlotSource = iota
+	SlotLogical
+	SlotNew
+	SlotLegacy
+	SlotSuppressed // another logical slot owns this legacy key
+)
+
+type StorageRead struct {
+	Source    SlotSource
+	Value     [32]byte
+	LegacyKey [32]byte
+}
+
+// ReadSlot probes the optimized row before consulting the legacy owner.
+// Under #99 alone a claimed legacy key must not be read, even for presence.
+func (s *StorageStore) ReadSlot(addr []byte, slot [32]byte, optimized bool, skipLegacy func([32]byte) bool) (StorageRead, error) {
+	var row StorageRead
+	logical := nsKey(storagePrefix, storageRowKey(addr, slot))
+	// On a checkpoint the base s/ reader translates to a legacy physical
+	// row. Go overlay writes still take precedence over both native keys.
+	checkpoint := s.db.IsCheckpointView()
+	if !checkpoint || s.db.HasOverlay(logical) || !optimized {
+		b, err := s.db.Get(logical)
+		if err == nil {
+			row.Source = SlotLogical
+			copy(row.Value[:], b)
+			if optimized {
+				_, row.LegacyKey, _ = s.physicalKeys(addr, slot)
 			}
-			if !errors.Is(rerr, db.ErrNotFound) {
-				return [32]byte{}, false, rerr
-			}
+			return row, nil
+		}
+		if !errors.Is(err, db.ErrNotFound) {
+			return row, err
+		}
+		if checkpoint && !optimized {
+			return row, nil
 		}
 	}
-	return [32]byte{}, false, nil
+	newKey, oldKey, ok := s.physicalKeys(addr, slot)
+	if !ok {
+		if checkpoint && optimized {
+			// Preserve the checkpoint's validation of missing contract metadata.
+			_, err := s.db.Get(logical)
+			if !errors.Is(err, db.ErrNotFound) {
+				return row, err
+			}
+		}
+		return row, nil
+	}
+	row.LegacyKey = oldKey
+	read := func(key []byte, kind SlotSource) error {
+		b, err := s.db.Get(nsKey(rawStoragePrefix, key))
+		if errors.Is(err, db.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if len(b) != 32 {
+			return errors.New("invalid storage word width")
+		}
+		row.Source = kind
+		copy(row.Value[:], b)
+		return nil
+	}
+	if optimized {
+		if err := read(newKey[:], SlotNew); err != nil || row.Source == SlotNew {
+			return row, err
+		}
+		if skipLegacy != nil && skipLegacy(oldKey) {
+			row.Source = SlotSuppressed
+			return row, nil
+		}
+	}
+	err := read(oldKey[:], SlotLegacy)
+	return row, err
+}
+
+// CommitOptimized persists zero words too. A previous NEW or EMPTY read
+// protects an unrelated legacy slot sharing the same low 128 bits.
+func (s *StorageStore) CommitOptimized(addr []byte, slot, value [32]byte, source SlotSource) error {
+	newKey, oldKey, ok := s.physicalKeys(addr, slot)
+	if !ok {
+		return s.Put(addr, slot, value)
+	}
+	if source == SlotLogical {
+		if err := s.db.Delete(nsKey(storagePrefix, storageRowKey(addr, slot))); err != nil {
+			return err
+		}
+	}
+	if err := s.db.Put(nsKey(rawStoragePrefix, newKey[:]), value[:]); err != nil {
+		return err
+	}
+	if source == SlotLegacy || source == SlotSuppressed {
+		return s.db.Delete(nsKey(rawStoragePrefix, oldKey[:]))
+	}
+	return nil
+}
+
+func (s *StorageStore) LegacyKey(addr []byte, slot [32]byte) ([32]byte, bool) {
+	_, old, ok := s.physicalKeys(addr, slot)
+	return old, ok
 }
 
 func (s *StorageStore) physicalKeys(addr []byte, slot [32]byte) (newKey [48]byte, oldKey [32]byte, ok bool) {

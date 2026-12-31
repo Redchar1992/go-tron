@@ -260,12 +260,27 @@ func gasCreate2(in *interpreter, sc *scope) (uint64, error) {
 	return createGas + exp + 6*wordsForBytes(sz), nil
 }
 
+// Storage.getOptimized may fault on a second logical owner of a legacy
+// row. The check applies to SSTORE pricing as well as SLOAD.
+func readStorage(in *interpreter, addr []byte, key [32]byte) ([32]byte, bool, error) {
+	if src, ok := in.evm.state.(interface {
+		TVMStorage([]byte, [32]byte) ([32]byte, bool, error)
+	}); ok {
+		return src.TVMStorage(addr, key)
+	}
+	v, present := in.evm.state.GetStorage(addr, key)
+	return v, present, nil
+}
+
 // gasSstore: SET (absent slot -> non-zero) = 20000; CLEAR (present -> zero) = 5000;
 // otherwise RESET = 5000. Matches java-tron getSstoreCost. Stack: key, value.
 func gasSstore(in *interpreter, sc *scope) (uint64, error) {
 	slot := sc.stack.peek(0)
 	val := sc.stack.peek(1)
-	_, present := in.evm.state.GetStorage(sc.contract.Self, slot.Bytes32())
+	_, present, err := readStorage(in, sc.contract.Self, slot.Bytes32())
+	if err != nil {
+		return 0, err
+	}
 	switch {
 	case !present && !val.IsZero():
 		return 20000, nil

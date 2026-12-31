@@ -72,6 +72,9 @@ func ConstantCall(st *state.State, blk BlockContext, from, to, data []byte, call
 		Coinbase:  blk.Witness,
 		Version:   blk.Version,
 	}
+	if err := world.configureOptimizations(&cfg); err != nil {
+		return nil, false, err
+	}
 	evm := tvm.NewEVM(world, blockCtx, cfg)
 	evm.SetPermissionReader(accountPermissions{st})
 

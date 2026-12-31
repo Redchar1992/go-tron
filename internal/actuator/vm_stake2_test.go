@@ -48,8 +48,8 @@ func TestVMStake2DelegateAndRevertSafety(t *testing.T) {
 		t.Fatalf("TVMDelegateResource failed: ok=%v err=%v", ok, err)
 	}
 	vmdb.RevertToSnapshot(snap)
-	if len(vmdb.stake2Ops) != 0 {
-		t.Fatalf("expected 0 staged ops after revert, got %d", len(vmdb.stake2Ops))
+	if len(vmdb.stakeOps) != 0 {
+		t.Fatalf("expected 0 staged ops after revert, got %d", len(vmdb.stakeOps))
 	}
 
 	// 2. Delegate 2 TRX energy, then undelegate 1 TRX energy in same tx, then Flush.
@@ -143,9 +143,9 @@ func TestTVMStake2Precompiles0x0bTo0x12(t *testing.T) {
 			0x36,    // argSize
 			0x60, 0, // argOffset
 			0x63, 0x01, 0x00, 0x00, low, // addr
-			0x5a, // GAS
-			0xfa, // STATICCALL
-			0x50, // POP
+			0x5a,                              // GAS
+			0xfa,                              // STATICCALL
+			0x50,                              // POP
 			0x60, byte(outLen), 0x60, 0, 0xf3, // RETURN
 		}
 		evm := tvm.NewEVM(vmdb, tvm.BlockContext{Number: 100, Timestamp: nowMs / 1000}, tvm.LatestVMConfig())

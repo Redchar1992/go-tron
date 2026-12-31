@@ -15,20 +15,17 @@ import (
 	"github.com/Redchar1992/go-tron/internal/tvm"
 )
 
-// Disabled opcodes fault in the current frame. For an active proposal,
-// an unimplemented operation must stop replay even if a parent CALL
-// would otherwise catch the fault and publish a billable result.
 func (s *vmExecutionState) TVMStakingEnabled(op tvm.OpCode, pc int) (bool, error) {
 	switch op {
 	case tvm.FREEZE, tvm.UNFREEZE, tvm.FREEZEEXPIRETIME:
+		if s.config != nil {
+			return s.config.AllowTvmFreeze, nil
+		}
 		active, err := s.flag("ALLOW_TVM_FREEZE", false)
 		if err != nil {
 			return false, s.failInput("staking activation", err)
 		}
-		if active {
-			return false, s.failInput(fmt.Sprintf("staking opcode 0x%02x pc=%d", byte(op), pc), tvm.ErrStakingOpDeferred)
-		}
-		return false, nil
+		return active, nil
 	case tvm.VOTEWITNESS, tvm.WITHDRAWREWARD:
 		return s.TVMVoteEnabled()
 	default:
@@ -41,6 +38,13 @@ func (s *vmExecutionState) TVMStakingEnabled(op tvm.OpCode, pc int) (bool, error
 }
 
 func (s *vmExecutionState) TVMFreezeV2() (bool, error) {
+	if s.config != nil {
+		return s.config.AllowTvmFreezeV2, nil
+	}
+	return s.supportUnfreezeDelay()
+}
+
+func (s *vmExecutionState) supportUnfreezeDelay() (bool, error) {
 	days, present, err := s.st.Properties.GetInt64([]byte("UNFREEZE_DELAY_DAYS"))
 	if err != nil {
 		return false, s.failInput("Stake 2.0 activation", err)
@@ -55,7 +59,7 @@ func (s *vmExecutionState) TVMFreezeV2() (bool, error) {
 // Preserve read failures even if a contract catches the failed call.
 func (s *vmExecutionState) TVMResourceBalance(addr []byte, res byte, query tvm.ResourceQuery) (int64, error) {
 	var out int64
-	err := s.withStagedStake2(func(st *state.State) error {
+	err := s.withStagedStake(func(st *state.State) error {
 		a, err := st.Accounts.Get(addr)
 		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
 			return nil
@@ -95,7 +99,7 @@ func (s *vmExecutionState) TVMResourceBalance(addr []byte, res byte, query tvm.R
 // TVMChainParameter implements precompile 0x0100000b (ChainParameterEnum).
 func (s *vmExecutionState) TVMChainParameter(code int64) (int64, error) {
 	var out int64
-	err := s.withStagedStake2(func(st *state.State) error {
+	err := s.withStagedStake(func(st *state.State) error {
 		var err error
 		switch code {
 		case 1:
@@ -122,7 +126,7 @@ func (s *vmExecutionState) TVMChainParameter(code int64) (int64, error) {
 // TVMAvailableUnfreezeV2Size implements precompile 0x0100000c.
 func (s *vmExecutionState) TVMAvailableUnfreezeV2Size(addr []byte) (int64, error) {
 	var out int64
-	err := s.withStagedStake2(func(st *state.State) error {
+	err := s.withStagedStake(func(st *state.State) error {
 		a, err := st.Accounts.Get(addr)
 		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
 			return nil
@@ -149,7 +153,7 @@ func (s *vmExecutionState) TVMAvailableUnfreezeV2Size(addr []byte) (int64, error
 // TVMExpireUnfreezeBalanceV2 implements precompile 0x0100000e.
 func (s *vmExecutionState) TVMExpireUnfreezeBalanceV2(addr []byte, timeMs int64) (int64, error) {
 	var out int64
-	err := s.withStagedStake2(func(st *state.State) error {
+	err := s.withStagedStake(func(st *state.State) error {
 		a, err := st.Accounts.Get(addr)
 		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
 			return nil
@@ -197,7 +201,7 @@ func tvmAccountUsageAndRestore(st *state.State, a *core.Account, kind core.Resou
 // TVMDelegatableResource implements precompile 0x0100000f (FreezeV2Util.queryDelegatableResource).
 func (s *vmExecutionState) TVMDelegatableResource(addr []byte, res byte) (int64, error) {
 	var out int64
-	err := s.withStagedStake2(func(st *state.State) error {
+	err := s.withStagedStake(func(st *state.State) error {
 		a, err := st.Accounts.Get(addr)
 		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
 			return nil
@@ -231,7 +235,7 @@ func (s *vmExecutionState) TVMResourceV2(target, from []byte, res byte) (int64, 
 		return s.TVMResourceBalance(from, res, tvm.UnfreezableBalanceV2)
 	}
 	var out int64
-	err := s.withStagedStake2(func(st *state.State) error {
+	err := s.withStagedStake(func(st *state.State) error {
 		kind := core.ResourceCode(res)
 		if !validV2Resource(kind) {
 			return nil
@@ -260,7 +264,7 @@ func (s *vmExecutionState) TVMCheckUnDelegateResource(target []byte, amount int6
 	if amount <= 0 {
 		return 0, 0, 0, nil
 	}
-	err = s.withStagedStake2(func(st *state.State) error {
+	err = s.withStagedStake(func(st *state.State) error {
 		a, err := st.Accounts.Get(target)
 		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
 			return nil
@@ -294,7 +298,7 @@ func (s *vmExecutionState) TVMCheckUnDelegateResource(target []byte, amount int6
 
 // TVMResourceUsage implements precompile 0x01000012 (FreezeV2Util.queryFrozenBalanceUsage).
 func (s *vmExecutionState) TVMResourceUsage(addr []byte, res byte) (usageBalance, restoreSec int64, err error) {
-	err = s.withStagedStake2(func(st *state.State) error {
+	err = s.withStagedStake(func(st *state.State) error {
 		a, err := st.Accounts.Get(addr)
 		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
 			return nil
@@ -316,6 +320,9 @@ func (s *vmExecutionState) TVMResourceUsage(addr []byte, res byte) (usageBalance
 }
 
 func (s *vmExecutionState) TVMVoteEnabled() (bool, error) {
+	if s.config != nil {
+		return s.config.AllowTvmVote, nil
+	}
 	on, err := s.flag("ALLOW_TVM_VOTE", false)
 	if err != nil {
 		return false, s.failInput("vote activation", err)
@@ -357,11 +364,9 @@ func (s *vmExecutionState) TVMFreezeBalanceV2(addr []byte, amount int64, resourc
 	if err != nil {
 		return false, s.failInput("FREEZEBALANCEV2", err)
 	}
-	if active {
-		return false, s.failInput("FREEZEBALANCEV2", errors.New("new resource model unsupported"))
-	}
+
 	kind := core.ResourceCode(resource)
-	if !validV2Resource(kind) {
+	if !validV2Resource(kind) && !(active && kind == core.ResourceCode_TRON_POWER) {
 		return false, nil
 	}
 	a := s.load(addr)
@@ -372,17 +377,25 @@ func (s *vmExecutionState) TVMFreezeBalanceV2(addr []byte, amount int64, resourc
 	if a.balance.Lt(value) {
 		return false, nil
 	}
-	owner, err := s.st.Accounts.Get(addr)
+	owner, err := s.voteAccount(addr)
 	if err != nil {
-		return false, s.failInput("FREEZEBALANCEV2 owner", err)
+		return false, err
+	}
+	if owner == nil {
+		return false, nil
 	}
 	principal := frozenV2Amount(owner, kind)
 	delegated := delegatedOutV2(owner, kind)
-	if !bytes.Equal(owner.GetAddress(), addr) || principal < 0 || delegated < 0 || math.MaxInt64-principal < delegated || math.MaxInt64-principal-delegated-a.frozenV2[kind] < amount {
+	if !bytes.Equal(owner.GetAddress(), addr) || principal < 0 || delegated < 0 || math.MaxInt64-principal < delegated || math.MaxInt64-principal-delegated < amount {
 		return false, s.failInput("FREEZEBALANCEV2", errors.New("invalid resource principal"))
 	}
 	s.SubBalance(addr, value)
-	a.frozenV2[kind] += amount
+	if active {
+		initializeOldTronPower(owner)
+	}
+	old := weightV2(owner, kind)
+	addFrozenV2(owner, kind, amount)
+	s.stageResourceChange(owner, nil, nil, kind, weightV2(owner, kind)-old)
 	return true, nil
 }
 
@@ -398,27 +411,20 @@ func (s *vmExecutionState) TVMTotalVotes(addr []byte) (int64, error) {
 // VoteWitnessProcessor and TotalVoteCount must see the same TRON power,
 // including a successful FREEZEBALANCEV2 in an earlier frame of this tx.
 func (s *vmExecutionState) votePower(a *core.Account) (int64, error) {
-	power := tronPower(a)
-	if pending := s.dirty[string(a.Address)]; pending != nil {
-		power += pending.frozenV2[0] + pending.frozenV2[1]
-	}
-	v2, err := s.TVMFreezeV2()
-	if err != nil || !v2 {
-		return power, err
-	}
-	on, err := s.flag("ALLOW_NEW_RESOURCE_MODEL", false)
+	// VoteWitnessProcessor consults the dynamic store, whereas Stake 1.0
+	// cleanup uses the VM execution snapshot even when the two differ.
+	v2, err := s.supportUnfreezeDelay()
 	if err != nil {
-		return 0, s.failInput("TRON power", err)
+		return 0, err
 	}
-	if on {
-		switch a.GetOldTronPower() {
-		case -1:
-			power = 0
-		case 0: // Until migration all normal stake remains eligible.
-		default:
-			power = a.GetOldTronPower()
+	if v2 {
+		on, err := s.newResourceModel()
+		if err != nil {
+			return 0, err
 		}
-		power += a.GetTronPower().GetFrozenBalance() + frozenV2Amount(a, core.ResourceCode_TRON_POWER)
+		if on {
+			return allTronPower(a), nil
+		}
 	}
-	return power, nil
+	return tronPower(a), nil
 }

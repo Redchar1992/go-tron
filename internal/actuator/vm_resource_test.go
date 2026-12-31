@@ -2,7 +2,6 @@ package actuator
 
 import (
 	"encoding/binary"
-	"errors"
 	"math/big"
 	"testing"
 
@@ -148,9 +147,7 @@ func TestVMFreezeV2Session(t *testing.T) {
 	}
 }
 
-// The parent ignores CALL's success bit. A chain-disabled operation is
-// catchable, but missing support on an active chain must abort the block.
-func TestVMDeferredStakeInChildCall(t *testing.T) {
+func TestVMStakeInChildCall(t *testing.T) {
 	for _, tc := range []struct {
 		name, flag string
 		op         tvm.OpCode
@@ -179,15 +176,9 @@ func TestVMDeferredStakeInChildCall(t *testing.T) {
 				t.Fatal("parent did not catch disabled opcode")
 			}
 			must(st.Properties.PutInt64([]byte(tc.flag), 1))
-			before, err := st.Accounts.Get(payer)
-			must(err)
-			d.BuildSession()
-			_, err = Apply(st, triggerTx(t, payer, parent, nil), BlockContext{Number: 101, Timestamp: 303000, Version: 35})
-			after, readErr := st.Accounts.Get(payer)
-			d.Revoke()
-			must(readErr)
-			if !errors.Is(err, tvm.ErrStakingOpDeferred) || after.Balance != before.Balance {
-				t.Fatalf("active unimplemented opcode billed or swallowed: err=%v delta=%d", err, after.Balance-before.Balance)
+			r = applyInSession(t, st, d, triggerTx(t, payer, parent, nil), 101).Receipts[0]
+			if r.Reverted || r.Energy.EnergyUsageTotal >= 200000 {
+				t.Fatalf("native rejection should push zero, not fault child: %+v", r)
 			}
 		})
 	}

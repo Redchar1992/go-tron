@@ -1,5 +1,9 @@
 package tvm
 
+import "errors"
+
+var ErrSelfDestructLocked = errors.New("tvm: selfdestruct with locked resources")
+
 // SELFDESTRUCT is priced before the stack operand is consumed. The state
 // adapter owns eligibility, any side effects and finalization at tx end.
 type selfDestructState interface {
@@ -21,6 +25,11 @@ func opSelfDestruct(in *interpreter, sc *scope) error {
 	}
 	word, _ := sc.stack.pop()
 	if err := in.evm.state.(selfDestructState).TVMSelfDestruct(sc.contract.Self, wordToAddr(&word)); err != nil {
+		if errors.Is(err, ErrSelfDestructLocked) {
+			sc.reverted = true
+			sc.stop = true
+			return nil
+		}
 		return err
 	}
 	in.evm.internalNonce++ // suicide

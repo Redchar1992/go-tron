@@ -61,6 +61,7 @@ func (m *Manager) seedVMRoot(root *core.Block, snapshotID []byte) error {
 func (m *Manager) applyWithVMContext(tx *core.Transaction, blk actuator.BlockContext) (actuator.ApplyResult, error) {
 	blk.GenesisID = m.vmGenesisID
 	blk.IsGenesisWitness = m.isGenesisWitness
+	blk.BlackHoleAddress = m.blackHoleAddress
 	blk.EnforceBlockRevert = m.nileWarnVMMismatch
 	if m.checkpointAdmission && m.db.IsCheckpointView() {
 		// The native overlay is mainnet-only: checkpoint.Open/checkAnchor
@@ -81,6 +82,19 @@ func (m *Manager) applyWithVMContext(tx *core.Transaction, blk actuator.BlockCon
 // The genesis header does not encode its witnesses. Bind the configured
 // set before journal replay as well as on initial chain creation.
 func (m *Manager) bindGenesisWitnesses(cfg *genesis.Config) error {
+	m.blackHoleAddress = nil
+	if cfg != nil {
+		for _, asset := range cfg.Assets {
+			if asset.Name == "Blackhole" {
+				addr, err := address.FromBase58(asset.Address)
+				if err != nil {
+					return fmt.Errorf("genesis Blackhole: %w", err)
+				}
+				m.blackHoleAddress = addr.Bytes()
+				break
+			}
+		}
+	}
 	if cfg == nil || cfg.Witnesses == nil {
 		m.isGenesisWitness = nil
 		return nil

@@ -36,6 +36,7 @@ func (m *Manager) ConstantCall(from, to, data []byte, value int64, blockNum *int
 		Version:          hdr.GetVersion(),
 		GenesisID:        m.vmGenesisID,
 		IsGenesisWitness: m.isGenesisWitness,
+		BlackHoleAddress: m.blackHoleAddress,
 		AncestorID:       m.vmAncestors(hdr.GetNumber(), hdr.GetParentHash()),
 	}
 	return actuator.ConstantCall(m.state, blk, from, to, data, value)

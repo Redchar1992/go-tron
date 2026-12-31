@@ -2,7 +2,6 @@ package actuator
 
 import (
 	"bytes"
-	"fmt"
 
 	"github.com/holiman/uint256"
 	"google.golang.org/protobuf/proto"
@@ -12,10 +11,30 @@ import (
 	"github.com/Redchar1992/go-tron/internal/state"
 )
 
-type vmStake2Op struct {
-	contract *core.Transaction_Contract
-	owner    []byte
-	balDelta int64 // spendable balance credit already applied to vmAccount during TVM execution
+// Each journal entry is immutable. Replay in instruction order, before
+// flushing the final TVM balances, votes and account deletions.
+type vmStakeOp func(*state.State) error
+
+func (s *vmStateDB) stageResourceChange(owner, receiver *core.Account, dr *core.DelegatedResource, kind core.ResourceCode, delta int64) {
+	s.stakeOps = append(s.stakeOps, func(st *state.State) error {
+		if err := st.Accounts.Put(owner); err != nil {
+			return err
+		}
+		if receiver != nil {
+			if err := st.Accounts.Put(receiver); err != nil {
+				return err
+			}
+		}
+		if dr != nil {
+			if err := st.Delegated.Put(dr); err != nil {
+				return err
+			}
+		}
+		if delta == 0 {
+			return nil
+		}
+		return addResourceWeight(st.Properties, kind, delta)
+	})
 }
 
 func buildStake2Contract(typ core.Transaction_Contract_ContractType, msg proto.Message) (*core.Transaction_Contract, error) {
@@ -26,91 +45,31 @@ func buildStake2Contract(typ core.Transaction_Contract_ContractType, msg proto.M
 	return &core.Transaction_Contract{Type: typ, Parameter: p}, nil
 }
 
-func applyVMStake2Op(st *state.State, op vmStake2Op) error {
-	act, ok := registry[op.contract.GetType()]
-	if !ok {
-		return fmt.Errorf("unknown stake2 contract type %v", op.contract.GetType())
-	}
-	ctx := &Context{State: st, Contract: op.contract, fromVM: true}
-	if err := act.Execute(ctx); err != nil {
-		return err
-	}
-	if op.balDelta != 0 {
-		acct, err := st.Accounts.Get(op.owner)
-		if err != nil {
-			return err
-		}
-		acct.Balance -= op.balDelta
-		if err := st.Accounts.Put(acct); err != nil {
+func (s *vmStateDB) replayStagedStake() error {
+	for _, apply := range s.stakeOps {
+		if err := apply(s.st); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *vmExecutionState) hasPendingStake2() bool {
-	if len(s.stake2Ops) > 0 {
-		return true
-	}
-	for _, a := range s.dirty {
-		if a.frozenV2 != [2]int64{} {
-			return true
-		}
-	}
-	return false
-}
-
-// replayStagedStake2 replays pending TVM frozenV2 and stake2Ops into the
-// caller's open scratch revoking session.
-func (s *vmExecutionState) replayStagedStake2() error {
-	for k, a := range s.dirty {
-		if a.frozenV2 == [2]int64{} {
-			continue
-		}
-		addr := []byte(k)
-		acct, err := s.st.Accounts.Get(addr)
-		if err != nil {
-			continue
-		}
-		for i, amt := range a.frozenV2 {
-			if amt == 0 {
-				continue
-			}
-			kind := core.ResourceCode(i)
-			old := weightV2(acct, kind)
-			addFrozenV2(acct, kind, amt)
-			if err := addResourceWeight(s.st.Properties, kind, weightV2(acct, kind)-old); err != nil {
-				return err
-			}
-		}
-		if err := s.st.Accounts.Put(acct); err != nil {
-			return err
-		}
-	}
-	for _, prev := range s.stake2Ops {
-		if err := applyVMStake2Op(s.st, prev); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// withStagedStake2 runs fn against a view of s.st that reflects any prior
-// staged TVM frozenV2 / stake2Ops in this transaction without mutating s.st.
-func (s *vmExecutionState) withStagedStake2(fn func(*state.State) error) error {
-	if !s.hasPendingStake2() {
+// withStagedStake runs fn against a view of s.st that reflects any prior
+// staged TVM stake operations in this transaction without mutating s.st.
+func (s *vmExecutionState) withStagedStake(fn func(*state.State) error) error {
+	if len(s.stakeOps) == 0 {
 		return fn(s.st)
 	}
 	s.st.DB.BuildSession()
 	defer s.st.DB.Revoke()
-	if err := s.replayStagedStake2(); err != nil {
+	if err := s.replayStagedStake(); err != nil {
 		return err
 	}
 	return fn(s.st)
 }
 
 // stageStake2Op validates and simulates a TVM Stake 2.0 operation inside a temporary
-// revoking DB session that includes any prior staged frozenV2 / stake2Ops in this tx.
+// revoking DB session that includes any prior staged stake operations in this tx.
 // On validation failure it returns (false, 0, nil) matching java-tron TVM push(0) semantics.
 func (s *vmExecutionState) stageStake2Op(owner []byte, contract *core.Transaction_Contract) (bool, int64, error) {
 	if s.provider != nil {
@@ -123,7 +82,7 @@ func (s *vmExecutionState) stageStake2Op(owner []byte, contract *core.Transactio
 	s.st.DB.BuildSession()
 	defer s.st.DB.Revoke()
 
-	if err := s.replayStagedStake2(); err != nil {
+	if err := s.replayStagedStake(); err != nil {
 		return false, 0, err
 	}
 
@@ -148,25 +107,81 @@ func (s *vmExecutionState) stageStake2Op(owner []byte, contract *core.Transactio
 	if balDelta > 0 {
 		s.AddBalance(owner, uint256.NewInt(uint64(balDelta)))
 	}
-	s.stake2Ops = append(s.stake2Ops, vmStake2Op{
-		contract: contract,
-		owner:    bytes.Clone(owner),
-		balDelta: balDelta,
+	s.stakeOps = append(s.stakeOps, func(st *state.State) error {
+		if err := act.Execute(&Context{State: st, Contract: contract, fromVM: true}); err != nil {
+			return err
+		}
+		if balDelta == 0 {
+			return nil
+		}
+		acct, err := st.Accounts.Get(owner)
+		if err != nil {
+			return err
+		}
+		acct.Balance -= balDelta
+		return st.Accounts.Put(acct)
 	})
 	return true, balDelta, nil
 }
 
 func (s *vmExecutionState) TVMUnfreezeBalanceV2(owner []byte, amount int64, resource byte) (bool, error) {
-	c, err := buildStake2Contract(core.Transaction_Contract_UnfreezeBalanceV2Contract, &core.UnfreezeBalanceV2Contract{
-		OwnerAddress:    bytes.Clone(owner),
-		UnfreezeBalance: amount,
-		Resource:        core.ResourceCode(resource),
-	})
+	kind := core.ResourceCode(resource)
+	model, err := s.newResourceModel()
 	if err != nil {
 		return false, err
 	}
-	ok, _, err := s.stageStake2Op(owner, c)
-	return ok, err
+	if amount <= 0 || (!validV2Resource(kind) && !(model && kind == core.ResourceCode_TRON_POWER)) {
+		return false, nil
+	}
+	a, err := s.voteAccount(owner)
+	if err != nil || a == nil || frozenV2Amount(a, kind) < amount {
+		return false, err
+	}
+	now, err := s.st.Properties.LatestBlockHeaderTimestamp()
+	if err != nil {
+		return false, s.failInput("UNFREEZEBALANCEV2", err)
+	}
+	days, err := s.st.Properties.UnfreezeDelayDays()
+	if err != nil {
+		return false, s.failInput("UNFREEZEBALANCEV2", err)
+	}
+	if days <= 0 || unfreezingV2Count(a, now) >= unfreezeMaxTimes {
+		return false, nil
+	}
+	v, err := s.settleVotes(a)
+	if err != nil {
+		return false, s.failInput("UNFREEZEBALANCEV2 rewards", err)
+	}
+	if model {
+		initializeOldTronPower(a)
+	}
+	before := a.Balance
+	sweepMaturedUnfrozenV2(a, now)
+	credit := a.Balance - before
+	a.Balance = before
+	a.UnfrozenV2 = append(a.UnfrozenV2, &core.Account_UnFreezeV2{Type: kind, UnfreezeAmount: amount, UnfreezeExpireTime: now + days*frozenPeriodMs})
+	old := weightV2(a, kind)
+	addFrozenV2(a, kind, -amount)
+	vote, err := s.TVMVoteEnabled()
+	if err != nil {
+		return false, err
+	}
+	if vote {
+		if next, changed := votesAfterUnfreezeV2(a, kind, model); changed {
+			if err := s.replaceVotes(a, &v, next); err != nil {
+				return false, err
+			}
+		}
+	}
+	if model {
+		a.OldTronPower = -1
+	}
+	s.load(owner).voting = &v
+	if credit > 0 {
+		s.AddBalance(owner, uint256.NewInt(uint64(credit)))
+	}
+	s.stageResourceChange(a, nil, nil, kind, weightV2(a, kind)-old)
+	return true, nil
 }
 
 func (s *vmExecutionState) TVMCancelAllUnfreezeV2(owner []byte) (bool, error) {

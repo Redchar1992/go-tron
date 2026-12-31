@@ -296,6 +296,9 @@ func (a vmActuator) Execute(ctx *Context) error {
 			return err
 		}
 	}
+	if err := world.configureOptimizations(&cfg); err != nil {
+		return err
+	}
 	evm := tvm.NewEVM(world, blockCtx, cfg)
 	evm.SetRootTxID(ctx.TxID)
 	params, err := ctx.State.Properties.DynamicEnergy()
@@ -440,7 +443,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	if err := sdb.Flush(); err != nil {
 		return fmt.Errorf("actuator: vm state flush: %w", err)
 	}
-	if !rollbackState && deployedMetadata != nil {
+	if !rollbackState && deployedMetadata != nil && !sdb.load(contractAddr).destroyChild {
 		deployedMetadata.OriginAddress = append([]byte(nil), owner...)
 		deployedMetadata.ContractAddress = append([]byte(nil), contractAddr...)
 		deployedMetadata.Bytecode = append([]byte(nil), code...)

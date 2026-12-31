@@ -207,14 +207,10 @@ func buildTable() {
 	gate(CALLTOKENID, transferTrc10)
 
 	// Match the proposal gates and stack arities in OperationRegistry.
-	// Keep the remaining unsupported operations on the deferred path.
-	regStaking := func(op OpCode, pop, push int, fn func(VMConfig) bool) {
-		t[op] = &operation{exec: opStakingDeferred, gas: constGas(gasZero), pop: pop, push: push, enabled: fn}
-	}
 	tvmFreeze := func(c VMConfig) bool { return c.AllowTvmFreeze }
-	regStaking(FREEZE, 3, 1, tvmFreeze)
-	regStaking(UNFREEZE, 2, 1, tvmFreeze)
-	regStaking(FREEZEEXPIRETIME, 2, 1, tvmFreeze)
+	t[FREEZE] = &operation{exec: opFreeze, gas: gasFreeze, pop: 3, push: 1, enabled: tvmFreeze}
+	t[UNFREEZE] = &operation{exec: opUnfreeze, gas: constGas(20000), pop: 2, push: 1, enabled: tvmFreeze}
+	t[FREEZEEXPIRETIME] = &operation{exec: opFreezeExpireTime, gas: constGas(50), pop: 2, push: 1, enabled: tvmFreeze}
 	tvmVote := func(c VMConfig) bool { return c.AllowTvmVote }
 	t[VOTEWITNESS] = &operation{exec: opVoteWitness, gas: gasVoteWitness, pop: 4, push: 1, enabled: tvmVote}
 	t[WITHDRAWREWARD] = &operation{exec: opWithdrawReward, gas: constGas(20000), pop: 0, push: 1, enabled: tvmVote}
@@ -628,7 +624,10 @@ func opMcopy(_ *interpreter, sc *scope) error {
 
 func opSload(in *interpreter, sc *scope) error {
 	slot := sc.stack.peek(0)
-	v, _ := in.evm.state.GetStorage(sc.contract.Self, slot.Bytes32())
+	v, _, err := readStorage(in, sc.contract.Self, slot.Bytes32())
+	if err != nil {
+		return err
+	}
 	slot.SetBytes(v[:])
 	return nil
 }

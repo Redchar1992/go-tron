@@ -370,6 +370,8 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 			name == "ALLOW_STRICT_ECDSA_VALIDATION" || name == "CLOSE_EXCHANGE" ||
 			name == "ALLOW_HARDEN_EXCHANGE_CALCULATION" ||
 			name == "ALLOW_HARDEN_RESOURCE_CALCULATION" ||
+			name == "ALLOW_OPTIMIZE_TVM_STORAGE" || name == "ALLOW_OPTIMIZE_TVM_STORAGE_KEY" ||
+			name == "ALLOW_TVM_VOTE_POWER_OPTIMIZATION" ||
 			name == "ALLOW_TVM_RESOURCE_OPTIMIZATION") && errors.Is(e, db.ErrNotFound) {
 			return nil, e
 		}
@@ -429,6 +431,15 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		case "vo":
 			return s.raw("votes", key)
 		}
+	case "sr":
+		if len(key) != 32 && len(key) != 48 {
+			return nil, errors.New("invalid physical storage key")
+		}
+		v, e := s.raw("storage-row", key)
+		if e == nil && len(v) != 32 {
+			return nil, errors.New("invalid storage word width")
+		}
+		return v, e
 	case "s":
 		if len(key) != 53 {
 			return nil, errors.New("invalid logical storage key")

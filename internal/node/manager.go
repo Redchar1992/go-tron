@@ -67,6 +67,7 @@ type Manager struct {
 	state              *state.State
 	khaos              *khaos.KhaosDB
 	vmGenesisID        [block.HashLen]byte // block zero survives Khaos pruning; never the current head
+	blackHoleAddress   []byte
 	isGenesisWitness   func([]byte) bool   // immutable withdrawal exclusions, independent of active SRs
 	vmSnapshotID       [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
 	lowestRetained     int64               // proven lower bound for continuous canonical block reads
