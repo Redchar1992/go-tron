@@ -2,7 +2,9 @@ package actuator
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/Redchar1992/go-tron/internal/db"
@@ -282,7 +284,7 @@ func (*suicideCheckpoint) CheckpointView() {}
 func TestSelfDestructSignedCheckpointBalance(t *testing.T) {
 	st := state.New(db.NewDatabase(&suicideCheckpoint{db.NewMemKV()}))
 	owner, hole, other := addr21(91), addr21(92), addr21(93)
-	for key, value := range map[string]int64{"ALLOW_TVM_SELFDESTRUCT_RESTRICTION": 0, "ALLOW_TVM_FREEZE": 0, "ALLOW_TVM_VOTE": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_TVM_TRANSFER_TRC10": 1} {
+	for key, value := range map[string]int64{"ALLOW_HIGHER_LIMIT_FOR_MAX_CPU_TIME_OF_ONE_TX": 1, "ALLOW_TVM_SELFDESTRUCT_RESTRICTION": 0, "ALLOW_TVM_FREEZE": 0, "ALLOW_TVM_VOTE": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_TVM_TRANSFER_TRC10": 1} {
 		checkVMError(t, st.Properties.PutInt64([]byte(key), value))
 	}
 	for addr, bal := range map[string]int64{string(owner): 15, string(hole): -20, string(other): -20} {
@@ -293,6 +295,19 @@ func TestSelfDestructSignedCheckpointBalance(t *testing.T) {
 	if _, err := w.TVMSelfDestruct(owner, owner); err != nil {
 		t.Fatal(err)
 	}
+	// Read the working balance before Flush. DataWord(long) zero-extends
+	// the low eight bytes even for a negative Java long.
+	code := append(vmPushBytes(hole[1:]), byte(tvm.BALANCE), 0x60, 0, 0x52, 0x60, 32, 0x60, 0, 0xf3)
+	r := tvm.NewEVM(w, tvm.BlockContext{}, tvm.LatestVMConfig()).Execute(&tvm.Contract{Self: other, Code: code}, nil, 10000)
+	want := make([]byte, 32)
+	binary.BigEndian.PutUint64(want[24:], ^uint64(4))
+	if r.Err != nil || !bytes.Equal(r.Return, want) {
+		t.Fatalf("BALANCE after self-destruction = %x, %v, want %x", r.Return, r.Err, want)
+	}
+	self, err := w.TVMSelfBalance(hole, 0)
+	if err != nil || self.Bytes32() != [32]byte(want) {
+		t.Fatalf("SELFBALANCE = %v, %v", self, err)
+	}
 	if w.load(other).balanceErr == nil {
 		t.Fatal("negative non-Blackhole balance accepted")
 	}
@@ -300,5 +315,67 @@ func TestSelfDestructSignedCheckpointBalance(t *testing.T) {
 	a, err := st.Accounts.Get(hole)
 	if err != nil || a.Balance != -5 {
 		t.Fatal(a, err)
+	}
+}
+
+func TestBlackholeCreditsCrossZero(t *testing.T) {
+	hole, first, second := addr21(81), addr21(82), addr21(83)
+	st, _ := newState(t, hole, math.MinInt64)
+	checkVMError(t, st.Properties.PutInt64([]byte("ALLOW_TVM_TRANSFER_TRC10"), 1))
+	checkVMError(t, st.Accounts.Put(&core.Account{Address: first, Balance: math.MaxInt64, Type: core.AccountType_Contract}))
+	checkVMError(t, st.Accounts.Put(&core.Account{Address: second, Balance: 6, Type: core.AccountType_Contract}))
+	checkVMError(t, st.Contracts.PutCode(second, []byte{byte(tvm.STOP)}))
+	w := voteWorld(st)
+	w.ctx.Block.BlackHoleAddress = hole
+	if _, _, err := ConstantCall(st, w.ctx.Block, hole, second, nil, 1); !errors.Is(err, ErrInsufficientBalance) {
+		t.Fatalf("negative Blackhole funding a call: %v", err)
+	}
+	if _, err := w.TVMSelfDestruct(first, first); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.GetBalance(hole); !got.IsUint64() || got.Uint64() != math.MaxUint64 || !w.TVMSpendableBalance(hole).IsZero() {
+		t.Fatalf("expected observable -1 and no spendable balance, got %v", got)
+	}
+	if _, err := w.TVMSelfDestruct(second, second); err != nil {
+		t.Fatal(err)
+	}
+	checkVMError(t, w.Flush())
+	got, err := st.Accounts.Get(hole)
+	if err != nil || got.Balance != 5 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestBlackholeTokenSweepAfterRevertedChild(t *testing.T) {
+	owner, hole, child := addr21(61), addr21(62), addr21(63)
+	st, _ := newState(t, owner, 0)
+	checkVMError(t, st.Properties.PutInt64([]byte("ALLOW_TVM_TRANSFER_TRC10"), 1))
+	checkVMError(t, st.Accounts.Put(&core.Account{Address: owner, Type: core.AccountType_Contract, AssetV2: map[string]int64{"1000001": 9}}))
+	checkVMError(t, st.Accounts.Put(&core.Account{Address: hole}))
+	checkVMError(t, st.Contracts.PutCode(child, []byte{0x60, 0, 0x60, 0, 0xfd}))
+	w := voteWorld(st)
+	w.ctx.Block.BlackHoleAddress = hole
+	if n, err := w.TVMTokenBalance(hole, 1000001); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	// CALL a reverting child, then ADDRESS SELFDESTRUCT in the parent.
+	code := bytes.Repeat([]byte{0x60, 0}, 5)
+	code = append(code, vmPushBytes(child[1:])...)
+	code = append(code, 0x61, 0x80, 0, byte(tvm.CALL), byte(tvm.POP), byte(tvm.ADDRESS), byte(tvm.SELFDESTRUCT))
+	evm := tvm.NewEVM(w, tvm.BlockContext{}, tvm.LatestVMConfig())
+	reverted := false
+	evm.SetBaseEnergyTracer(func(depth, pc int, op tvm.OpCode, _ uint64) {
+		if depth == 1 && op == tvm.REVERT {
+			reverted = true
+		}
+	})
+	r := evm.Execute(&tvm.Contract{Self: owner, Code: code}, nil, 100000)
+	if r.Err != nil || !reverted {
+		t.Fatalf("child REVERT=%t, execution=%+v", reverted, r)
+	}
+	checkVMError(t, w.Flush())
+	got, err := st.Accounts.Get(hole)
+	if err != nil || got.AssetV2["1000001"] != 9 {
+		t.Fatal(got, err)
 	}
 }

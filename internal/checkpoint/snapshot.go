@@ -365,7 +365,8 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		// New proposal rows may also be provably absent in an older snapshot
 		// and default to zero (DynamicPropertiesStore). Uncaptured read-set
 		// points still fail.
-		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || name == "FORK_VERSION_27" || name == "FORK_VERSION_37" || name == "FORK_VERSION_38" ||
+		forkVotes := bytes.HasPrefix(key, []byte("FORK_VERSION_"))
+		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || forkVotes || name == "VERSION_NUMBER" ||
 			name == "ALLOW_TVM_OSAKA" || name == "ALLOW_TVM_SELFDESTRUCT_RESTRICTION" ||
 			name == "ALLOW_STRICT_ECDSA_VALIDATION" || name == "CLOSE_EXCHANGE" ||
 			name == "ALLOW_HARDEN_EXCHANGE_CALCULATION" ||
@@ -377,6 +378,14 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		}
 		if e != nil {
 			return nil, fmt.Errorf("required historical property %s: %v", name, e)
+		}
+		if forkVotes {
+			// Malformed inputs must fault the snapshot, not certify a
+			// reproducible permission rejection from a corrupt source.
+			if len(b) > 1024 {
+				return nil, fmt.Errorf("oversized native %s", name)
+			}
+			return b, nil
 		}
 		if name == "BLOCK_FILLED_SLOTS" {
 			if len(b) != 128 || len(bytes.Trim(b, "01")) != 0 {
@@ -393,19 +402,12 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 			if len(b) == 8 && binary.BigEndian.Uint64(b) > 1 {
 				return nil, fmt.Errorf("invalid boolean property %s", name)
 			}
-		case "FORK_VERSION_27", "FORK_VERSION_37", "FORK_VERSION_38":
-			// Malformed inputs must fault the snapshot, not certify a
-			// reproducible permission rejection from a corrupt source.
-			if len(b) > 1024 {
-				return nil, fmt.Errorf("oversized native %s", name)
-			}
-			return b, nil
 		case "ACTIVE_DEFAULT_OPERATIONS":
 			if len(b) != 32 {
 				return nil, errors.New("invalid native ACTIVE_DEFAULT_OPERATIONS")
 			}
 			return b, nil
-		case "state_flag", "BLOCK_FILLED_SLOTS_INDEX", "TOTAL_SIGN_NUM":
+		case "state_flag", "BLOCK_FILLED_SLOTS_INDEX", "TOTAL_SIGN_NUM", "VERSION_NUMBER":
 			// DynamicPropertiesStore saves these as a signed Java int, not a long.
 			if len(b) != 4 {
 				return nil, fmt.Errorf("property %s is not a 4-byte int", name)

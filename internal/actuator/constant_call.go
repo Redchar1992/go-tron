@@ -97,7 +97,7 @@ func ConstantCall(st *state.State, blk BlockContext, from, to, data []byte, call
 				return nil, false, err
 			}
 		}
-		if sdb.GetBalance(fromAddr).Lt(val) {
+		if sdb.TVMSpendableBalance(fromAddr).Lt(val) {
 			return nil, false, ErrInsufficientBalance
 		}
 		sdb.SubBalance(fromAddr, val)

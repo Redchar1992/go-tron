@@ -57,7 +57,7 @@ func (s *vmExecutionState) TVMFreezeBalance(owner, to []byte, amount int64, kind
 		return false, err
 	}
 	value := uint256.NewInt(uint64(amount))
-	if a == nil || len(a.Frozen) > 1 || s.GetBalance(owner).Lt(value) {
+	if a == nil || len(a.Frozen) > 1 || s.TVMSpendableBalance(owner).Lt(value) {
 		return false, nil
 	}
 	now, err := s.st.Properties.LatestBlockHeaderTimestamp()

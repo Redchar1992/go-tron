@@ -374,7 +374,7 @@ func (s *vmExecutionState) TVMFreezeBalanceV2(addr []byte, amount int64, resourc
 		return false, s.failInput("FREEZEBALANCEV2", a.balanceErr)
 	}
 	value := uint256.NewInt(uint64(amount))
-	if a.balance.Lt(value) {
+	if s.TVMSpendableBalance(addr).Lt(value) {
 		return false, nil
 	}
 	owner, err := s.voteAccount(addr)

@@ -191,7 +191,7 @@ func (s *vmExecutionState) TVMWithdrawReward(addr []byte, nowMS int64) (int64, e
 	if payout > 0 {
 		// An overflowing native credit rejects the entire operation,
 		// including any settlement it would have made.
-		if !a.balance.IsUint64() || a.balance.Uint64() > uint64(math.MaxInt64-payout) {
+		if balance := a.balanceWord(); !balance.IsUint64() || balance.Uint64() > uint64(math.MaxInt64-payout) {
 			return 0, nil
 		}
 		s.AddBalance(addr, uint256.NewInt(uint64(payout)))

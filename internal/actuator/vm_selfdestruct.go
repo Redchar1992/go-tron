@@ -90,17 +90,14 @@ func (s *vmExecutionState) TVMSelfDestruct(owner, beneficiary []byte) (int64, er
 		beneficiary = s.ctx.Block.BlackHoleAddress
 	}
 	if !self || (destroy && transferTokens) {
-		bal := a.balance
+		bal := s.TVMSpendableBalance(owner)
 		if !bal.IsZero() {
 			b := s.load(beneficiary)
 			if b.balanceErr != nil {
 				return 0, s.failInput("SELFDESTRUCT beneficiary", b.balanceErr)
 			}
-			b.balance.Add(&b.balance, &bal)
-			b.balDirty = true
-			b.exists = true
-			a.balance.Clear()
-			a.balDirty = true
+			s.AddBalance(beneficiary, bal)
+			s.SubBalance(owner, bal)
 		} else if !self {
 			solidity059, err := s.flag("ALLOW_TVM_SOLIDITY_059", false)
 			if err != nil {
@@ -126,9 +123,8 @@ func (s *vmExecutionState) TVMSelfDestruct(owner, beneficiary []byte) (int64, er
 			}
 		}
 	} else if destroy {
-		if !a.balance.IsZero() {
-			a.balance.Clear()
-			a.balDirty = true
+		if bal := s.TVMSpendableBalance(owner); !bal.IsZero() {
+			s.SubBalance(owner, bal)
 		}
 	}
 

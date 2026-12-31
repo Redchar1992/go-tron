@@ -128,12 +128,8 @@ func (a *vmAccount) clone() *vmAccount {
 	if a.code != nil {
 		c.code = append([]byte(nil), a.code...)
 	}
-	if len(a.tokens) > 0 {
-		c.tokens = make(map[string]int64, len(a.tokens))
-		for k, v := range a.tokens {
-			c.tokens[k] = v
-		}
-	}
+	// A loaded, empty map must remain writable after a child reverts.
+	c.tokens = maps.Clone(a.tokens)
 	c.sources = maps.Clone(a.sources)
 	c.legacyOwners = maps.Clone(a.legacyOwners)
 	c.migrateLegacy = a.migrateLegacy
@@ -230,9 +226,27 @@ func (s *vmStateDB) CreateAccount(addr []byte) {
 	a.balDirty = true // ensure a record is materialized on Flush
 }
 
+// DataWord(long) zero-extends the low 64 bits of the signed Java balance.
+func (a *vmAccount) balanceWord() *uint256.Int {
+	if a.signedBase != 0 {
+		return uint256.NewInt(uint64(a.signedBase) + a.balance.Uint64())
+	}
+	return a.balance.Clone()
+}
+
+// A negative Blackhole balance is observable by bytecode but cannot fund a transfer.
+func (s *vmStateDB) TVMSpendableBalance(addr []byte) *uint256.Int {
+	a := s.load(addr)
+	word := a.balanceWord()
+	if a.signedBase != 0 && int64(word.Uint64()) < 0 {
+		word.Clear()
+	}
+	return word
+}
+
 // GetBalance returns a copy of the account balance (zero if absent).
 func (s *vmStateDB) GetBalance(addr []byte) *uint256.Int {
-	return s.load(addr).balance.Clone()
+	return s.load(addr).balanceWord()
 }
 
 // Read the working balance after value transfer, not the original row.
@@ -242,7 +256,7 @@ func (s *vmExecutionState) TVMSelfBalance(addr []byte, pc int) (*uint256.Int, er
 	if a.balanceErr != nil {
 		return nil, s.failInput(fmt.Sprintf("SELFBALANCE pc=%d account=%x", pc, addr), a.balanceErr)
 	}
-	return a.balance.Clone(), nil
+	return a.balanceWord(), nil
 }
 
 // AddBalance credits amount to addr.
@@ -769,10 +783,13 @@ func (s *vmStateDB) flushDirty() error {
 				}
 			}
 			if a.balDirty {
-				if !a.balance.IsUint64() || a.balance.Uint64() > math.MaxInt64 {
+				// The delta can exceed MaxInt64 when the opening balance was
+				// negative. Unsigned subtraction also handles MinInt64.
+				maxCredit := uint64(math.MaxInt64) - uint64(a.signedBase)
+				if !a.balance.IsUint64() || a.balance.Uint64() > maxCredit {
 					return fmt.Errorf("actuator: flush balance out of int64 range for %x: %s", addr, a.balance.Dec())
 				}
-				acct.Balance = a.signedBase + int64(a.balance.Uint64())
+				acct.Balance = int64(a.balanceWord().Uint64())
 			}
 			if err := s.st.Accounts.Put(acct); err != nil {
 				return err

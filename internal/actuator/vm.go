@@ -188,7 +188,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 			}
 		}
 	}
-	pricing := resource.EnergyBudget{Fixed: fixed, SamePayer: samePayer, Balance: int64(sdb.GetBalance(owner).Uint64()),
+	pricing := resource.EnergyBudget{Fixed: fixed, SamePayer: samePayer, Balance: int64(sdb.TVMSpendableBalance(owner).Uint64()),
 		CallValue: callValue, FeeLimit: ctx.Tx.GetRawData().GetFeeLimit(), Price: energyFee,
 		CallerLeft: callerEnergy, CallerGlobal: callerGlobal, CallerFrozenSun: callerStake.FrozenBalanceForEnergy,
 		OriginLeft: originEnergy, Percent: consumeUserPercent, RawOriginLimit: originEnergyLimit}
@@ -266,7 +266,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 		sdb.CreateAccount(contractAddr)
 	}
 	if callValue > 0 {
-		ownerBal := sdb.GetBalance(owner)
+		ownerBal := sdb.TVMSpendableBalance(owner)
 		if ownerBal.Lt(value) {
 			return fmt.Errorf("actuator: %w: callValue %d exceeds balance %s", ErrInsufficientBalance, callValue, ownerBal)
 		}
@@ -434,7 +434,7 @@ func (a vmActuator) Execute(ctx *Context) error {
 	bill.EnergyPenaltyTotal = int64(res.EnergyPenalty)
 	if bill.EnergyFee > 0 {
 		fee := uint256.NewInt(uint64(bill.EnergyFee))
-		if cur := sdb.GetBalance(owner); cur.Lt(fee) {
+		if cur := sdb.TVMSpendableBalance(owner); cur.Lt(fee) {
 			sdb.SubBalance(owner, cur)
 		} else {
 			sdb.SubBalance(owner, fee)

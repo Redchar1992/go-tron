@@ -20,9 +20,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/block"
 	"github.com/Redchar1992/go-tron/internal/checkpoint"
 	"github.com/Redchar1992/go-tron/internal/crypto"
+	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
 )
@@ -289,6 +291,44 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	// A complete, empty native transaction table is different from missing input.
 	s["trans"] = map[string][]byte{}
 	s.add("recent-transaction", n64(child.Number)[6:], []byte(fmt.Sprintf(`{"num":%d,"transactionIds":[]}`, child.Number-65536)))
+	t.Run("checkpoint self-beneficiary destruction", func(t *testing.T) {
+		hole, err := address.FromBase58("TLsV52sRDL79HXGGm9yzwKibb6BeruhUzy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stores := maps.Clone(s)
+		for _, table := range []string{"properties", "account", "code"} {
+			stores[table] = maps.Clone(s[table])
+		}
+		for k, v := range map[string]int64{"ALLOW_TVM_SELFDESTRUCT_RESTRICTION": 0, "ALLOW_TVM_TRANSFER_TRC10": 1, "ALLOW_TVM_FREEZE": 0, "ALLOW_TVM_VOTE": 0} {
+			stores.add("properties", []byte(k), n64(v))
+		}
+		stores.add("account", hole.Bytes(), enc(t, &core.Account{Address: hole.Bytes(), Balance: -100}))
+		stores.add("account", c, enc(t, &core.Account{Address: c, Type: core.AccountType_Contract, Balance: 42}))
+		stores.add("code", c, []byte{0x30, 0xff}) // ADDRESS SELFDESTRUCT
+		dir := t.TempDir()
+		saveStores(t, dir, stores)
+		src, err := checkpoint.Open(dir, checkpoint.Anchor{Number: p.Number, ID: p.BlockID, Timestamp: p.Timestamp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer src.Close()
+		overlay := &checkpointOverlay{Snapshot: src, read: map[string]bool{}, writes: map[string]db.Mutation{}}
+		m := NewManager(db.NewDatabase(overlay), 0)
+		m.checkpointAdmission = true
+		if err := m.khaos.Start(pb); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.PushBlock(cb); err != nil {
+			t.Fatal(err)
+		}
+		if got := bal(t, m, hole.Bytes()); got != -58 || src.Fault() != nil {
+			t.Fatalf("Blackhole balance=%d, checkpoint fault=%v", got, src.Fault())
+		}
+		if _, err := m.state.Accounts.Get(c); !errors.Is(err, db.ErrNotFound) {
+			t.Fatalf("contract survived: %v", err)
+		}
+	})
 	t.Run("missing native trans table is not evidence of absence", func(t *testing.T) {
 		cut := nativeStores{}
 		for k, v := range s {
@@ -347,6 +387,7 @@ func TestMainnetContractBlockCheckpointStrictPath(t *testing.T) {
 	saveStores(t, realParentDir, realParent)
 	storeAnchor(t, s, cb)
 	finishSettlementControl(t, s, cb, wit, declared)
+	s.add("properties", []byte("FORK_VERSION_37"), []byte{1}) // first vote from the sole active producer
 	historyControl(t, s, true, pid)
 	s.add("properties", []byte("state_flag"), []byte{0, 0, 0, 0}) // the child is not a maintenance block
 	seedFeeControl(s, 73+2*wireUnits[1]+6600, 41+2*wireUnits[1], 29)

@@ -59,6 +59,13 @@ func (m *Manager) seedVMRoot(root *core.Block, snapshotID []byte) error {
 // Both the pending simulation and the canonical session take identity from
 // the Manager, not from caller-supplied transaction or block context fields.
 func (m *Manager) applyWithVMContext(tx *core.Transaction, blk actuator.BlockContext) (actuator.ApplyResult, error) {
+	if err := m.bindVMIdentity(&blk); err != nil {
+		return actuator.ApplyResult{}, err
+	}
+	return actuator.Apply(m.state, tx, blk)
+}
+
+func (m *Manager) bindVMIdentity(blk *actuator.BlockContext) error {
 	blk.GenesisID = m.vmGenesisID
 	blk.IsGenesisWitness = m.isGenesisWitness
 	blk.BlackHoleAddress = m.blackHoleAddress
@@ -69,14 +76,32 @@ func (m *Manager) applyWithVMContext(tx *core.Transaction, blk actuator.BlockCon
 		// This is not a fallback for unbound StartAt or diagnostic providers.
 		id, err := hex.DecodeString(checkpoint.MainnetGenesis)
 		if err != nil || len(id) != block.HashLen {
-			return actuator.ApplyResult{}, errors.New("invalid native genesis pin")
+			return errors.New("invalid native genesis pin")
 		}
 		if blk.GenesisID != [block.HashLen]byte{} && !bytes.Equal(blk.GenesisID[:], id) {
-			return actuator.ApplyResult{}, errors.New("native checkpoint conflicts with local genesis")
+			return errors.New("native checkpoint conflicts with local genesis")
 		}
 		blk.GenesisID = [block.HashLen]byte(id)
 	}
-	return actuator.Apply(m.state, tx, blk)
+	// A native snapshot may be reopened without the genesis allocations.
+	// Only a verified block-zero ID can supply a missing network default.
+	if len(blk.BlackHoleAddress) == 0 {
+		var encoded string
+		switch hex.EncodeToString(blk.GenesisID[:]) {
+		case checkpoint.MainnetGenesis:
+			encoded = "TLsV52sRDL79HXGGm9yzwKibb6BeruhUzy"
+		case checkpoint.NileGenesis:
+			encoded = "TDPJULRzVtzVjnBmZvfaTcTNQ2tsVi6XxQ"
+		default:
+			return nil
+		}
+		addr, err := address.FromBase58(encoded)
+		if err != nil {
+			return fmt.Errorf("genesis Blackhole: %w", err)
+		}
+		blk.BlackHoleAddress = addr.Bytes()
+	}
+	return nil
 }
 
 // The genesis header does not encode its witnesses. Bind the configured
