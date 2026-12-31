@@ -14,8 +14,10 @@ const maxFilterLogSpan int64 = 5000
 
 // ConstantCall executes a pure read-only TVM call against the current canonical head state.
 func (m *Manager) ConstantCall(from, to, data []byte, value int64, blockNum *int64) ([]byte, bool, error) {
-	m.chainMu.RLock()
-	defer m.chainMu.RUnlock()
+	// Stake processors use temporary sessions on the shared revoking DB.
+	// Keep the entire simulation exclusive until all sessions are revoked.
+	m.chainMu.Lock()
+	defer m.chainMu.Unlock()
 
 	head := m.headUnsafe()
 	if head == nil || head.Block == nil {
@@ -30,13 +32,14 @@ func (m *Manager) ConstantCall(from, to, data []byte, value int64, blockNum *int
 	}
 
 	blk := actuator.BlockContext{
-		Number:           hdr.GetNumber(),
-		Timestamp:        hdr.GetTimestamp(),
-		Witness:          hdr.GetWitnessAddress(),
-		Version:          hdr.GetVersion(),
-		GenesisID:        m.vmGenesisID,
-		IsGenesisWitness: m.isGenesisWitness,
-		AncestorID:       m.vmAncestors(hdr.GetNumber(), hdr.GetParentHash()),
+		Number:     hdr.GetNumber(),
+		Timestamp:  hdr.GetTimestamp(),
+		Witness:    hdr.GetWitnessAddress(),
+		Version:    hdr.GetVersion(),
+		AncestorID: m.vmAncestors(hdr.GetNumber(), hdr.GetParentHash()),
+	}
+	if err := m.bindVMIdentity(&blk); err != nil {
+		return nil, false, err
 	}
 	return actuator.ConstantCall(m.state, blk, from, to, data, value)
 }

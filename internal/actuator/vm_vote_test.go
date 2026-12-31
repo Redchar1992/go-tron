@@ -181,6 +181,7 @@ func TestVMWithdrawRewardBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, _ := newState(t, owner, tc.balance)
+			checkVMError(t, st.Properties.PutInt64([]byte("ALLOW_TVM_VOTE"), 1))
 			if err := st.Accounts.Put(&core.Account{Address: owner, Balance: tc.balance, Allowance: tc.allowance, LatestWithdrawTime: 11}); err != nil {
 				t.Fatal(err)
 			}

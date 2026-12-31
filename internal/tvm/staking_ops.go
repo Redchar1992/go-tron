@@ -15,16 +15,107 @@ import (
 //   - allowTvmFreezeV2 (Stake2.0, = supportUnfreezeDelay): FREEZEBALANCEV2, UNFREEZEBALANCEV2,
 //     CANCELALLUNFREEZEV2, WITHDRAWEXPIREUNFREEZE, DELEGATERESOURCE, UNDELEGATERESOURCE
 //
-// Votes, reward withdrawals and FREEZEBALANCEV2 use the revocable ledger.
-// Other unsupported operations retain their individual proposal gates.
-//
-// ErrStakingOpDeferred is returned by the staking/vote opcodes while their state machine is
-// unimplemented. It only arises if a gate is explicitly enabled (never on the default path).
-var ErrStakingOpDeferred = errors.New(
-	"tvm: staking/vote opcode not implemented (needs the Stake2.0 resource + reward + vote state machine)")
+// Standalone worlds may lack the native stake/vote ledger.
+var ErrStakingOpDeferred = errors.New("tvm: staking/vote ledger unavailable")
 
-// opStakingDeferred rejects unsupported operations in standalone VM worlds.
-func opStakingDeferred(*interpreter, *scope) error { return ErrStakingOpDeferred }
+type stake1Source interface {
+	TVMVoteEnabled() (bool, error)
+	TVMFreezeV2() (bool, error)
+	TVMFreezeBalance(owner, receiver []byte, amount int64, kind byte) (bool, error)
+	TVMUnfreezeBalance(owner, receiver []byte, kind byte) (bool, error)
+	TVMFreezeExpireTime(owner, receiver []byte, kind byte) (int64, error)
+}
+
+func gasFreeze(in *interpreter, sc *scope) (uint64, error) {
+	if !in.evm.state.Exist(wordToAddr(sc.stack.peek(2))) {
+		return 45000, nil
+	}
+	return 20000, nil
+}
+
+func stake1Ledger(in *interpreter) (stake1Source, error) {
+	s, ok := in.evm.state.(stake1Source)
+	if !ok {
+		return nil, ErrStakingOpDeferred
+	}
+	if in.readOnly {
+		vote, err := s.TVMVoteEnabled()
+		if err != nil {
+			return nil, err
+		}
+		if vote {
+			return nil, ErrStaticStateChange
+		}
+	}
+	return s, nil
+}
+
+func opFreeze(in *interpreter, sc *scope) error {
+	s, err := stake1Ledger(in)
+	if err != nil {
+		return err
+	}
+	kind, _ := sc.stack.pop()
+	amount, _ := sc.stack.pop()
+	receiver, _ := sc.stack.pop()
+	v2, err := s.TVMFreezeV2()
+	if err != nil {
+		return err
+	}
+	if v2 {
+		return sc.stack.push(uint256.Int{})
+	}
+	in.evm.internalNonce++
+	if uint32(kind.Uint64()) > 1 || !amount.IsUint64() || amount.Uint64() > math.MaxInt64 {
+		return sc.stack.push(uint256.Int{})
+	}
+	ok, err := s.TVMFreezeBalance(sc.contract.Self, wordToAddr(&receiver), int64(amount.Uint64()), byte(kind.Uint64()))
+	if err != nil {
+		return err
+	}
+	if ok {
+		return sc.stack.push(*uint256.NewInt(1))
+	}
+	return sc.stack.push(uint256.Int{})
+}
+
+func opUnfreeze(in *interpreter, sc *scope) error {
+	s, err := stake1Ledger(in)
+	if err != nil {
+		return err
+	}
+	kind, _ := sc.stack.pop()
+	receiver, _ := sc.stack.pop()
+	in.evm.internalNonce++
+	if uint32(kind.Uint64()) > 1 {
+		return sc.stack.push(uint256.Int{})
+	}
+	ok, err := s.TVMUnfreezeBalance(sc.contract.Self, wordToAddr(&receiver), byte(kind.Uint64()))
+	if err != nil {
+		return err
+	}
+	if ok {
+		return sc.stack.push(*uint256.NewInt(1))
+	}
+	return sc.stack.push(uint256.Int{})
+}
+
+func opFreezeExpireTime(in *interpreter, sc *scope) error {
+	s, ok := in.evm.state.(stake1Source)
+	if !ok {
+		return ErrStakingOpDeferred
+	}
+	kind, _ := sc.stack.pop()
+	receiver, _ := sc.stack.pop()
+	if uint32(kind.Uint64()) > 1 {
+		return sc.stack.push(uint256.Int{})
+	}
+	ms, err := s.TVMFreezeExpireTime(sc.contract.Self, wordToAddr(&receiver), byte(kind.Uint64()))
+	if err != nil {
+		return err
+	}
+	return sc.stack.push(*uint256.NewInt(uint64(ms / 1000)))
+}
 
 type freezeV2Source interface {
 	TVMFreezeBalanceV2(owner []byte, amount int64, resource byte) (bool, error)
@@ -55,8 +146,8 @@ func opFreezeBalanceV2(in *interpreter, sc *scope) error {
 }
 
 type stake2OpsSource interface {
-	TVMUnfreezeBalanceV2(owner []byte, amount int64, resource byte) (bool, error)
-	TVMCancelAllUnfreezeV2(owner []byte) (bool, error)
+	TVMUnfreezeBalanceV2(owner []byte, amount int64, resource byte) (bool, int64, error)
+	TVMCancelAllUnfreezeV2(owner []byte) (bool, int64, error)
 	TVMWithdrawExpireUnfreeze(owner []byte) (int64, error)
 	TVMDelegateResource(owner, receiver []byte, amount int64, resource byte) (bool, error)
 	TVMUnDelegateResource(owner, receiver []byte, amount int64, resource byte) (bool, error)
@@ -76,9 +167,12 @@ func opUnfreezeBalanceV2(in *interpreter, sc *scope) error {
 	if !kind.IsUint64() || kind.Uint64() > 2 || !amount.IsUint64() || amount.Uint64() > math.MaxInt64 {
 		return sc.stack.push(uint256.Int{})
 	}
-	accepted, err := s.TVMUnfreezeBalanceV2(sc.contract.Self, int64(amount.Uint64()), byte(kind.Uint64()))
+	accepted, withdrawn, err := s.TVMUnfreezeBalanceV2(sc.contract.Self, int64(amount.Uint64()), byte(kind.Uint64()))
 	if err != nil {
 		return err
+	}
+	if accepted && withdrawn > 0 {
+		in.evm.internalNonce++
 	}
 	if accepted {
 		return sc.stack.push(*uint256.NewInt(1))
@@ -95,9 +189,12 @@ func opCancelAllUnfreezeV2(in *interpreter, sc *scope) error {
 		return ErrStakingOpDeferred
 	}
 	in.evm.internalNonce++
-	accepted, err := s.TVMCancelAllUnfreezeV2(sc.contract.Self)
+	accepted, withdrawn, err := s.TVMCancelAllUnfreezeV2(sc.contract.Self)
 	if err != nil {
 		return err
+	}
+	if accepted && withdrawn > 0 {
+		in.evm.internalNonce++
 	}
 	if accepted {
 		return sc.stack.push(*uint256.NewInt(1))

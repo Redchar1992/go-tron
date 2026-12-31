@@ -301,6 +301,7 @@ func (s *vmExecutionState) prepareDeployment(meta *core.SmartContract) error {
 	}
 	meta.ContractAddress = bytes.Clone(s.root)
 	s.metadata = meta
+	s.deployment = meta
 	return nil
 }
 
@@ -328,4 +329,66 @@ func (s *vmExecutionState) SetCode(addr, code []byte) {
 		meta.CodeHash = crypto.Keccak256(code)
 		a.childMetadata = meta
 	}
+}
+
+// Snapshot the committee switches once per execution. Portable checkpoints
+// record only observed inputs, so resolve their switches at the point of use.
+func (s *vmExecutionState) configureOptimizations(cfg *tvm.VMConfig) error {
+	if s.st.DB.IsCheckpointView() {
+		return nil
+	}
+	p := s.st.Properties
+	var err error
+	if cfg.AllowTvmVotePowerOptimization, err = p.AllowTVMVotePowerOptimization(); err != nil {
+		return err
+	}
+	if cfg.AllowOptimizeTvmStorage, err = p.AllowOptimizeTVMStorage(); err != nil {
+		return err
+	}
+	if cfg.AllowOptimizeTvmStorageKey, err = p.AllowOptimizeTVMStorageKey(); err != nil {
+		return err
+	}
+	if cfg.AllowTvmFreeze, err = s.flag("ALLOW_TVM_FREEZE", false); err != nil {
+		return err
+	}
+	if cfg.AllowTvmVote, err = s.flag("ALLOW_TVM_VOTE", false); err != nil {
+		return err
+	}
+	if cfg.AllowTvmFreezeV2, err = p.SupportUnfreezeDelay(); err != nil {
+		return err
+	}
+	s.config = cfg
+	return nil
+}
+
+func (s *vmStateDB) storageKeyProtection() (bool, error) {
+	if s.config != nil {
+		return s.config.AllowOptimizeTvmStorageKey, nil
+	}
+	return s.st.Properties.AllowOptimizeTVMStorageKey()
+}
+
+func (s *vmExecutionState) optimizeVotePowerState() (bool, error) {
+	var enabled bool
+	if s.config != nil {
+		enabled = s.config.AllowTvmVotePowerOptimization
+	} else {
+		var err error
+		enabled, err = s.st.Properties.AllowTVMVotePowerOptimization()
+		if err != nil {
+			return false, s.failInput("TIP-944", err)
+		}
+	}
+	if !enabled {
+		return false, nil
+	}
+	return s.newResourceModel()
+}
+
+func (s *vmExecutionState) newResourceModel() (bool, error) {
+	on, err := s.flag("ALLOW_NEW_RESOURCE_MODEL", false)
+	if err != nil {
+		return false, s.failInput("TRON power", err)
+	}
+	return on, nil
 }

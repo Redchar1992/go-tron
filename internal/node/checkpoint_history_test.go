@@ -331,3 +331,54 @@ func seedHistoryIdentity(t *testing.T, m *Manager, marker int64) {
 	}
 
 }
+
+type historyCheckpoint struct{ *db.MemKV }
+
+func (*historyCheckpoint) CheckpointView() {}
+
+func TestHistoryOptimizedPutWithoutPriorRead(t *testing.T) {
+	for _, proposal := range []string{"ALLOW_OPTIMIZE_TVM_STORAGE", "ALLOW_OPTIMIZE_TVM_STORAGE_KEY"} {
+		t.Run(proposal, func(t *testing.T) {
+			m := NewManager(db.NewDatabase(&historyCheckpoint{db.NewMemKV()}), 0)
+			seedHistoryIdentity(t, m, 1)
+			addr, _ := hex.DecodeString(block.HistoryAddress)
+			key := block.HistorySlot(6438)
+			hash := crypto.Keccak256(addr)
+			physical := append(bytes.Clone(hash[:16]), crypto.Keccak256(hash, key[:])...)
+			oldKey := append([]byte("sr/"), hash[:16]...)
+			oldKey = append(oldKey, key[16:]...)
+			newKey := append([]byte("sr/"), physical...)
+			old, prior, next := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+			if err := m.db.Put(oldKey, old); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.db.Put(newKey, prior); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.state.Properties.PutInt64([]byte(proposal), 1); err != nil {
+				t.Fatal(err)
+			}
+			m.db.BuildSession()
+			report, err := m.writeCheckpointHistory(&core.BlockHeaderRaw{Number: 86495208, ParentHash: next})
+			if err != nil || report.PreviousID != hex.EncodeToString(prior) || report.PhysicalKey != hex.EncodeToString(physical) {
+				t.Fatal(report, err)
+			}
+			if v, ok, err := m.state.Storage.Get(addr, key); err != nil || !ok || !bytes.Equal(v[:], next) {
+				t.Fatal("stale history in child session", v, ok, err)
+			}
+			if v, err := m.db.Get(newKey); err != nil || !bytes.Equal(v, next) {
+				t.Fatal(v, err)
+			}
+			if ok, err := m.db.Has(oldKey); err != nil || ok {
+				t.Fatal("audit read protected legacy row", ok, err)
+			}
+			m.db.Revoke()
+			if v, err := m.db.Get(oldKey); err != nil || !bytes.Equal(v, old) {
+				t.Fatal("legacy rollback", v, err)
+			}
+			if v, err := m.db.Get(newKey); err != nil || !bytes.Equal(v, prior) {
+				t.Fatal("optimized rollback", v, err)
+			}
+		})
+	}
+}

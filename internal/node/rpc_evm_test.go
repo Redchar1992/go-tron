@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"google.golang.org/protobuf/types/known/anypb"
@@ -191,4 +192,46 @@ func TestManagerConstantCallAndFilterLogsViaJSONRPC(t *testing.T) {
 		t.Fatalf("unexpected stored block logs: %+v err=%v", stored, err)
 	}
 	_ = state.StoredLog{}
+}
+
+func TestConcurrentConstantCallStakeSessions(t *testing.T) {
+	m := newSeededManager(t)
+	addr := addr21c(84)
+	st := m.state
+	if err := st.Properties.PutInt64([]byte("UNFREEZE_DELAY_DAYS"), 14); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Accounts.Put(&core.Account{Address: addr, Type: core.AccountType_Contract, Balance: 8, UnfrozenV2: []*core.Account_UnFreezeV2{{UnfreezeAmount: 37}}}); err != nil {
+		t.Fatal(err)
+	}
+	// Each simulation must see 37 on the first withdrawal and zero on the next.
+	code := []byte{byte(tvm.WITHDRAWEXPIREUNFREEZE), 0x60, 0, 0x52, byte(tvm.WITHDRAWEXPIREUNFREEZE), 0x60, 32, 0x52, 0x60, 64, 0x60, 0, 0xf3}
+	if err := st.Contracts.PutCode(addr, code); err != nil {
+		t.Fatal(err)
+	}
+	want := make([]byte, 64)
+	want[31] = 37
+	depth := m.db.Depth()
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for range 12 {
+				out, rev, err := m.ConstantCall(nil, addr, nil, 0, nil)
+				if err != nil || rev || !bytes.Equal(out, want) {
+					t.Errorf("withdrawals %x reverted=%v err=%v", out, rev, err)
+					return
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	a, err := st.Accounts.Get(addr)
+	if err != nil || a.Balance != 8 || len(a.UnfrozenV2) != 1 || m.db.Depth() != depth {
+		t.Fatalf("session leaked: %v err=%v depth=%d", a, err, m.db.Depth())
+	}
 }

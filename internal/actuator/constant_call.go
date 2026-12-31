@@ -41,6 +41,7 @@ func ConstantCall(st *state.State, blk BlockContext, from, to, data []byte, call
 	}
 
 	sdb := newVMStateDB(st, nil)
+	sdb.blackHoleAddress = blk.BlackHoleAddress
 	code := sdb.GetCode(toAddr)
 	if len(code) == 0 {
 		return nil, false, nil
@@ -59,7 +60,15 @@ func ConstantCall(st *state.State, blk BlockContext, from, to, data []byte, call
 		State: st,
 		Block: blk,
 	}
+	meta, known, err := contractMetadata(ctx, toAddr)
+	if err != nil {
+		return nil, false, err
+	}
+	if !known {
+		meta = nil
+	}
 	world := &vmExecutionState{
+		metadata:     meta,
 		chainIDState: &chainIDState{vmStateDB: sdb, genesis: blk.GenesisID, istanbulPreset: cfg.AllowIstanbul},
 		ctx:          ctx,
 		fee:          energyFee,
@@ -72,14 +81,27 @@ func ConstantCall(st *state.State, blk BlockContext, from, to, data []byte, call
 		Coinbase:  blk.Witness,
 		Version:   blk.Version,
 	}
+	if err := world.configureOptimizations(&cfg); err != nil {
+		return nil, false, err
+	}
 	evm := tvm.NewEVM(world, blockCtx, cfg)
 	evm.SetPermissionReader(accountPermissions{st})
 
-	var val *uint256.Int
+	if callValue < 0 {
+		return nil, false, fmt.Errorf("actuator: negative callValue")
+	}
+	val := uint256.NewInt(uint64(callValue))
 	if callValue > 0 {
-		val = uint256.NewInt(uint64(callValue))
-	} else {
-		val = new(uint256.Int)
+		for _, addr := range [][]byte{fromAddr, toAddr} {
+			if err := sdb.load(addr).balanceErr; err != nil {
+				return nil, false, err
+			}
+		}
+		if sdb.TVMSpendableBalance(fromAddr).Lt(val) {
+			return nil, false, ErrInsufficientBalance
+		}
+		sdb.SubBalance(fromAddr, val)
+		sdb.AddBalance(toAddr, val)
 	}
 	frame := &tvm.Contract{
 		Self:     toAddr,

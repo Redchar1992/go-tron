@@ -26,9 +26,6 @@ import (
 // frozenV2+delegated-out) - floor(old) (not V1's per-freeze floor).
 //
 // V2 resource delegation (57/58) is handled in stake2_delegate.go.
-// DEFERRED here: CancelAllUnfreezeV2 (59); TRON_POWER (new-resource-model,
-// proposal off); MortgageService.withdrawReward on unfreeze (no reward subsystem yet — vote
-// clearing IS applied).
 
 const unfreezeMaxTimes = 32 // UnfreezeBalanceV2Actuator.UNFREEZE_MAX_TIMES
 
@@ -60,6 +57,9 @@ func addFrozenV2(a *core.Account, res core.ResourceCode, delta int64) {
 // toward the account's own weight (getFrozenV2BalanceWithDelegated). Energy lives on
 // AccountResource, bandwidth on Account.
 func delegatedOutV2(a *core.Account, res core.ResourceCode) int64 {
+	if res == core.ResourceCode_TRON_POWER {
+		return 0
+	}
 	if res == core.ResourceCode_BANDWIDTH {
 		return a.GetDelegatedFrozenV2BalanceForBandwidth()
 	}
@@ -74,16 +74,42 @@ func weightV2(a *core.Account, res core.ResourceCode) int64 {
 
 // addResourceWeight routes a weight delta to the right network total.
 func addResourceWeight(props *state.PropertyStore, res core.ResourceCode, delta int64) error {
+	if res == core.ResourceCode_TRON_POWER {
+		key := []byte("TOTAL_TRON_POWER_WEIGHT")
+		cur, _, err := props.GetInt64(key)
+		if err != nil {
+			return err
+		}
+		return props.PutInt64(key, cur+delta)
+	}
 	if res == core.ResourceCode_BANDWIDTH {
 		return props.AddTotalNetWeight(delta)
 	}
 	return props.AddTotalEnergyWeight(delta)
 }
 
-// validV2Resource reports whether res is freezable under V2 (BANDWIDTH/ENERGY; TRON_POWER
-// needs the new-resource-model proposal, which go-tron does not process).
+// Delegation remains limited to bandwidth and energy even under the new model.
 func validV2Resource(res core.ResourceCode) bool {
 	return res == core.ResourceCode_BANDWIDTH || res == core.ResourceCode_ENERGY
+}
+
+func nativeResourceModel(st *state.State) (bool, error) {
+	v, _, err := st.Properties.GetInt64([]byte("ALLOW_NEW_RESOURCE_MODEL"))
+	return v == 1, err
+}
+
+func validateStakeResource(st *state.State, res core.ResourceCode) error {
+	if validV2Resource(res) {
+		return nil
+	}
+	model, err := nativeResourceModel(st)
+	if err != nil {
+		return err
+	}
+	if model && res == core.ResourceCode_TRON_POWER {
+		return nil
+	}
+	return fmt.Errorf("actuator: ResourceCode error, unsupported resource %v", res)
 }
 
 // requireStake2 fails a V2 contract closed unless the Stake2.0 proposal is active.
@@ -135,10 +161,7 @@ func (a freezeBalanceV2Actuator) Validate(ctx *Context) error {
 	if fb > acct.GetBalance() {
 		return errors.New("actuator: frozenBalance must be less than or equal to accountBalance")
 	}
-	if !validV2Resource(c.GetResource()) {
-		return fmt.Errorf("actuator: ResourceCode error, valid ResourceCode[BANDWIDTH, ENERGY], got %v", c.GetResource())
-	}
-	return nil
+	return validateStakeResource(ctx.State, c.GetResource())
 }
 
 func (a freezeBalanceV2Actuator) Execute(ctx *Context) error {
@@ -149,6 +172,13 @@ func (a freezeBalanceV2Actuator) Execute(ctx *Context) error {
 	acct, err := ctx.State.Accounts.Get(c.GetOwnerAddress())
 	if err != nil {
 		return err
+	}
+	model, err := nativeResourceModel(ctx.State)
+	if err != nil {
+		return err
+	}
+	if model {
+		initializeOldTronPower(acct)
 	}
 	res := c.GetResource()
 	old := weightV2(acct, res)
@@ -187,8 +217,8 @@ func (a unfreezeBalanceV2Actuator) Validate(ctx *Context) error {
 	if err != nil {
 		return fmt.Errorf("actuator: unfreezeV2 owner account missing: %w", err)
 	}
-	if !validV2Resource(c.GetResource()) {
-		return fmt.Errorf("actuator: ResourceCode error, valid ResourceCode[BANDWIDTH, Energy], got %v", c.GetResource())
+	if err := validateStakeResource(ctx.State, c.GetResource()); err != nil {
+		return err
 	}
 	if frozenV2Amount(acct, c.GetResource()) <= 0 {
 		return fmt.Errorf("actuator: no frozenBalance(%v)", c.GetResource())
@@ -230,6 +260,13 @@ func (a unfreezeBalanceV2Actuator) Execute(ctx *Context) error {
 		return err
 	}
 
+	model, err := nativeResourceModel(ctx.State)
+	if err != nil {
+		return err
+	}
+	if model {
+		initializeOldTronPower(acct)
+	}
 	// java-tron sweeps matured unfreezing entries back to balance first (unfreezeExpire).
 	sweepMaturedUnfrozenV2(acct, now)
 
@@ -246,8 +283,11 @@ func (a unfreezeBalanceV2Actuator) Execute(ctx *Context) error {
 		return err
 	}
 
-	if err := updateVoteOnUnfreezeV2(ctx.State, acct, c.GetOwnerAddress(), res); err != nil {
+	if err := updateVoteOnUnfreezeV2(ctx.State, acct, c.GetOwnerAddress(), res, model); err != nil {
 		return err
+	}
+	if model {
+		acct.OldTronPower = -1
 	}
 	return ctx.State.Accounts.Put(acct)
 }
@@ -268,51 +308,14 @@ func allTronPower(a *core.Account) int64 {
 // leaves votes untouched when remaining TRON power still covers all cast votes,
 // otherwise proportionally scales each vote down and records the delta in VotesStore
 // (preserving OldVotes from the last maintenance tally).
-func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, res core.ResourceCode) error {
+func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, res core.ResourceCode, newModel bool) error {
 	if len(acct.GetVotes()) == 0 {
 		return nil
 	}
-	newModel, _, err := st.Properties.GetInt64([]byte("ALLOW_NEW_RESOURCE_MODEL"))
-	if err != nil {
-		return err
-	}
-	if newModel == 1 {
-		if acct.GetOldTronPower() == -1 {
-			switch res {
-			case core.ResourceCode_BANDWIDTH, core.ResourceCode_ENERGY:
-				return nil
-			}
-		} else {
-			votes, err := st.Votes.Get(owner)
-			if err != nil {
-				if !errors.Is(err, db.ErrNotFound) {
-					return err
-				}
-				votes = &core.Votes{Address: bytes.Clone(owner), OldVotes: cloneVotes(acct.GetVotes())}
-			}
-			acct.Votes = nil
-			votes.NewVotes = nil
-			return st.Votes.Put(votes)
-		}
-	}
-
-	var totalVote int64
-	for _, v := range acct.GetVotes() {
-		totalVote += v.GetVoteCount()
-	}
-	if totalVote == 0 {
+	next, changed := votesAfterUnfreezeV2(acct, res, newModel)
+	if !changed {
 		return nil
 	}
-	var ownedTronPower int64
-	if newModel == 1 {
-		ownedTronPower = allTronPower(acct)
-	} else {
-		ownedTronPower = tronPower(acct)
-	}
-	if ownedTronPower >= totalVote*trxPrecision {
-		return nil
-	}
-
 	votes, err := st.Votes.Get(owner)
 	if err != nil {
 		if !errors.Is(err, db.ErrNotFound) {
@@ -320,6 +323,40 @@ func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, r
 		}
 		votes = &core.Votes{Address: bytes.Clone(owner), OldVotes: cloneVotes(acct.GetVotes())}
 	}
+	votes.NewVotes = next
+	acct.Votes = next
+	return st.Votes.Put(votes)
+}
+
+func votesAfterUnfreezeV2(acct *core.Account, res core.ResourceCode, newModel bool) ([]*core.Vote, bool) {
+	if len(acct.Votes) == 0 {
+		return nil, false
+	}
+	if newModel {
+		if acct.OldTronPower != -1 {
+			return nil, true
+		}
+		if res != core.ResourceCode_TRON_POWER {
+			return nil, false
+		}
+	}
+	var totalVote int64
+	for _, v := range acct.GetVotes() {
+		totalVote += v.GetVoteCount()
+	}
+	if totalVote == 0 {
+		return nil, false
+	}
+	var ownedTronPower int64
+	if newModel {
+		ownedTronPower = allTronPower(acct)
+	} else {
+		ownedTronPower = tronPower(acct)
+	}
+	if ownedTronPower >= totalVote*trxPrecision {
+		return nil, false
+	}
+
 	addVotes := make([]*core.Vote, 0, len(acct.GetVotes()))
 	for _, v := range acct.GetVotes() {
 		// Exact java-tron double arithmetic:
@@ -332,9 +369,7 @@ func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, r
 			})
 		}
 	}
-	votes.NewVotes = addVotes
-	acct.Votes = addVotes
-	return st.Votes.Put(votes)
+	return addVotes, true
 }
 
 // ---- WithdrawExpireUnfreeze ----
@@ -456,20 +491,6 @@ func (a cancelAllUnfreezeV2Actuator) Execute(ctx *Context) error {
 	} {
 		amt := canceled[res]
 		if amt <= 0 {
-			continue
-		}
-		if res == core.ResourceCode_TRON_POWER {
-			oldW := frozenV2Amount(acct, res) / trxPrecision
-			addFrozenV2(acct, res, amt)
-			if delta := frozenV2Amount(acct, res)/trxPrecision - oldW; delta != 0 {
-				cur, _, err := props.GetInt64([]byte("TOTAL_TRON_POWER_WEIGHT"))
-				if err != nil {
-					return err
-				}
-				if err := props.PutInt64([]byte("TOTAL_TRON_POWER_WEIGHT"), cur+delta); err != nil {
-					return err
-				}
-			}
 			continue
 		}
 		oldW := weightV2(acct, res)

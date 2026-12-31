@@ -49,6 +49,7 @@ import (
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/resource"
 	"github.com/Redchar1992/go-tron/internal/state"
+	"github.com/Redchar1992/go-tron/internal/tvm"
 )
 
 // ErrTxTrieRootMismatch means a block's recomputed transaction Merkle root disagrees
@@ -67,6 +68,7 @@ type Manager struct {
 	state              *state.State
 	khaos              *khaos.KhaosDB
 	vmGenesisID        [block.HashLen]byte // block zero survives Khaos pruning; never the current head
+	blackHoleAddress   []byte
 	isGenesisWitness   func([]byte) bool   // immutable withdrawal exclusions, independent of active SRs
 	vmSnapshotID       [block.HashLen]byte // trusted StartAt identity, not proof of a synthetic header's parent
 	lowestRetained     int64               // proven lower bound for continuous canonical block reads
@@ -1233,7 +1235,11 @@ func (m *Manager) finishStart(root *core.Block) error {
 func (m *Manager) RunMaintenance() error {
 	m.chainMu.Lock()
 	defer m.chainMu.Unlock()
-	return m.runMaintenanceUnsafe()
+	var parentHeight int64
+	if head := m.headUnsafe(); head != nil {
+		parentHeight = head.Num
+	}
+	return m.runMaintenanceUnsafe(parentHeight)
 }
 
 // processProposalsUnsafe mirrors java-tron ProposalController.processProposals:
@@ -1245,7 +1251,7 @@ func (m *Manager) processProposalsUnsafe(nextMaintenanceTime int64) error {
 	if err != nil || latest <= 0 {
 		return err
 	}
-	active, err := m.proposalActiveWitnessesUnsafe()
+	active, err := m.scheduledWitnessesUnsafe()
 	if err != nil {
 		return err
 	}
@@ -1293,7 +1299,7 @@ func (m *Manager) processProposalsUnsafe(nextMaintenanceTime int64) error {
 	return nil
 }
 
-func (m *Manager) proposalActiveWitnessesUnsafe() ([][]byte, error) {
+func (m *Manager) scheduledWitnessesUnsafe() ([][]byte, error) {
 	raw, err := m.db.Get([]byte(activeScheduleKey))
 	if err == nil && len(raw) > 0 && len(raw)%21 == 0 {
 		out := make([][]byte, 0, len(raw)/21)
@@ -1305,10 +1311,31 @@ func (m *Manager) proposalActiveWitnessesUnsafe() ([][]byte, error) {
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		return nil, err
 	}
-	return m.activeWitnessesUnsafe()
+	opt, _, err := m.state.Properties.GetInt64([]byte("CONSENSUS_LOGIC_OPTIMIZATION"))
+	if err != nil {
+		return nil, err
+	}
+	var ranked []*core.Witness
+	if err := m.state.Witnesses.Each(func(w *core.Witness) error {
+		if w != nil && len(w.GetAddress()) > 0 {
+			ranked = append(ranked, w)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	consensus.SortNativeWitnesses(ranked, opt == 1)
+	if len(ranked) > consensus.MaxActiveWitnesses {
+		ranked = ranked[:consensus.MaxActiveWitnesses]
+	}
+	out := make([][]byte, len(ranked))
+	for i, w := range ranked {
+		out[i] = append([]byte(nil), w.GetAddress()...)
+	}
+	return out, nil
 }
 
-func (m *Manager) runMaintenanceUnsafe() error {
+func (m *Manager) runMaintenanceUnsafe(parentHeight int64) error {
 	props := m.state.Properties
 	curCycle, err := props.CurrentCycleNumber()
 	if err != nil {
@@ -1401,6 +1428,31 @@ func (m *Manager) runMaintenanceUnsafe() error {
 	// one coherent schedule until the next maintenance window.
 	m.nileStandbyCache = nil
 	m.refreshConsensusScheduleUnsafe()
+	active, err := m.scheduledWitnessesUnsafe()
+	if err != nil {
+		return err
+	}
+	return props.ResetForkVotes(parentHeight, len(active))
+}
+
+func (m *Manager) updateForkUnsafe(hdr *core.BlockHeaderRaw) error {
+	version := int(hdr.Version)
+	if version < 5 || version > tvm.LatestForkVersion {
+		return nil
+	}
+	latest, _, err := m.state.Properties.GetInt64([]byte("VERSION_NUMBER"))
+	if err != nil || latest >= int64(version) {
+		return err
+	}
+	active, err := m.scheduledWitnessesUnsafe()
+	if err != nil {
+		return err
+	}
+	for slot, addr := range active {
+		if bytes.Equal(addr, hdr.WitnessAddress) {
+			return m.state.Properties.UpdateForkVotes(hdr.Number, version, slot, len(active))
+		}
+	}
 	return nil
 }
 
@@ -1926,7 +1978,7 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 		if err := m.processProposalsUnsafe(next); err != nil {
 			return fmt.Errorf("manager: block %d proposals: %w", block.Number(b), err)
 		}
-		if err := m.runMaintenanceUnsafe(); err != nil {
+		if err := m.runMaintenanceUnsafe(hdr.Number - 1); err != nil {
 			return fmt.Errorf("manager: block %d maintenance: %w", block.Number(b), err)
 		}
 		if err := m.state.Properties.UpdateNextMaintenanceTime(hdr.GetTimestamp()); err != nil {
@@ -1978,6 +2030,9 @@ func (m *Manager) processBlockTo(b *core.Block, deliver func(blockDelivery)) err
 	// so a revoked block rolls the property back too.
 	if err := m.state.Properties.SaveLatestBlockHeaderTimestamp(hdr.GetTimestamp()); err != nil {
 		return fmt.Errorf("manager: block %d header timestamp: %w", block.Number(b), err)
+	}
+	if err := m.updateForkUnsafe(hdr); err != nil {
+		return fmt.Errorf("manager: block %d fork votes: %w", hdr.Number, err)
 	}
 	if localIndex {
 		id, err := block.ID(b)

@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/Redchar1992/go-tron/internal/block"
-	"github.com/Redchar1992/go-tron/internal/checkpoint"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/replay"
 	"github.com/Redchar1992/go-tron/internal/state"
@@ -56,22 +55,44 @@ func (m *Manager) writeCheckpointHistory(h *core.BlockHeaderRaw) (*CheckpointHis
 	}
 	parent := uint64(h.Number - 1)
 	key := block.HistorySlot(parent)
-	physical, err := checkpoint.PhysicalRowKey(addr, key, meta)
+	hash, version, valid := state.ContractAddrHash(addr, meta)
+	if !valid {
+		return nil, fmt.Errorf("invalid history storage metadata")
+	}
+	optimized, err := m.state.Properties.AllowTVMStorageOptimization()
 	if err != nil {
 		return nil, err
 	}
-	old, present, err := m.state.Storage.Get(addr, key)
+	newKey, oldKey := state.PhysicalStorageKeysFromHash(hash, version, key)
+	physical := oldKey[:]
+	if optimized {
+		physical = newKey[:]
+	}
+	// Capture PreviousID for the audit only. HistoryBlockHashUtil uses
+	// a fresh Storage.put, so even a NEW or EMPTY observation here must
+	// not protect the legacy row from deletion.
+	old, present, err := readHistorySlot(m.state, addr, key, optimized)
 	if err != nil {
 		return nil, err
 	}
-	out := &CheckpointHistoryWrite{Slot: parent % block.HistoryWindow, PhysicalKey: hex.EncodeToString(physical[:]), WrittenID: hex.EncodeToString(h.ParentHash)}
+	out := &CheckpointHistoryWrite{Slot: parent % block.HistoryWindow, PhysicalKey: hex.EncodeToString(physical), WrittenID: hex.EncodeToString(h.ParentHash)}
 	if present {
 		out.PreviousID = hex.EncodeToString(old[:])
 	}
-	if err = m.state.Storage.Put(addr, key, [32]byte(h.ParentHash)); err != nil {
+	if optimized {
+		err = m.state.Storage.CommitOptimized(addr, key, [32]byte(h.ParentHash), state.SlotUnread)
+	} else {
+		err = m.state.Storage.Put(addr, key, [32]byte(h.ParentHash))
+	}
+	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func readHistorySlot(st *state.State, addr []byte, key [32]byte, optimized bool) ([32]byte, bool, error) {
+	row, err := st.Storage.ReadSlot(addr, key, optimized, nil)
+	return row.Value, row.Present(), err
 }
 
 // Read the complete ring from the native parent and the Go child session.
@@ -105,9 +126,13 @@ func verifyHistoryWindow(parent, child *state.State, write *CheckpointHistoryWri
 		{"parent", parent, want.ParentDigest, &write.ParentRowsMatched},
 		{"Go child", child, want.ChildDigest, &write.GoChildRowsMatched},
 	} {
+		optimized, err := view.st.Properties.AllowTVMStorageOptimization()
+		if err != nil {
+			return err
+		}
 		hash := sha256.New()
 		for i := uint64(0); i < block.HistoryWindow; i++ {
-			value, ok, err := view.st.Storage.Get(addr, block.HistorySlot(i))
+			value, ok, err := readHistorySlot(view.st, addr, block.HistorySlot(i), optimized)
 			if err != nil {
 				return fmt.Errorf("%s history slot %d: %w", view.name, i, err)
 			}

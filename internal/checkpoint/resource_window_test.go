@@ -8,7 +8,7 @@ import (
 )
 
 func TestResourceSwitchReadSet(t *testing.T) {
-	for _, name := range []string{"ALLOW_HARDEN_RESOURCE_CALCULATION", "ALLOW_TVM_RESOURCE_OPTIMIZATION"} {
+	for _, name := range []string{"ALLOW_HARDEN_RESOURCE_CALCULATION", "ALLOW_TVM_RESOURCE_OPTIMIZATION", "ALLOW_OPTIMIZE_TVM_STORAGE", "ALLOW_OPTIMIZE_TVM_STORAGE_KEY", "ALLOW_TVM_VOTE_POWER_OPTIMIZATION"} {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range []struct {
 				name                     string
@@ -30,10 +30,17 @@ func TestResourceSwitchReadSet(t *testing.T) {
 					props := state.New(db.NewDatabase(s)).Properties
 					var enabled bool
 					var err error
-					if name == "ALLOW_HARDEN_RESOURCE_CALCULATION" {
+					switch name {
+					case "ALLOW_OPTIMIZE_TVM_STORAGE":
+						enabled, err = props.AllowOptimizeTVMStorage()
+					case "ALLOW_OPTIMIZE_TVM_STORAGE_KEY":
+						enabled, err = props.AllowOptimizeTVMStorageKey()
+					case "ALLOW_TVM_VOTE_POWER_OPTIMIZATION":
+						enabled, err = props.AllowTVMVotePowerOptimization()
+					case "ALLOW_HARDEN_RESOURCE_CALCULATION":
 						policy, e := props.ResourceWindowPolicy()
 						enabled, err = policy.Harden, e
-					} else {
+					default:
 						enabled, err = props.AllowTVMResourceOptimization()
 					}
 					if enabled != tc.enabled || (err != nil) != tc.fault || (s.Fault() != nil) != tc.fault {

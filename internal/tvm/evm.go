@@ -91,6 +91,14 @@ func (evm *EVM) callEnergyFor(codeAddr []byte, requested, available uint64) (uin
 	return available, nil
 }
 
+// Native balances can be signed while BALANCE always exposes an unsigned word.
+func (evm *EVM) spendableBalance(addr []byte) *uint256.Int {
+	if src, ok := evm.state.(interface{ TVMSpendableBalance([]byte) *uint256.Int }); ok {
+		return src.TVMSpendableBalance(addr)
+	}
+	return evm.state.GetBalance(addr)
+}
+
 // callKind distinguishes the CALL-family variants.
 type callKind int
 
@@ -127,7 +135,7 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 
 	// Depth or insufficient balance: the call does not run; push 0, energy untouched.
 	if evm.depth >= maxCallDepth ||
-		(transfersValue && evm.state.GetBalance(sc.contract.Self).Lt(value)) {
+		(transfersValue && evm.spendableBalance(sc.contract.Self).Lt(value)) {
 		sc.returnData = nil
 		return sc.stack.push(uint256.Int{})
 	}
@@ -185,6 +193,9 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 			evm.state.RevertToSnapshot(snap)
 			evm.logs = evm.logs[:logMark]
 			sc.returnData = nil
+			if errors.Is(perr, ErrOutOfTime) {
+				return perr
+			}
 			return sc.stack.push(uint256.Int{})
 		}
 		sc.returnData = out
@@ -210,6 +221,9 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 	if res.Err != nil || res.Reverted {
 		evm.state.RevertToSnapshot(snap)
 		evm.logs = evm.logs[:logMark]
+		if errors.Is(res.Err, ErrOutOfTime) {
+			return res.Err
+		}
 		if res.Err != nil {
 			sc.returnData = nil
 		} else {
@@ -346,6 +360,9 @@ func (evm *EVM) doCallToken(in *interpreter, sc *scope, to []byte,
 			evm.state.RevertToSnapshot(snap)
 			evm.logs = evm.logs[:logMark]
 			sc.returnData = nil
+			if errors.Is(perr, ErrOutOfTime) {
+				return perr
+			}
 			return sc.stack.push(uint256.Int{})
 		}
 		sc.returnData = out
@@ -369,6 +386,9 @@ func (evm *EVM) doCallToken(in *interpreter, sc *scope, to []byte,
 	if res.Err != nil || res.Reverted {
 		evm.state.RevertToSnapshot(snap)
 		evm.logs = evm.logs[:logMark]
+		if errors.Is(res.Err, ErrOutOfTime) {
+			return res.Err
+		}
 		if res.Err != nil {
 			sc.returnData = nil
 		} else {
@@ -391,7 +411,7 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 	}
 	transfersValue := !value.IsZero()
 	if evm.depth >= maxCallDepth ||
-		(transfersValue && evm.state.GetBalance(sc.contract.Self).Lt(value)) {
+		(transfersValue && evm.spendableBalance(sc.contract.Self).Lt(value)) {
 		sc.returnData = nil
 		return sc.stack.push(uint256.Int{})
 	}
@@ -447,6 +467,9 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 		evm.state.RevertToSnapshot(snap)
 		evm.logs = evm.logs[:logMark]
 		in.meter.restore(leftover)
+		if errors.Is(res.Err, ErrOutOfTime) {
+			return res.Err
+		}
 		if res.Err != nil {
 			sc.returnData = nil
 		} else {

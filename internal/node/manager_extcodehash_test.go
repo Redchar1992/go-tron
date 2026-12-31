@@ -264,3 +264,43 @@ func TestManagerExtCodeHashCreate(t *testing.T) {
 	}
 	t.Logf("deposited=%x txid=%x codeHash=%x", addr, actuator.TxID(tx), meta.CodeHash)
 }
+
+func TestManagerExtCodeHashStorageKey(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		storage, key int64
+		code         []byte
+		hash         string
+		write        bool
+	}{
+		{"99 alone", 1, 0, nil, emptyCodeHashHex, true},
+		{"102 absent code", 0, 1, nil, emptyCodeHashHex, false},
+		{"both empty code", 1, 1, []byte{}, emptyCodeHashHex, false},
+		{"102 STOP", 0, 1, []byte{0}, stopCodeHashHex, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := isContractTarget()
+			p := newExtPoints(addr)
+			p.gate(t, 1)
+			p.account(t)
+			p.record(t, isContractMeta(addr))
+			if tc.code != nil {
+				p.put(t, "c", tc.code)
+			}
+			m := shiftManager(t, p, extProgram(addr[1:]))
+			for prop, v := range map[string]int64{"ALLOW_OPTIMIZE_TVM_STORAGE": tc.storage, "ALLOW_OPTIMIZE_TVM_STORAGE_KEY": tc.key} {
+				if err := m.state.Properties.PutInt64([]byte(prop), v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			word := extWord(t, tc.hash)
+			var delta []byte
+			if tc.write {
+				delta = word
+			}
+			check := extChanges(t, m, addr, delta)
+			extRun(t, m, chainIDTrigger(t, m, 37), extSuccess(word, 416))
+			check()
+		})
+	}
+}

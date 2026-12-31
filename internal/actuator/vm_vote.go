@@ -51,7 +51,15 @@ func (s *vmExecutionState) voteWitnessRecord(addr []byte) (*core.Witness, error)
 }
 
 func (s *vmExecutionState) voteAccount(addr []byte) (*core.Account, error) {
-	a, err := s.st.Accounts.Get(addr)
+	var a *core.Account
+	err := s.withStagedStake(func(st *state.State) error {
+		var err error
+		a, err = st.Accounts.Get(addr)
+		return err
+	})
+	if pending := s.dirty[string(addr)]; a != nil && pending != nil && pending.voting != nil && pending.voting.votes != nil {
+		a.Votes = pending.voting.votes.NewVotes
+	}
 	if errors.Is(err, db.ErrNotFound) && s.provider == nil {
 		// CREATE/CREATE2 can run native operations during initialization.
 		if pending := s.dirty[string(addr)]; pending != nil && pending.exists && pending.balDirty && pending.balanceErr == nil {
@@ -68,15 +76,24 @@ func (s *vmExecutionState) voteAccount(addr []byte) (*core.Account, error) {
 	return a, nil
 }
 
+func openingVotes(owner *core.Account) vmVoteState {
+	return vmVoteState{allowance: owner.GetAllowance(), lastWithdraw: owner.GetLatestWithdrawTime()}
+}
+
 // VoteRewardUtil.withdrawReward always uses the Vi index, including for
 // the saved vote set at the first cycle of a two-part reward interval.
 func (s *vmExecutionState) settleVotes(owner *core.Account) (vmVoteState, error) {
+	// VoteRewardUtil.withdrawReward is a no-op even when called by a
+	// processor enabled independently of the TVM vote opcodes.
+	if enabled, err := s.TVMVoteEnabled(); err != nil || !enabled {
+		return openingVotes(owner), err
+	}
 	addr := owner.GetAddress()
 	a := s.load(addr)
 	if a.voting != nil {
 		return *a.voting, nil
 	}
-	v := vmVoteState{allowance: owner.GetAllowance(), lastWithdraw: owner.GetLatestWithdrawTime()}
+	v := openingVotes(owner)
 	if a.balanceErr != nil {
 		return v, a.balanceErr
 	}
@@ -139,6 +156,9 @@ func (v *vmVoteState) flush(st *state.State, acct *core.Account) error {
 }
 
 func (s *vmExecutionState) TVMWithdrawReward(addr []byte, nowMS int64) (int64, error) {
+	if enabled, err := s.TVMVoteEnabled(); err != nil || !enabled {
+		return 0, err
+	}
 	if s.ctx != nil && s.ctx.Block.IsGenesisWitness != nil {
 		if s.ctx.Block.IsGenesisWitness(addr) {
 			return 0, nil
@@ -171,7 +191,7 @@ func (s *vmExecutionState) TVMWithdrawReward(addr []byte, nowMS int64) (int64, e
 	if payout > 0 {
 		// An overflowing native credit rejects the entire operation,
 		// including any settlement it would have made.
-		if !a.balance.IsUint64() || a.balance.Uint64() > uint64(math.MaxInt64-payout) {
+		if balance := a.balanceWord(); !balance.IsUint64() || balance.Uint64() > uint64(math.MaxInt64-payout) {
 			return 0, nil
 		}
 		s.AddBalance(addr, uint256.NewInt(uint64(payout)))
@@ -216,6 +236,15 @@ func (s *vmExecutionState) TVMVoteWitness(addr []byte, votes []tvm.WitnessVote) 
 		}
 		entry.VoteCount += vote.Count
 	}
+	v, err := s.settleVotes(owner)
+	if err != nil {
+		return false, s.failInput("VOTEWITNESS", err)
+	}
+	optimize, err := s.optimizeVotePowerState()
+	if err != nil {
+		return false, err
+	}
+	initialized := optimize && initializeOldTronPower(owner)
 	power, err := s.votePower(owner)
 	if err != nil {
 		return false, err
@@ -226,10 +255,30 @@ func (s *vmExecutionState) TVMVoteWitness(addr []byte, votes []tvm.WitnessVote) 
 	if err := orderWitnessVotes(merged); err != nil {
 		return false, s.failInput("VOTEWITNESS", err)
 	}
-	v, err := s.settleVotes(owner)
-	if err != nil {
-		return false, s.failInput("VOTEWITNESS", err)
+	if err := s.replaceVotes(owner, &v, merged); err != nil {
+		return false, err
 	}
+	if initialized {
+		s.stageResourceChange(owner, nil, nil, 0, 0)
+	}
+	s.load(addr).voting = &v
+	return true, nil
+}
+
+func initializeOldTronPower(owner *core.Account) bool {
+	if owner.OldTronPower != 0 {
+		return false
+	}
+	owner.OldTronPower = tronPower(owner)
+	if owner.OldTronPower == 0 {
+		owner.OldTronPower = -1
+	}
+	return true
+}
+
+func (s *vmExecutionState) replaceVotes(owner *core.Account, v *vmVoteState, merged []*core.Vote) error {
+	addr := owner.Address
+	var err error
 	// A re-vote must replace only NewVotes. Preserve the maintenance
 	// baseline even if this is the second vote in one contract call.
 	prev := v.votes
@@ -238,15 +287,14 @@ func (s *vmExecutionState) TVMVoteWitness(addr []byte, votes []tvm.WitnessVote) 
 		if errors.Is(err, db.ErrNotFound) && s.provider == nil {
 			prev = &core.Votes{Address: bytes.Clone(addr), OldVotes: cloneVotes(owner.GetVotes())}
 		} else if err != nil {
-			return false, s.failInput("VOTEWITNESS history", err)
+			return s.failInput("VOTEWITNESS history", err)
 		}
 		if !bytes.Equal(prev.GetAddress(), addr) {
-			return false, s.failInput("VOTEWITNESS", errors.New("pending vote address mismatch"))
+			return s.failInput("VOTEWITNESS", errors.New("pending vote address mismatch"))
 		}
 	}
 	v.votes = &core.Votes{Address: prev.Address, OldVotes: prev.OldVotes, NewVotes: merged}
-	s.load(addr).voting = &v
-	return true, nil
+	return nil
 }
 
 // VoteWitnessProcessor emits HashMap<ByteString,Long>.entrySet() order.

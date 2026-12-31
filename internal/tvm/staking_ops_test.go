@@ -44,8 +44,8 @@ func TestStakingOpsGating(t *testing.T) {
 		t.Fatal("staking opcode stack arity mismatch")
 	}
 
-	// Enabled execution is deferred: fails closed rather than mutating state.
-	if err := opStakingDeferred(nil, nil); !errors.Is(err, ErrStakingOpDeferred) {
-		t.Fatalf("opStakingDeferred = %v, want ErrStakingOpDeferred", err)
+	// Execution without a native ledger is deferred: fails closed rather than mutating state.
+	if err := opUnfreeze(&interpreter{evm: &EVM{}}, nil); !errors.Is(err, ErrStakingOpDeferred) {
+		t.Fatalf("opUnfreeze = %v, want ErrStakingOpDeferred", err)
 	}
 }

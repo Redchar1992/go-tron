@@ -365,16 +365,27 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		// New proposal rows may also be provably absent in an older snapshot
 		// and default to zero (DynamicPropertiesStore). Uncaptured read-set
 		// points still fail.
-		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || name == "FORK_VERSION_27" ||
+		forkVotes := bytes.HasPrefix(key, []byte("FORK_VERSION_"))
+		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || forkVotes || name == "VERSION_NUMBER" ||
 			name == "ALLOW_TVM_OSAKA" || name == "ALLOW_TVM_SELFDESTRUCT_RESTRICTION" ||
 			name == "ALLOW_STRICT_ECDSA_VALIDATION" || name == "CLOSE_EXCHANGE" ||
 			name == "ALLOW_HARDEN_EXCHANGE_CALCULATION" ||
 			name == "ALLOW_HARDEN_RESOURCE_CALCULATION" ||
+			name == "ALLOW_OPTIMIZE_TVM_STORAGE" || name == "ALLOW_OPTIMIZE_TVM_STORAGE_KEY" ||
+			name == "ALLOW_TVM_VOTE_POWER_OPTIMIZATION" ||
 			name == "ALLOW_TVM_RESOURCE_OPTIMIZATION") && errors.Is(e, db.ErrNotFound) {
 			return nil, e
 		}
 		if e != nil {
 			return nil, fmt.Errorf("required historical property %s: %v", name, e)
+		}
+		if forkVotes {
+			// Malformed inputs must fault the snapshot, not certify a
+			// reproducible permission rejection from a corrupt source.
+			if len(b) > 1024 {
+				return nil, fmt.Errorf("oversized native %s", name)
+			}
+			return b, nil
 		}
 		if name == "BLOCK_FILLED_SLOTS" {
 			if len(b) != 128 || len(bytes.Trim(b, "01")) != 0 {
@@ -383,19 +394,20 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 			return b, nil
 		}
 		switch name {
-		case "FORK_VERSION_27":
-			// Malformed inputs must fault the snapshot, not certify a
-			// reproducible permission rejection from a corrupt source.
-			if len(b) > 1024 {
-				return nil, errors.New("oversized native FORK_VERSION_27")
+		case "MIN_FROZEN_TIME":
+			if len(b) == 4 {
+				return be(int64(int32(binary.BigEndian.Uint32(b)))), nil
 			}
-			return b, nil
+		case "ALLOW_OPTIMIZE_TVM_STORAGE", "ALLOW_OPTIMIZE_TVM_STORAGE_KEY", "ALLOW_TVM_VOTE_POWER_OPTIMIZATION":
+			if len(b) == 8 && binary.BigEndian.Uint64(b) > 1 {
+				return nil, fmt.Errorf("invalid boolean property %s", name)
+			}
 		case "ACTIVE_DEFAULT_OPERATIONS":
 			if len(b) != 32 {
 				return nil, errors.New("invalid native ACTIVE_DEFAULT_OPERATIONS")
 			}
 			return b, nil
-		case "state_flag", "BLOCK_FILLED_SLOTS_INDEX", "TOTAL_SIGN_NUM":
+		case "state_flag", "BLOCK_FILLED_SLOTS_INDEX", "TOTAL_SIGN_NUM", "VERSION_NUMBER":
 			// DynamicPropertiesStore saves these as a signed Java int, not a long.
 			if len(b) != 4 {
 				return nil, fmt.Errorf("property %s is not a 4-byte int", name)
@@ -429,6 +441,15 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		case "vo":
 			return s.raw("votes", key)
 		}
+	case "sr":
+		if len(key) != 32 && len(key) != 48 {
+			return nil, errors.New("invalid physical storage key")
+		}
+		v, e := s.raw("storage-row", key)
+		if e == nil && len(v) != 32 {
+			return nil, errors.New("invalid storage word width")
+		}
+		return v, e
 	case "s":
 		if len(key) != 53 {
 			return nil, errors.New("invalid logical storage key")
@@ -454,6 +475,35 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 				return nil, fmt.Errorf("cannot resolve storage layout for %x: missing metadata", addr)
 			}
 			return nil, e
+		}
+		// The logical history point is also used by independent child
+		// comparison. A zero optimized row masks the old ring entry.
+		if hex.EncodeToString(addr) == block.HistoryAddress {
+			for _, name := range []string{"ALLOW_OPTIMIZE_TVM_STORAGE", "ALLOW_OPTIMIZE_TVM_STORAGE_KEY"} {
+				flag, err := s.logical([]byte("p/" + name))
+				if errors.Is(err, db.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				if binary.BigEndian.Uint64(flag) == 0 {
+					continue
+				}
+				hash, version, ok := state.ContractAddrHash(addr, m)
+				if !ok {
+					return nil, errors.New("invalid history storage metadata")
+				}
+				optimized, _ := state.PhysicalStorageKeysFromHash(hash, version, [32]byte(key[21:]))
+				v, err := s.logical(append([]byte("sr/"), optimized[:]...))
+				if errors.Is(err, db.ErrNotFound) {
+					break
+				}
+				if err == nil && [32]byte(v) == [32]byte{} {
+					return nil, db.ErrNotFound
+				}
+				return v, err
+			}
 		}
 		row, e := PhysicalRowKey(addr, [32]byte(key[21:]), m)
 		if e != nil {
