@@ -26,9 +26,6 @@ import (
 // frozenV2+delegated-out) - floor(old) (not V1's per-freeze floor).
 //
 // V2 resource delegation (57/58) is handled in stake2_delegate.go.
-// DEFERRED here: CancelAllUnfreezeV2 (59); TRON_POWER (new-resource-model,
-// proposal off); MortgageService.withdrawReward on unfreeze (no reward subsystem yet — vote
-// clearing IS applied).
 
 const unfreezeMaxTimes = 32 // UnfreezeBalanceV2Actuator.UNFREEZE_MAX_TIMES
 
@@ -91,10 +88,28 @@ func addResourceWeight(props *state.PropertyStore, res core.ResourceCode, delta 
 	return props.AddTotalEnergyWeight(delta)
 }
 
-// validV2Resource reports whether res is freezable under V2 (BANDWIDTH/ENERGY; TRON_POWER
-// needs the new-resource-model proposal, which go-tron does not process).
+// Delegation remains limited to bandwidth and energy even under the new model.
 func validV2Resource(res core.ResourceCode) bool {
 	return res == core.ResourceCode_BANDWIDTH || res == core.ResourceCode_ENERGY
+}
+
+func nativeResourceModel(st *state.State) (bool, error) {
+	v, _, err := st.Properties.GetInt64([]byte("ALLOW_NEW_RESOURCE_MODEL"))
+	return v == 1, err
+}
+
+func validateStakeResource(st *state.State, res core.ResourceCode) error {
+	if validV2Resource(res) {
+		return nil
+	}
+	model, err := nativeResourceModel(st)
+	if err != nil {
+		return err
+	}
+	if model && res == core.ResourceCode_TRON_POWER {
+		return nil
+	}
+	return fmt.Errorf("actuator: ResourceCode error, unsupported resource %v", res)
 }
 
 // requireStake2 fails a V2 contract closed unless the Stake2.0 proposal is active.
@@ -146,10 +161,7 @@ func (a freezeBalanceV2Actuator) Validate(ctx *Context) error {
 	if fb > acct.GetBalance() {
 		return errors.New("actuator: frozenBalance must be less than or equal to accountBalance")
 	}
-	if !validV2Resource(c.GetResource()) {
-		return fmt.Errorf("actuator: ResourceCode error, valid ResourceCode[BANDWIDTH, ENERGY], got %v", c.GetResource())
-	}
-	return nil
+	return validateStakeResource(ctx.State, c.GetResource())
 }
 
 func (a freezeBalanceV2Actuator) Execute(ctx *Context) error {
@@ -160,6 +172,13 @@ func (a freezeBalanceV2Actuator) Execute(ctx *Context) error {
 	acct, err := ctx.State.Accounts.Get(c.GetOwnerAddress())
 	if err != nil {
 		return err
+	}
+	model, err := nativeResourceModel(ctx.State)
+	if err != nil {
+		return err
+	}
+	if model {
+		initializeOldTronPower(acct)
 	}
 	res := c.GetResource()
 	old := weightV2(acct, res)
@@ -198,8 +217,8 @@ func (a unfreezeBalanceV2Actuator) Validate(ctx *Context) error {
 	if err != nil {
 		return fmt.Errorf("actuator: unfreezeV2 owner account missing: %w", err)
 	}
-	if !validV2Resource(c.GetResource()) {
-		return fmt.Errorf("actuator: ResourceCode error, valid ResourceCode[BANDWIDTH, Energy], got %v", c.GetResource())
+	if err := validateStakeResource(ctx.State, c.GetResource()); err != nil {
+		return err
 	}
 	if frozenV2Amount(acct, c.GetResource()) <= 0 {
 		return fmt.Errorf("actuator: no frozenBalance(%v)", c.GetResource())
@@ -241,6 +260,13 @@ func (a unfreezeBalanceV2Actuator) Execute(ctx *Context) error {
 		return err
 	}
 
+	model, err := nativeResourceModel(ctx.State)
+	if err != nil {
+		return err
+	}
+	if model {
+		initializeOldTronPower(acct)
+	}
 	// java-tron sweeps matured unfreezing entries back to balance first (unfreezeExpire).
 	sweepMaturedUnfrozenV2(acct, now)
 
@@ -257,8 +283,11 @@ func (a unfreezeBalanceV2Actuator) Execute(ctx *Context) error {
 		return err
 	}
 
-	if err := updateVoteOnUnfreezeV2(ctx.State, acct, c.GetOwnerAddress(), res); err != nil {
+	if err := updateVoteOnUnfreezeV2(ctx.State, acct, c.GetOwnerAddress(), res, model); err != nil {
 		return err
+	}
+	if model {
+		acct.OldTronPower = -1
 	}
 	return ctx.State.Accounts.Put(acct)
 }
@@ -279,15 +308,11 @@ func allTronPower(a *core.Account) int64 {
 // leaves votes untouched when remaining TRON power still covers all cast votes,
 // otherwise proportionally scales each vote down and records the delta in VotesStore
 // (preserving OldVotes from the last maintenance tally).
-func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, res core.ResourceCode) error {
+func updateVoteOnUnfreezeV2(st *state.State, acct *core.Account, owner []byte, res core.ResourceCode, newModel bool) error {
 	if len(acct.GetVotes()) == 0 {
 		return nil
 	}
-	newModel, _, err := st.Properties.GetInt64([]byte("ALLOW_NEW_RESOURCE_MODEL"))
-	if err != nil {
-		return err
-	}
-	next, changed := votesAfterUnfreezeV2(acct, res, newModel == 1)
+	next, changed := votesAfterUnfreezeV2(acct, res, newModel)
 	if !changed {
 		return nil
 	}

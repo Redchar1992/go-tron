@@ -8,7 +8,7 @@ var ErrSelfDestructLocked = errors.New("tvm: selfdestruct with locked resources"
 // adapter owns eligibility, any side effects and finalization at tx end.
 type selfDestructState interface {
 	TVMSelfDestructCost(beneficiary []byte) (uint64, error)
-	TVMSelfDestruct(owner, beneficiary []byte) error
+	TVMSelfDestruct(owner, beneficiary []byte) (int64, error)
 }
 
 func gasSelfDestruct(in *interpreter, sc *scope) (uint64, error) {
@@ -24,7 +24,8 @@ func opSelfDestruct(in *interpreter, sc *scope) error {
 		return ErrStaticStateChange
 	}
 	word, _ := sc.stack.pop()
-	if err := in.evm.state.(selfDestructState).TVMSelfDestruct(sc.contract.Self, wordToAddr(&word)); err != nil {
+	withdrawn, err := in.evm.state.(selfDestructState).TVMSelfDestruct(sc.contract.Self, wordToAddr(&word))
+	if err != nil {
 		if errors.Is(err, ErrSelfDestructLocked) {
 			sc.reverted = true
 			sc.stop = true
@@ -33,6 +34,9 @@ func opSelfDestruct(in *interpreter, sc *scope) error {
 		return err
 	}
 	in.evm.internalNonce++ // suicide
+	if withdrawn > 0 {
+		in.evm.internalNonce++
+	}
 	sc.stop = true
 	return nil
 }

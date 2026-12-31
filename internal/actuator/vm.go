@@ -85,6 +85,7 @@ func (a vmActuator) Validate(ctx *Context) error {
 
 func (a vmActuator) Execute(ctx *Context) error {
 	sdb := newVMStateDB(ctx.State, ctx.Block.Provider)
+	sdb.blackHoleAddress = ctx.Block.BlackHoleAddress
 
 	var owner, contractAddr, code, input []byte
 	var callValue, callTokenValue, tokenID, consumeUserPercent, originEnergyLimit int64

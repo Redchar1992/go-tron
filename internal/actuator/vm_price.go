@@ -301,6 +301,7 @@ func (s *vmExecutionState) prepareDeployment(meta *core.SmartContract) error {
 	}
 	meta.ContractAddress = bytes.Clone(s.root)
 	s.metadata = meta
+	s.deployment = meta
 	return nil
 }
 

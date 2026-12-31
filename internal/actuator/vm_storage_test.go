@@ -151,3 +151,83 @@ func TestTVMStorageAliasReadSet(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyAliasForkOnAbsentSlots(t *testing.T) {
+	for _, n := range []int{18, 19} {
+		w, addr, _, _ := storageWorld(t, 0, 0)
+		checkVMError(t, w.st.Properties.SaveLatestBlockHeaderTimestamp(1_700_000_000_000))
+		votes := make([]byte, 27)
+		for i := 0; i < n; i++ {
+			votes[i] = 1
+		}
+		checkVMError(t, w.st.DB.Put([]byte("p/FORK_VERSION_38"), votes))
+		before := w.Snapshot()
+		if _, ok, err := w.TVMStorage(addr, [32]byte{}); ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		alias := [32]byte{0: 1}
+		if _, _, err := w.TVMStorage(addr, alias); errors.Is(err, tvm.ErrOutOfTime) != (n == 19) {
+			t.Fatalf("votes=%d err=%v", n, err)
+		}
+		w.RevertToSnapshot(before)
+		if _, _, err := w.TVMStorage(addr, alias); err != nil {
+			t.Fatal("owner survived rollback", err)
+		}
+		// A write to the other key must also check ownership.
+		code := []byte{0x60, 1, 0x60, 0, byte(tvm.SSTORE)}
+		r := tvm.NewEVM(w, tvm.BlockContext{}, tvm.LatestVMConfig()).Execute(&tvm.Contract{Self: addr, Code: code}, nil, 50000)
+		if errors.Is(r.Err, tvm.ErrOutOfTime) != (n == 19) || (n == 18 && r.Err != nil) {
+			t.Fatal(n, r.Err)
+		}
+	}
+}
+
+func TestNestedStorageTimeout(t *testing.T) {
+	for _, op := range []tvm.OpCode{tvm.CALL, tvm.CALLTOKEN, tvm.CREATE} {
+		w, child, _, _ := storageWorld(t, 0, 0)
+		root := addr21(44)
+		checkVMError(t, w.st.Properties.SaveLatestBlockHeaderTimestamp(1_700_000_000_000))
+		checkVMError(t, w.st.DB.Put([]byte("p/FORK_VERSION_38"), []byte{1}))
+		// SSTORE(0,1) then SLOAD(2^248) hits the same legacy row.
+		body := append([]byte{0x60, 1, 0x60, 0, 0x55, 0x7f, 1}, make([]byte, 31)...)
+		body = append(body, 0x54)
+		var code []byte
+		if op == tvm.CREATE {
+			n := byte(len(body))
+			code = append([]byte{0x60, n, 0x60, 15, 0x60, 0, 0x39, 0x60, n, 0x60, 0, 0x60, 0, 0xf0, 0}, body...)
+		} else {
+			checkVMError(t, w.st.Contracts.PutCode(child, body))
+			code = []byte{0x60, 0, 0x60, 0, 0x60, 0, 0x60, 0}
+			if op == tvm.CALLTOKEN {
+				code = append(code, 0x62, 0x0f, 0x42, 0x41)
+			}
+			code = append(code, 0x60, 0, 0x73)
+			code = append(code, child[1:]...)
+			code = append(code, 0x62, 1, 0x86, 0xa0, byte(op), 0)
+		}
+		r := tvm.NewEVM(w, tvm.BlockContext{}, tvm.LatestVMConfig()).Execute(&tvm.Contract{Self: root, Code: code}, nil, 300000)
+		if !errors.Is(r.Err, tvm.ErrOutOfTime) || r.EnergyUsed != 300000 {
+			t.Fatalf("op=%x result=%+v", op, r)
+		}
+		if writes, _ := w.storageDelta(); len(writes) != 0 {
+			t.Fatalf("op=%x leaked writes %v", op, writes)
+		}
+	}
+}
+
+func TestLegacyAliasUsesConstructorVersion(t *testing.T) {
+	owner := addr21(70)
+	st, _ := newState(t, owner, 1)
+	checkVMError(t, st.Properties.SaveLatestBlockHeaderTimestamp(1_700_000_000_000))
+	checkVMError(t, st.DB.Put([]byte("p/FORK_VERSION_38"), []byte{1}))
+	checkVMError(t, st.Properties.PutInt64([]byte("ALLOW_TVM_COMPATIBLE_EVM"), 1))
+	w := voteWorld(st)
+	w.root = owner
+	checkVMError(t, w.prepareDeployment(&core.SmartContract{}))
+	// Version one hashes each slot before taking its suffix.
+	for _, slot := range [][32]byte{{}, {0: 1}} {
+		if _, _, err := w.TVMStorage(owner, slot); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

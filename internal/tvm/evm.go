@@ -185,6 +185,9 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 			evm.state.RevertToSnapshot(snap)
 			evm.logs = evm.logs[:logMark]
 			sc.returnData = nil
+			if errors.Is(perr, ErrOutOfTime) {
+				return perr
+			}
 			return sc.stack.push(uint256.Int{})
 		}
 		sc.returnData = out
@@ -210,6 +213,9 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 	if res.Err != nil || res.Reverted {
 		evm.state.RevertToSnapshot(snap)
 		evm.logs = evm.logs[:logMark]
+		if errors.Is(res.Err, ErrOutOfTime) {
+			return res.Err
+		}
 		if res.Err != nil {
 			sc.returnData = nil
 		} else {
@@ -346,6 +352,9 @@ func (evm *EVM) doCallToken(in *interpreter, sc *scope, to []byte,
 			evm.state.RevertToSnapshot(snap)
 			evm.logs = evm.logs[:logMark]
 			sc.returnData = nil
+			if errors.Is(perr, ErrOutOfTime) {
+				return perr
+			}
 			return sc.stack.push(uint256.Int{})
 		}
 		sc.returnData = out
@@ -369,6 +378,9 @@ func (evm *EVM) doCallToken(in *interpreter, sc *scope, to []byte,
 	if res.Err != nil || res.Reverted {
 		evm.state.RevertToSnapshot(snap)
 		evm.logs = evm.logs[:logMark]
+		if errors.Is(res.Err, ErrOutOfTime) {
+			return res.Err
+		}
 		if res.Err != nil {
 			sc.returnData = nil
 		} else {
@@ -447,6 +459,9 @@ func (evm *EVM) doCreate(in *interpreter, sc *scope, value *uint256.Int, initCod
 		evm.state.RevertToSnapshot(snap)
 		evm.logs = evm.logs[:logMark]
 		in.meter.restore(leftover)
+		if errors.Is(res.Err, ErrOutOfTime) {
+			return res.Err
+		}
 		if res.Err != nil {
 			sc.returnData = nil
 		} else {

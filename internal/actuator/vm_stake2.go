@@ -124,33 +124,40 @@ func (s *vmExecutionState) stageStake2Op(owner []byte, contract *core.Transactio
 	return true, balDelta, nil
 }
 
-func (s *vmExecutionState) TVMUnfreezeBalanceV2(owner []byte, amount int64, resource byte) (bool, error) {
+func (s *vmExecutionState) TVMUnfreezeBalanceV2(owner []byte, amount int64, resource byte) (bool, int64, error) {
 	kind := core.ResourceCode(resource)
 	model, err := s.newResourceModel()
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if amount <= 0 || (!validV2Resource(kind) && !(model && kind == core.ResourceCode_TRON_POWER)) {
-		return false, nil
+		return false, 0, nil
 	}
 	a, err := s.voteAccount(owner)
 	if err != nil || a == nil || frozenV2Amount(a, kind) < amount {
-		return false, err
+		return false, 0, err
 	}
 	now, err := s.st.Properties.LatestBlockHeaderTimestamp()
 	if err != nil {
-		return false, s.failInput("UNFREEZEBALANCEV2", err)
+		return false, 0, s.failInput("UNFREEZEBALANCEV2", err)
 	}
 	days, err := s.st.Properties.UnfreezeDelayDays()
 	if err != nil {
-		return false, s.failInput("UNFREEZEBALANCEV2", err)
+		return false, 0, s.failInput("UNFREEZEBALANCEV2", err)
 	}
 	if days <= 0 || unfreezingV2Count(a, now) >= unfreezeMaxTimes {
-		return false, nil
+		return false, 0, nil
 	}
-	v, err := s.settleVotes(a)
+	vote, err := s.TVMVoteEnabled()
 	if err != nil {
-		return false, s.failInput("UNFREEZEBALANCEV2 rewards", err)
+		return false, 0, err
+	}
+	var v vmVoteState
+	if vote {
+		v, err = s.settleVotes(a)
+		if err != nil {
+			return false, 0, s.failInput("UNFREEZEBALANCEV2 rewards", err)
+		}
 	}
 	if model {
 		initializeOldTronPower(a)
@@ -162,37 +169,34 @@ func (s *vmExecutionState) TVMUnfreezeBalanceV2(owner []byte, amount int64, reso
 	a.UnfrozenV2 = append(a.UnfrozenV2, &core.Account_UnFreezeV2{Type: kind, UnfreezeAmount: amount, UnfreezeExpireTime: now + days*frozenPeriodMs})
 	old := weightV2(a, kind)
 	addFrozenV2(a, kind, -amount)
-	vote, err := s.TVMVoteEnabled()
-	if err != nil {
-		return false, err
-	}
 	if vote {
 		if next, changed := votesAfterUnfreezeV2(a, kind, model); changed {
 			if err := s.replaceVotes(a, &v, next); err != nil {
-				return false, err
+				return false, 0, err
 			}
 		}
 	}
 	if model {
 		a.OldTronPower = -1
 	}
-	s.load(owner).voting = &v
+	if vote {
+		s.load(owner).voting = &v
+	}
 	if credit > 0 {
 		s.AddBalance(owner, uint256.NewInt(uint64(credit)))
 	}
 	s.stageResourceChange(a, nil, nil, kind, weightV2(a, kind)-old)
-	return true, nil
+	return true, credit, nil
 }
 
-func (s *vmExecutionState) TVMCancelAllUnfreezeV2(owner []byte) (bool, error) {
+func (s *vmExecutionState) TVMCancelAllUnfreezeV2(owner []byte) (bool, int64, error) {
 	c, err := buildStake2Contract(core.Transaction_Contract_CancelAllUnfreezeV2Contract, &core.CancelAllUnfreezeV2Contract{
 		OwnerAddress: bytes.Clone(owner),
 	})
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
-	ok, _, err := s.stageStake2Op(owner, c)
-	return ok, err
+	return s.stageStake2Op(owner, c)
 }
 
 func (s *vmExecutionState) TVMWithdrawExpireUnfreeze(owner []byte) (int64, error) {

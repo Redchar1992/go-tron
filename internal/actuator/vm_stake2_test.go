@@ -1,9 +1,11 @@
 package actuator
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 
+	"github.com/Redchar1992/go-tron/internal/crypto"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 	"github.com/Redchar1992/go-tron/internal/state"
@@ -208,5 +210,83 @@ func TestTVMStake2Precompiles0x0bTo0x12(t *testing.T) {
 	// owner now has 6_000_000 frozen, 5_000_000 used -> clean = 1_000_000, used = 5_000_000, restore = 86400
 	if clean, used, sec := wordVal(chk, 0), wordVal(chk, 1), wordVal(chk, 2); clean != 1_000_000 || used != 5_000_000 || sec != 86_400 {
 		t.Fatalf("CheckUnDelegateResource = (%d, %d, %d), want (1000000, 5000000, 86400)", clean, used, sec)
+	}
+}
+
+func TestCreateNonceAfterImplicitWithdrawalInChild(t *testing.T) {
+	owner, child := addr21(60), addr21(61)
+	txID := bytes.Repeat([]byte{7}, 32)
+	for _, tc := range []struct {
+		name    string
+		code    []byte
+		matured bool
+	}{
+		{"unfreeze", []byte{0x60, 1, 0x60, 0, byte(tvm.UNFREEZEBALANCEV2)}, true},
+		{"unfreeze and revert", []byte{0x60, 1, 0x60, 0, byte(tvm.UNFREEZEBALANCEV2), 0x60, 0, 0x60, 0, 0xfd}, true},
+		{"cancel", []byte{byte(tvm.CANCELALLUNFREEZEV2)}, true},
+		{"inherit", append(append([]byte{0x73}, owner[1:]...), 0xff), true},
+		{"without withdrawal", []byte{0x60, 1, 0x60, 0, byte(tvm.UNFREEZEBALANCEV2)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &core.Account{Address: child, FrozenV2: []*core.Account_FreezeV2{{Amount: 2e6}}}
+			nonce := uint64(2) // CALL and resource operation
+			if tc.matured {
+				a.UnfrozenV2 = []*core.Account_UnFreezeV2{{UnfreezeAmount: 7, UnfreezeExpireTime: 3000}, {UnfreezeAmount: 5, UnfreezeExpireTime: 2000}}
+				nonce++ // one aggregate withdrawal
+			}
+			w := tip944World(t, a, 1, 1, 14)
+			checkVMError(t, w.st.Accounts.Put(&core.Account{Address: owner, Type: core.AccountType_Contract}))
+			checkVMError(t, w.st.Properties.PutInt64([]byte("ALLOW_CANCEL_ALL_UNFREEZE_V2"), 1))
+			checkVMError(t, w.st.Contracts.PutCode(child, tc.code))
+			// CALL child, CREATE an empty contract and return the created address.
+			code := append([]byte{0x60, 0, 0x60, 0, 0x60, 0, 0x60, 0, 0x60, 0, 0x73}, child[1:]...)
+			code = append(code, 0x62, 3, 0x0d, 0x40, 0xf1, 0x50, 0x60, 0, 0x60, 0, 0x60, 0, 0xf0, 0x60, 0, 0x52, 0x60, 32, 0x60, 0, 0xf3)
+			evm := tvm.NewEVM(w, tvm.BlockContext{}, tvm.LatestVMConfig())
+			evm.SetRootTxID(txID)
+			r := evm.Execute(&tvm.Contract{Self: owner, Code: code}, nil, 500000)
+			want := crypto.Keccak256(txID, binary.BigEndian.AppendUint64(nil, nonce))[12:]
+			if r.Err != nil || len(r.Return) != 32 || !bytes.Equal(r.Return[12:], want) {
+				t.Fatalf("CREATE got %x err=%v input=%v want %x", r.Return, r.Err, w.inputErr, want)
+			}
+		})
+	}
+}
+
+func TestUnfreezeWithoutTVMVoteDoesNotSettle(t *testing.T) {
+	owner, sr := addr21(64), addr21(65)
+	for _, v2 := range []bool{false, true} {
+		a := &core.Account{Address: owner, Allowance: 17, LatestWithdrawTime: 42, Frozen: []*core.Account_Frozen{{FrozenBalance: 1e6}}, FrozenV2: []*core.Account_FreezeV2{{Amount: 2e6}}, Votes: []*core.Vote{{VoteAddress: sr, VoteCount: 1}}}
+		w := tip944World(t, a, 1, 1, 14)
+		checkVMError(t, w.st.Properties.PutInt64([]byte("ALLOW_TVM_VOTE"), 0))
+		checkVMError(t, w.st.Properties.SaveCurrentCycleNumber(8))
+		checkVMError(t, w.st.Delegation.SetBeginCycle(owner, 2))
+		if n, err := w.TVMWithdrawReward(owner, 3000); n != 0 || err != nil || w.load(owner).voting != nil {
+			t.Fatal("disabled withdrawal", n, err)
+		}
+		if v, err := w.settleVotes(a); err != nil || v.advance || v.snapshot != nil {
+			t.Fatal("disabled settlement", v, err)
+		}
+		var ok bool
+		var err error
+		if v2 {
+			ok, _, err = w.TVMUnfreezeBalanceV2(owner, 1e6, 0)
+		} else {
+			ok, err = w.TVMUnfreezeBalance(owner, owner, 0)
+		}
+		if !ok || err != nil {
+			t.Fatal(v2, ok, err)
+		}
+		checkVMError(t, w.Flush())
+		got, err := w.st.Accounts.Get(owner)
+		checkVMError(t, err)
+		if got.OldTronPower != -1 || got.Allowance != 17 || got.LatestWithdrawTime != 42 || (len(got.Votes) == 1) != v2 {
+			t.Fatal(v2, got)
+		}
+		if n, err := w.st.Delegation.GetBeginCycle(owner); err != nil || n != 2 {
+			t.Fatal("reward cycle changed", n, err)
+		}
+		if av, err := w.st.Delegation.GetAccountVote(8, owner); err != nil || av != nil {
+			t.Fatal("reward snapshot created", av, err)
+		}
 	}
 }

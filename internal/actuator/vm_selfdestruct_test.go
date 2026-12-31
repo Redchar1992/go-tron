@@ -7,6 +7,8 @@ import (
 
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/state"
+	"github.com/Redchar1992/go-tron/internal/tvm"
 )
 
 // An outer success alone cannot distinguish an executed constructor from
@@ -141,7 +143,7 @@ func TestVMChildDeletionRestoresOnRevert(t *testing.T) {
 	world.CreateAccount(child)
 	world.load(child).childMetadata = &core.SmartContract{ContractAddress: child}
 	before := world.Snapshot()
-	if err := world.TVMSelfDestruct(child, owner); err != nil {
+	if _, err := world.TVMSelfDestruct(child, owner); err != nil {
 		t.Fatal(err)
 	}
 	after := world.Snapshot()
@@ -212,5 +214,91 @@ func TestVMZeroBalanceSelfDestructCreatesBeneficiarySolidity059(t *testing.T) {
 	}
 	if acct.OwnerPermission == nil || len(acct.ActivePermission) != 1 || acct.ActivePermission[0].Id != 2 {
 		t.Fatalf("beneficiary missing default multi-sign permissions: owner=%v active=%v", acct.OwnerPermission, acct.ActivePermission)
+	}
+}
+
+func TestSelfDestructBlackholeLiquidAndStake(t *testing.T) {
+	for _, tokens := range []int64{0, 1} {
+		owner, hole := addr21(80), addr21(81)
+		a := &core.Account{Address: owner, Balance: 30, Allowance: 12, AssetV2: map[string]int64{"1000001": 9}, UnfrozenV2: []*core.Account_UnFreezeV2{{UnfreezeAmount: 7, UnfreezeExpireTime: 3000}}}
+		w := tip944World(t, a, 1, 1, 14)
+		w.ctx.Block.BlackHoleAddress = hole
+		checkVMError(t, w.st.Properties.PutInt64([]byte("ALLOW_TVM_SELFDESTRUCT_RESTRICTION"), 0))
+		checkVMError(t, w.st.Properties.PutInt64([]byte("ALLOW_TVM_TRANSFER_TRC10"), tokens))
+		checkVMError(t, w.st.Accounts.Put(&core.Account{Address: hole, Balance: -100, AssetV2: map[string]int64{"1000001": 4}}))
+		if n, err := w.TVMSelfDestruct(owner, owner); err != nil || n != 7 {
+			t.Fatal(n, err)
+		}
+		if !w.load(owner).selfDestructed || !w.load(owner).destroyChild {
+			t.Fatal("missing destructive marker")
+		}
+		checkVMError(t, w.Flush())
+		got, err := w.st.Accounts.Get(hole)
+		checkVMError(t, err)
+		if got.Balance != -100+7+42*tokens || got.AssetV2["1000001"] != 4+9*tokens {
+			t.Fatalf("transfer=%d received %v", tokens, got)
+		}
+		if _, err := w.st.Accounts.Get(owner); !errors.Is(err, db.ErrNotFound) {
+			t.Fatal("owner survived", err)
+		}
+	}
+}
+
+func TestSelfDestructMarkerForkAndRevert(t *testing.T) {
+	for _, active := range []byte{0, 1} {
+		owner, other := addr21(71), addr21(72)
+		w := tip944World(t, &core.Account{Address: owner, Balance: 3e6}, 1, 1, 14)
+		checkVMError(t, w.st.Accounts.Put(&core.Account{Address: other, Balance: 1}))
+		checkVMError(t, w.st.Properties.SaveLatestBlockHeaderTimestamp(1_700_000_000_000))
+		checkVMError(t, w.st.DB.Put([]byte("p/FORK_VERSION_37"), []byte{active}))
+		snap := w.Snapshot()
+		if _, err := w.TVMSelfDestruct(owner, owner); err != nil {
+			t.Fatal(err)
+		}
+		if !w.load(owner).selfDestructed || w.load(owner).destroyChild {
+			t.Fatal("restricted self marker")
+		}
+		ok, err := w.TVMFreezeBalanceV2(owner, 1e6, 0)
+		if ok != (active == 0) || errors.Is(err, tvm.ErrOutOfTime) != (active == 1) {
+			t.Fatal(active, ok, err)
+		}
+		if _, err := w.TVMSelfDestruct(other, owner); errors.Is(err, tvm.ErrOutOfTime) != (active == 1) {
+			t.Fatal(active, err)
+		}
+		if w.load(other).selfDestructed != (active == 0) {
+			t.Fatal("wrong beneficiary failure state")
+		}
+		w.RevertToSnapshot(snap)
+		if ok, err := w.TVMFreezeBalanceV2(owner, 1e6, 0); !ok || err != nil {
+			t.Fatal("reverted marker remained", err)
+		}
+	}
+}
+
+type suicideCheckpoint struct{ *db.MemKV }
+
+func (*suicideCheckpoint) CheckpointView() {}
+
+func TestSelfDestructSignedCheckpointBalance(t *testing.T) {
+	st := state.New(db.NewDatabase(&suicideCheckpoint{db.NewMemKV()}))
+	owner, hole, other := addr21(91), addr21(92), addr21(93)
+	for key, value := range map[string]int64{"ALLOW_TVM_SELFDESTRUCT_RESTRICTION": 0, "ALLOW_TVM_FREEZE": 0, "ALLOW_TVM_VOTE": 0, "UNFREEZE_DELAY_DAYS": 0, "ALLOW_TVM_TRANSFER_TRC10": 1} {
+		checkVMError(t, st.Properties.PutInt64([]byte(key), value))
+	}
+	for addr, bal := range map[string]int64{string(owner): 15, string(hole): -20, string(other): -20} {
+		checkVMError(t, st.Accounts.Put(&core.Account{Address: []byte(addr), Balance: bal}))
+	}
+	w := voteWorld(st)
+	w.ctx.Block.BlackHoleAddress = hole
+	if _, err := w.TVMSelfDestruct(owner, owner); err != nil {
+		t.Fatal(err)
+	}
+	if w.load(other).balanceErr == nil {
+		t.Fatal("negative non-Blackhole balance accepted")
+	}
+	checkVMError(t, w.Flush())
+	a, err := st.Accounts.Get(hole)
+	if err != nil || a.Balance != -5 {
+		t.Fatal(a, err)
 	}
 }

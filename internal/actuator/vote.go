@@ -3,22 +3,13 @@ package actuator
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/Redchar1992/go-tron/internal/address"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
 
-// VoteWitnessContract actuator — DPoS vote casting. An account spends its "TRON power" (all
-// staked TRX except TRON_POWER-typed V2 stake) on candidate witnesses; the votes are recorded
-// on the account and in the VotesStore, and the maintenance window later tallies (new - old)
-// into each witness's vote count to elect the 27 SRs.
-//
-// Faithful to java-tron VoteWitnessActuator.countVoteAccount. DEFERRED: the
-// MortgageService.withdrawReward(owner) settlement countVoteAccount runs first (it flushes
-// pending vote rewards into the account's allowance before re-voting) — go-tron has no reward
-// subsystem yet (the per-cycle vote/block reward accounting + maintenance SR election + the
-// WithdrawBalance actuator are the next slice), so on a chain with no accrued rewards it is a
-// no-op. Vote CASTING + the VotesStore are exact; vote TALLYING (maintenance) is deferred.
+// VoteWitnessContract records each account's vote delta for maintenance.
 const maxVoteNumber = 30 // Parameter.ChainConstant.MAX_VOTE_NUMBER
 
 // tronPower is AccountCapsule.getTronPower(): the account's total vote power in sun — every
@@ -84,10 +75,21 @@ func (a voteWitnessActuator) Validate(ctx *Context) error {
 		if !has {
 			return fmt.Errorf("actuator: witness [%x] does not exist", v.GetVoteAddress())
 		}
+		if v.GetVoteCount() > math.MaxInt64/trxPrecision-sum {
+			return errors.New("actuator: vote power overflow")
+		}
 		sum += v.GetVoteCount()
 	}
 	// Votes are in whole TRX; the account's power is in sun.
-	if sum*trxPrecision > tronPower(owner) {
+	model, err := nativeResourceModel(ctx.State)
+	if err != nil {
+		return err
+	}
+	power := tronPower(owner)
+	if model {
+		power = allTronPower(owner)
+	}
+	if sum*trxPrecision > power {
 		return errors.New("actuator: the total number of votes exceeds the tronPower")
 	}
 	return nil
@@ -98,22 +100,24 @@ func (a voteWitnessActuator) Execute(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	owner, err := ctx.State.Accounts.Get(c.GetOwnerAddress())
-	if err != nil {
-		return err
-	}
-
 	// Settle pending vote rewards first (mortgageService.withdrawReward): flush accrued rewards
 	// into the account's allowance before its votes are overwritten. No-op unless
 	// allowChangeDelegation. Re-read the account afterward — WithdrawReward mutates its allowance.
 	if err := WithdrawReward(ctx.State, c.GetOwnerAddress()); err != nil {
 		return err
 	}
-	owner, err = ctx.State.Accounts.Get(c.GetOwnerAddress())
+	owner, err := ctx.State.Accounts.Get(c.GetOwnerAddress())
 	if err != nil {
 		return err
 	}
 
+	model, err := nativeResourceModel(ctx.State)
+	if err != nil {
+		return err
+	}
+	if model {
+		initializeOldTronPower(owner)
+	}
 	// The VotesStore entry keeps OLD votes (last maintenance tally). A first-time voter seeds
 	// OldVotes from the account's current votes; then NewVotes is replaced by this cast.
 	votes, err := ctx.State.Votes.Get(c.GetOwnerAddress())

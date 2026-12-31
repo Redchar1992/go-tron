@@ -338,3 +338,36 @@ func TestUnfreezeV2UpdateVotes(t *testing.T) {
 		t.Fatalf("NewVotes after re-vote = %+v, want (sr1:40)", vs.NewVotes)
 	}
 }
+
+func TestNativeStakeAndVoteNewResourceModel(t *testing.T) {
+	owner, sr := addr21(53), addr21(54)
+	st := stakedVoter(t, owner, 2, sr)
+	enableStake2(t, st)
+	tp := core.ResourceCode_TRON_POWER
+	if _, err := Apply(st, freezeV2Tx(t, owner, 1e6, tp), BlockContext{}); err == nil {
+		t.Fatal("TRON_POWER enabled before proposal")
+	}
+	checkVMError(t, st.Properties.PutInt64([]byte("ALLOW_NEW_RESOURCE_MODEL"), 1))
+	mustApply(t, st, freezeV2Tx(t, owner, 1e6, tp))
+	check := func(old, weight int64) {
+		t.Helper()
+		a, err := st.Accounts.Get(owner)
+		checkVMError(t, err)
+		n, _, err := st.Properties.GetInt64([]byte("TOTAL_TRON_POWER_WEIGHT"))
+		if err != nil || a.OldTronPower != old || n != weight {
+			t.Fatal(a, n, err)
+		}
+	}
+	check(2e6, 1)
+	mustApply(t, st, voteTx(t, owner, vote(sr, 3)))
+	mustApply(t, st, unfreezeV2Tx(t, owner, 1e6, tp))
+	check(-1, 0)
+	if _, err := Apply(st, voteTx(t, owner, vote(sr, 1)), BlockContext{}); err == nil {
+		t.Fatal("used invalidated power")
+	}
+	st = stakedVoter(t, owner, 2, sr)
+	enableStake2(t, st)
+	checkVMError(t, st.Properties.PutInt64([]byte("ALLOW_NEW_RESOURCE_MODEL"), 1))
+	mustApply(t, st, voteTx(t, owner, vote(sr, 2)))
+	check(2e6, 0)
+}

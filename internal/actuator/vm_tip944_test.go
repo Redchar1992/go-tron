@@ -162,7 +162,9 @@ func TestTIP944SelfDestruct(t *testing.T) {
 			a := &core.Account{Address: owner, Balance: 30, Allowance: 12, OldTronPower: 7e6, Votes: []*core.Vote{{VoteAddress: to, VoteCount: 1}}, Frozen: []*core.Account_Frozen{{FrozenBalance: tc.net}}, FrozenV2: []*core.Account_FreezeV2{{Amount: tc.v2}}}
 			w := tip944World(t, a, tc.tip, tc.model, 14)
 			checkVMError(t, w.st.Accounts.Put(&core.Account{Address: to, Frozen: []*core.Account_Frozen{{FrozenBalance: 4e6}}}))
-			checkVMError(t, w.TVMSelfDestruct(owner, to))
+			if _, err := w.TVMSelfDestruct(owner, to); err != nil {
+				t.Fatal(err)
+			}
 			checkVMError(t, w.Flush())
 			got, err := w.st.Accounts.Get(owner)
 			checkVMError(t, err)
@@ -199,7 +201,7 @@ func TestTIP944Stake2Ordering(t *testing.T) {
 		if ok, err := w.TVMVoteWitness(owner, []tvm.WitnessVote{{Address: sr, Count: 4}}); !ok || err != nil {
 			t.Fatal(ok, err)
 		}
-		if ok, err := w.TVMUnfreezeBalanceV2(owner, 1e6, 0); !ok || err != nil {
+		if ok, _, err := w.TVMUnfreezeBalanceV2(owner, 1e6, 0); !ok || err != nil {
 			t.Fatal(ok, err)
 		}
 		if power, err := w.TVMTotalVotes(owner); err != nil || power != 2 {
@@ -208,7 +210,7 @@ func TestTIP944Stake2Ordering(t *testing.T) {
 		if n, err := w.TVMVotes(owner, nil); err != nil || n != 0 {
 			t.Fatal(n, err)
 		}
-		if err := w.TVMSelfDestruct(owner, sr); !errors.Is(err, tvm.ErrSelfDestructLocked) {
+		if _, err := w.TVMSelfDestruct(owner, sr); !errors.Is(err, tvm.ErrSelfDestructLocked) {
 			t.Fatal(err)
 		}
 		checkVMError(t, w.Flush())
@@ -252,13 +254,17 @@ func TestTIP944PendingDeletionAndRevert(t *testing.T) {
 	checkVMError(t, w.st.Witnesses.Put(&core.Witness{Address: sr}))
 	checkVMError(t, w.st.Accounts.Put(&core.Account{Address: hole, Balance: -100}))
 	// Restricted self-beneficiary does nothing.
-	checkVMError(t, w.TVMSelfDestruct(owner, owner))
+	if _, err := w.TVMSelfDestruct(owner, owner); err != nil {
+		t.Fatal(err)
+	}
 	if len(w.stakeOps) != 0 || w.load(owner).voting != nil {
 		t.Fatal("self-beneficiary modified votes or stake")
 	}
 	checkVMError(t, w.st.Properties.PutInt64([]byte("ALLOW_TVM_SELFDESTRUCT_RESTRICTION"), 0))
 	snap := w.Snapshot()
-	checkVMError(t, w.TVMSelfDestruct(owner, owner))
+	if _, err := w.TVMSelfDestruct(owner, owner); err != nil {
+		t.Fatal(err)
+	}
 	if n, err := w.TVMTotalVotes(owner); err != nil || n != 0 {
 		t.Fatal(n, err)
 	}
@@ -272,7 +278,9 @@ func TestTIP944PendingDeletionAndRevert(t *testing.T) {
 	if n, err := w.TVMVotes(owner, nil); err != nil || n != 2 {
 		t.Fatal(n, err)
 	}
-	checkVMError(t, w.TVMSelfDestruct(owner, owner))
+	if _, err := w.TVMSelfDestruct(owner, owner); err != nil {
+		t.Fatal(err)
+	}
 	checkVMError(t, w.Flush())
 	if _, err := w.st.Accounts.Get(owner); !errors.Is(err, db.ErrNotFound) {
 		t.Fatal(err)

@@ -384,6 +384,9 @@ func (s *vmExecutionState) TVMFreezeBalanceV2(addr []byte, amount int64, resourc
 	if owner == nil {
 		return false, nil
 	}
+	if err := s.checkSelfDestructed(addr); err != nil {
+		return false, err
+	}
 	principal := frozenV2Amount(owner, kind)
 	delegated := delegatedOutV2(owner, kind)
 	if !bytes.Equal(owner.GetAddress(), addr) || principal < 0 || delegated < 0 || math.MaxInt64-principal < delegated || math.MaxInt64-principal-delegated < amount {

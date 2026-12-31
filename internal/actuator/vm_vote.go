@@ -76,15 +76,24 @@ func (s *vmExecutionState) voteAccount(addr []byte) (*core.Account, error) {
 	return a, nil
 }
 
+func openingVotes(owner *core.Account) vmVoteState {
+	return vmVoteState{allowance: owner.GetAllowance(), lastWithdraw: owner.GetLatestWithdrawTime()}
+}
+
 // VoteRewardUtil.withdrawReward always uses the Vi index, including for
 // the saved vote set at the first cycle of a two-part reward interval.
 func (s *vmExecutionState) settleVotes(owner *core.Account) (vmVoteState, error) {
+	// VoteRewardUtil.withdrawReward is a no-op even when called by a
+	// processor enabled independently of the TVM vote opcodes.
+	if enabled, err := s.TVMVoteEnabled(); err != nil || !enabled {
+		return openingVotes(owner), err
+	}
 	addr := owner.GetAddress()
 	a := s.load(addr)
 	if a.voting != nil {
 		return *a.voting, nil
 	}
-	v := vmVoteState{allowance: owner.GetAllowance(), lastWithdraw: owner.GetLatestWithdrawTime()}
+	v := openingVotes(owner)
 	if a.balanceErr != nil {
 		return v, a.balanceErr
 	}
@@ -147,6 +156,9 @@ func (v *vmVoteState) flush(st *state.State, acct *core.Account) error {
 }
 
 func (s *vmExecutionState) TVMWithdrawReward(addr []byte, nowMS int64) (int64, error) {
+	if enabled, err := s.TVMVoteEnabled(); err != nil || !enabled {
+		return 0, err
+	}
 	if s.ctx != nil && s.ctx.Block.IsGenesisWitness != nil {
 		if s.ctx.Block.IsGenesisWitness(addr) {
 			return 0, nil

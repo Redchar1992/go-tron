@@ -256,10 +256,17 @@ func (s *StorageStore) Delete(addr []byte, slot [32]byte) error {
 // is checked first; an explicit all-zero value under the 48-byte key is a
 // tombstone that suppresses fallback to the legacy 32-byte key.
 func (s *StorageStore) Get(addr []byte, slot [32]byte) (value [32]byte, present bool, err error) {
-	// Checkpoint system writes (e.g. block history) are tracked by their
-	// logical s/ key. TVM execution supplies its proposal snapshot to ReadSlot.
-	row, err := s.ReadSlot(addr, slot, !s.db.IsCheckpointView(), nil)
-	return row.Value, row.Source != SlotAbsent && !(row.Source == SlotNew && row.Value == [32]byte{}), err
+	// Checkpoint reads must also see physical writes in the current block
+	// session, which are newer than the immutable logical snapshot.
+	optimized := true
+	if s.db.IsCheckpointView() {
+		optimized, err = (&PropertyStore{db: s.db}).AllowTVMStorageOptimization()
+		if err != nil {
+			return value, false, err
+		}
+	}
+	row, err := s.ReadSlot(addr, slot, optimized, nil)
+	return row.Value, row.Present(), err
 }
 
 // SlotSource records which native row supplied a TVM read. In particular a
@@ -272,12 +279,17 @@ const (
 	SlotNew
 	SlotLegacy
 	SlotSuppressed // another logical slot owns this legacy key
+	SlotUnread     // system put without a preceding Storage.getValue
 )
 
 type StorageRead struct {
 	Source    SlotSource
 	Value     [32]byte
 	LegacyKey [32]byte
+}
+
+func (r StorageRead) Present() bool {
+	return r.Source == SlotLogical || r.Source == SlotLegacy || (r.Source == SlotNew && r.Value != [32]byte{})
 }
 
 // ReadSlot probes the optimized row before consulting the legacy owner.
@@ -352,7 +364,7 @@ func (s *StorageStore) CommitOptimized(addr []byte, slot, value [32]byte, source
 	if !ok {
 		return s.Put(addr, slot, value)
 	}
-	if source == SlotLogical {
+	if source == SlotLogical || (source == SlotUnread && !s.db.IsCheckpointView()) {
 		if err := s.db.Delete(nsKey(storagePrefix, storageRowKey(addr, slot))); err != nil {
 			return err
 		}
@@ -360,7 +372,7 @@ func (s *StorageStore) CommitOptimized(addr []byte, slot, value [32]byte, source
 	if err := s.db.Put(nsKey(rawStoragePrefix, newKey[:]), value[:]); err != nil {
 		return err
 	}
-	if source == SlotLegacy || source == SlotSuppressed {
+	if source == SlotLegacy || source == SlotSuppressed || source == SlotUnread {
 		return s.db.Delete(nsKey(rawStoragePrefix, oldKey[:]))
 	}
 	return nil

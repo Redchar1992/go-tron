@@ -189,13 +189,19 @@ func (s *vmExecutionState) TVMUnfreezeBalance(owner, to []byte, kind byte) (bool
 	if err != nil {
 		return false, err
 	}
+	vote, err := s.TVMVoteEnabled()
+	if err != nil {
+		return false, err
+	}
 	var v vmVoteState
 	var v2 bool
-	if optimize {
+	if optimize && vote {
 		v, err = s.settleVotes(a)
 		if err != nil {
 			return false, s.failInput("UNFREEZE rewards", err)
 		}
+	}
+	if optimize {
 		initializeOldTronPower(a)
 		v2, err = s.TVMFreezeV2()
 		if err != nil {
@@ -212,10 +218,6 @@ func (s *vmExecutionState) TVMUnfreezeBalance(owner, to []byte, kind byte) (bool
 
 	clearVotes := optimize && v2 && a.OldTronPower != -1
 	if !v2 && len(a.Votes) > 0 {
-		vote, err := s.TVMVoteEnabled()
-		if err != nil {
-			return false, err
-		}
 		var used int64
 		for _, entry := range a.Votes {
 			used += entry.VoteCount
@@ -229,6 +231,11 @@ func (s *vmExecutionState) TVMUnfreezeBalance(owner, to []byte, kind byte) (bool
 		}
 	}
 	if clearVotes {
+		// UnfreezeBalanceProcessor clears legacy votes under TIP-944 + V2
+		// even when VoteRewardUtil is disabled. Preserve reward fields.
+		if !vote {
+			v = openingVotes(a)
+		}
 		if err := s.replaceVotes(a, &v, nil); err != nil {
 			return false, err
 		}
@@ -236,7 +243,7 @@ func (s *vmExecutionState) TVMUnfreezeBalance(owner, to []byte, kind byte) (bool
 	if optimize {
 		a.OldTronPower = -1
 	}
-	if optimize || clearVotes {
+	if (optimize && vote) || clearVotes {
 		s.load(owner).voting = &v
 	}
 	s.AddBalance(owner, uint256.NewInt(uint64(amount)))

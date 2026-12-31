@@ -365,7 +365,7 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 		// New proposal rows may also be provably absent in an older snapshot
 		// and default to zero (DynamicPropertiesStore). Uncaptured read-set
 		// points still fail.
-		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || name == "FORK_VERSION_27" ||
+		if (name == "BLOCK_HASH_HISTORY_INSTALLED" || name == "FORK_VERSION_27" || name == "FORK_VERSION_37" || name == "FORK_VERSION_38" ||
 			name == "ALLOW_TVM_OSAKA" || name == "ALLOW_TVM_SELFDESTRUCT_RESTRICTION" ||
 			name == "ALLOW_STRICT_ECDSA_VALIDATION" || name == "CLOSE_EXCHANGE" ||
 			name == "ALLOW_HARDEN_EXCHANGE_CALCULATION" ||
@@ -385,11 +385,19 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 			return b, nil
 		}
 		switch name {
-		case "FORK_VERSION_27":
+		case "MIN_FROZEN_TIME":
+			if len(b) == 4 {
+				return be(int64(int32(binary.BigEndian.Uint32(b)))), nil
+			}
+		case "ALLOW_OPTIMIZE_TVM_STORAGE", "ALLOW_OPTIMIZE_TVM_STORAGE_KEY", "ALLOW_TVM_VOTE_POWER_OPTIMIZATION":
+			if len(b) == 8 && binary.BigEndian.Uint64(b) > 1 {
+				return nil, fmt.Errorf("invalid boolean property %s", name)
+			}
+		case "FORK_VERSION_27", "FORK_VERSION_37", "FORK_VERSION_38":
 			// Malformed inputs must fault the snapshot, not certify a
 			// reproducible permission rejection from a corrupt source.
 			if len(b) > 1024 {
-				return nil, errors.New("oversized native FORK_VERSION_27")
+				return nil, fmt.Errorf("oversized native %s", name)
 			}
 			return b, nil
 		case "ACTIVE_DEFAULT_OPERATIONS":
@@ -465,6 +473,35 @@ func (s *Snapshot) logical(k []byte) ([]byte, error) {
 				return nil, fmt.Errorf("cannot resolve storage layout for %x: missing metadata", addr)
 			}
 			return nil, e
+		}
+		// The logical history point is also used by independent child
+		// comparison. A zero optimized row masks the old ring entry.
+		if hex.EncodeToString(addr) == block.HistoryAddress {
+			for _, name := range []string{"ALLOW_OPTIMIZE_TVM_STORAGE", "ALLOW_OPTIMIZE_TVM_STORAGE_KEY"} {
+				flag, err := s.logical([]byte("p/" + name))
+				if errors.Is(err, db.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				if binary.BigEndian.Uint64(flag) == 0 {
+					continue
+				}
+				hash, version, ok := state.ContractAddrHash(addr, m)
+				if !ok {
+					return nil, errors.New("invalid history storage metadata")
+				}
+				optimized, _ := state.PhysicalStorageKeysFromHash(hash, version, [32]byte(key[21:]))
+				v, err := s.logical(append([]byte("sr/"), optimized[:]...))
+				if errors.Is(err, db.ErrNotFound) {
+					break
+				}
+				if err == nil && [32]byte(v) == [32]byte{} {
+					return nil, db.ErrNotFound
+				}
+				return v, err
+			}
 		}
 		row, e := PhysicalRowKey(addr, [32]byte(key[21:]), m)
 		if e != nil {

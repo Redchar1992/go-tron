@@ -146,8 +146,8 @@ func opFreezeBalanceV2(in *interpreter, sc *scope) error {
 }
 
 type stake2OpsSource interface {
-	TVMUnfreezeBalanceV2(owner []byte, amount int64, resource byte) (bool, error)
-	TVMCancelAllUnfreezeV2(owner []byte) (bool, error)
+	TVMUnfreezeBalanceV2(owner []byte, amount int64, resource byte) (bool, int64, error)
+	TVMCancelAllUnfreezeV2(owner []byte) (bool, int64, error)
 	TVMWithdrawExpireUnfreeze(owner []byte) (int64, error)
 	TVMDelegateResource(owner, receiver []byte, amount int64, resource byte) (bool, error)
 	TVMUnDelegateResource(owner, receiver []byte, amount int64, resource byte) (bool, error)
@@ -167,9 +167,12 @@ func opUnfreezeBalanceV2(in *interpreter, sc *scope) error {
 	if !kind.IsUint64() || kind.Uint64() > 2 || !amount.IsUint64() || amount.Uint64() > math.MaxInt64 {
 		return sc.stack.push(uint256.Int{})
 	}
-	accepted, err := s.TVMUnfreezeBalanceV2(sc.contract.Self, int64(amount.Uint64()), byte(kind.Uint64()))
+	accepted, withdrawn, err := s.TVMUnfreezeBalanceV2(sc.contract.Self, int64(amount.Uint64()), byte(kind.Uint64()))
 	if err != nil {
 		return err
+	}
+	if accepted && withdrawn > 0 {
+		in.evm.internalNonce++
 	}
 	if accepted {
 		return sc.stack.push(*uint256.NewInt(1))
@@ -186,9 +189,12 @@ func opCancelAllUnfreezeV2(in *interpreter, sc *scope) error {
 		return ErrStakingOpDeferred
 	}
 	in.evm.internalNonce++
-	accepted, err := s.TVMCancelAllUnfreezeV2(sc.contract.Self)
+	accepted, withdrawn, err := s.TVMCancelAllUnfreezeV2(sc.contract.Self)
 	if err != nil {
 		return err
+	}
+	if accepted && withdrawn > 0 {
+		in.evm.internalNonce++
 	}
 	if accepted {
 		return sc.stack.push(*uint256.NewInt(1))

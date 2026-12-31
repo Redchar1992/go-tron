@@ -38,13 +38,16 @@ import (
 // StateProvider (the historical-state oracle). A nil provider means genesis-contiguous
 // replay, where all state is built by the replay itself.
 type vmStateDB struct {
-	config          *tvm.VMConfig
-	st              *state.State
-	provider        StateProvider
-	dirty           map[string]*vmAccount
-	codeHashUpdates map[string]*core.SmartContract // immutable staged EXTCODEHASH updates
-	stakeOps        []vmStakeOp
-	snaps           []vmSnapshot
+	config           *tvm.VMConfig
+	aliasCheck       *bool
+	blackHoleAddress []byte
+	deployment       *core.SmartContract // root constructor, before metadata is persisted
+	st               *state.State
+	provider         StateProvider
+	dirty            map[string]*vmAccount
+	codeHashUpdates  map[string]*core.SmartContract // immutable staged EXTCODEHASH updates
+	stakeOps         []vmStakeOp
+	snaps            []vmSnapshot
 }
 
 type vmSnapshot struct {
@@ -76,6 +79,7 @@ type ContractMetadataProvider interface {
 // must write back.
 type vmAccount struct {
 	balance    uint256.Int
+	signedBase int64 // negative opening balance of the genesis Blackhole
 	balanceErr error // provenance of the opening balance, not of code or later credits
 	code       []byte
 	storage    map[[32]byte][32]byte // loaded-clean AND written slots
@@ -95,6 +99,7 @@ type vmAccount struct {
 	tokensDirty     bool
 	childMetadata   *core.SmartContract // immutable; staged with a nested CREATE's code
 	voting          *vmVoteState        // immutable once installed, replaced on the next successful action
+	selfDestructed  bool                // transaction-local, even if TIP-650 preserves the account
 	destroyChild    bool                // removed on successful top-level finalization only
 	sweptTo         []byte              // beneficiary receiving TRC10 assets from SELFDESTRUCT
 	exists          bool
@@ -106,17 +111,19 @@ func newVMStateDB(st *state.State, provider StateProvider) *vmStateDB {
 
 func (a *vmAccount) clone() *vmAccount {
 	c := &vmAccount{
-		balance:       a.balance, // uint256.Int is a [4]uint64 value — copied by assignment
-		balanceErr:    a.balanceErr,
-		balDirty:      a.balDirty,
-		codeDirty:     a.codeDirty,
-		tokensLoaded:  a.tokensLoaded,
-		tokensDirty:   a.tokensDirty,
-		childMetadata: a.childMetadata,
-		voting:        a.voting,
-		destroyChild:  a.destroyChild,
-		sweptTo:       append([]byte(nil), a.sweptTo...),
-		exists:        a.exists,
+		balance:        a.balance, // uint256.Int is a [4]uint64 value — copied by assignment
+		signedBase:     a.signedBase,
+		balanceErr:     a.balanceErr,
+		balDirty:       a.balDirty,
+		codeDirty:      a.codeDirty,
+		tokensLoaded:   a.tokensLoaded,
+		tokensDirty:    a.tokensDirty,
+		childMetadata:  a.childMetadata,
+		voting:         a.voting,
+		destroyChild:   a.destroyChild,
+		selfDestructed: a.selfDestructed,
+		sweptTo:        append([]byte(nil), a.sweptTo...),
+		exists:         a.exists,
 	}
 	if a.code != nil {
 		c.code = append([]byte(nil), a.code...)
@@ -166,6 +173,8 @@ func (s *vmStateDB) load(addr []byte) *vmAccount {
 	if err == nil {
 		if bal := acct.GetBalance(); bal >= 0 {
 			a.balance.SetUint64(uint64(bal))
+		} else if len(s.blackHoleAddress) == 21 && bytes.Equal(addr, s.blackHoleAddress) {
+			a.signedBase = bal
 		} else if s.st.DB.IsCheckpointView() {
 			a.balanceErr = fmt.Errorf("negative stored account balance %d", bal)
 		}
@@ -393,6 +402,37 @@ func (s *vmStateDB) readSlot(addr []byte, key [32]byte) ([32]byte, bool, error) 
 			return [32]byte{}, false, err
 		}
 	}
+	// Legacy Storage.checkAlias claims even missing rows. SSTORE pricing
+	// goes through this same read before the write. The owner map is
+	// snapshotted with the account, including absent reads.
+	if !optimized {
+		if s.aliasCheck == nil {
+			on, err := s.st.Properties.TVMLegacyAliasCheck()
+			if err != nil {
+				return [32]byte{}, false, err
+			}
+			s.aliasCheck = &on
+		}
+		if *s.aliasCheck {
+			meta := a.childMetadata
+			if meta == nil && bytes.Equal(addr, s.deployment.GetContractAddress()) {
+				meta = s.deployment
+			}
+			legacy, ok := s.st.Storage.LegacyKey(addr, key)
+			if !ok || meta != nil {
+				// A constructor has no persisted metadata yet. Within a
+				// single account only the composed suffix distinguishes rows.
+				_, legacy = state.PhysicalStorageKeysFromHash([32]byte{}, meta.GetVersion(), key)
+			}
+			if a.legacyOwners == nil {
+				a.legacyOwners = make(map[[32]byte][32]byte)
+			}
+			if other, exists := a.legacyOwners[legacy]; exists && other != key {
+				return [32]byte{}, false, tvm.ErrOutOfTime
+			}
+			a.legacyOwners[legacy] = key
+		}
+	}
 	if optimized && a.sources == nil {
 		protected, err := s.storageKeyProtection()
 		if err != nil {
@@ -452,7 +492,9 @@ func (s *vmStateDB) SetStorage(addr []byte, key [32]byte, value [32]byte) {
 	if !a.loadedSlot[key] {
 		// Capture the pre-write value before replacing it.  SetStorage is also used by
 		// contracts that never SLOAD the slot first.
-		_, _ = s.GetStorage(addr, key)
+		if _, _, err := s.readSlot(addr, key); err != nil {
+			return
+		}
 	}
 	if a.sources != nil {
 		if legacy, ok := s.st.Storage.LegacyKey(addr, key); ok {
@@ -730,7 +772,7 @@ func (s *vmStateDB) flushDirty() error {
 				if !a.balance.IsUint64() || a.balance.Uint64() > math.MaxInt64 {
 					return fmt.Errorf("actuator: flush balance out of int64 range for %x: %s", addr, a.balance.Dec())
 				}
-				acct.Balance = int64(a.balance.Uint64())
+				acct.Balance = a.signedBase + int64(a.balance.Uint64())
 			}
 			if err := s.st.Accounts.Put(acct); err != nil {
 				return err
