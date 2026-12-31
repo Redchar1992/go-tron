@@ -16,7 +16,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/config"
@@ -43,7 +42,7 @@ func queryTxWallet54(t *testing.T, s *Server, id []byte, before func()) txWallet
 	got := txWallet54Reply{http: r.Code, body: r.Body.String()}
 	if r.Code == http.StatusOK {
 		got.protoHTTP = new(core.Transaction)
-		if err := protojson.Unmarshal(r.Body.Bytes(), got.protoHTTP); err != nil {
+		if err := decodeWalletResponse(r.Body.Bytes(), got.protoHTTP); err != nil {
 			t.Fatalf("invalid HTTP success protobuf: %v", err)
 		}
 	}

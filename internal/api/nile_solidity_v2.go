@@ -22,7 +22,7 @@ const latestNileSolidHeight int64 = -1
 // A height of -1 requests the solid anchor itself. Even when the target is
 // not adjacent, its ancestry up to that anchor is the provider's obligation.
 // A live head, claimed height, peer report or external observation is not
-// this capability. Manager does not implement it.
+// this capability. Manager binds it to the DPoS-verified ledger.
 type verifiedNileSolidBlockReader interface {
 	ReadVerifiedNileSolidBlock(ctx context.Context, height int64) (genesisID [block.HashLen]byte,
 		solid *core.BlockHeaderRaw, solidID [block.HashLen]byte, target *core.Block, targetID [block.HashLen]byte, err error)
@@ -87,6 +87,24 @@ var (
 )
 
 func (s *Server) readNileSolidBlock(ctx context.Context, requested int64) (*apiProto.BlockExtention, error) {
+	b, err := s.loadNileSolidBlock(ctx, requested)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := s.nileWalletBlockExtension(b.block, b.id[:], b.revision)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, status.FromContextError(ctxErr).Err()
+	}
+	return reply, err
+}
+
+type verifiedSolidBlock struct {
+	block    *core.Block
+	id       [block.HashLen]byte
+	revision uint64
+}
+
+func (s *Server) loadNileSolidBlock(ctx context.Context, requested int64) (*verifiedSolidBlock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
@@ -112,49 +130,62 @@ func (s *Server) readNileSolidBlock(ctx context.Context, requested int64) (*apiP
 	if err != nil {
 		return nil, errNileSolidRead
 	}
-	if genesis == ([block.HashLen]byte{}) || solid == nil {
-		return nil, errNileSolidUnavailable
+	anchor := WalletResourceHead{Header: solid, ID: solidID, GenesisID: genesis}
+	if err := checkSolidAnchor(anchor, identity.GenesisID); err != nil {
+		return nil, err
 	}
-	if hex.EncodeToString(genesis[:]) != identity.GenesisID || !solidHeaderMatches(solid, solidID, identity.GenesisID) {
-		return nil, errNileSolidConflict
-	}
-
-	height := requested
-	if height == latestNileSolidHeight {
-		height = solid.GetNumber()
-	}
-	if height > solid.GetNumber() {
-		return nil, errNileSolidOutOfRange
-	}
-	raw := candidate.GetBlockHeader().GetRawData()
-	if raw == nil {
-		return nil, errNileSolidUnavailable
-	}
-	if raw.GetNumber() != height || !solidHeaderMatches(raw, targetID, identity.GenesisID) {
-		return nil, errNileSolidConflict
-	}
-	if height < solid.GetNumber() && raw.GetTimestamp() >= solid.GetTimestamp() {
-		return nil, errNileSolidConflict
-	}
-	switch solid.GetNumber() - height {
-	case 0:
-		if solidID != targetID {
-			return nil, errNileSolidConflict
-		}
-	case 1:
-		if !bytes.Equal(solid.GetParentHash(), targetID[:]) {
-			return nil, errNileSolidConflict
-		}
+	if err := checkSolidTarget(anchor, identity.GenesisID, requested, candidate, targetID); err != nil {
+		return nil, err
 	}
 	checked, failure := s.checkNileWalletBlockBody(candidate, revision)
 	if failure != nil {
 		return nil, walletBlockGRPCError(failure)
 	}
-	reply, err := s.nileWalletBlockExtension(checked, targetID[:], revision)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, status.FromContextError(ctxErr).Err()
+	return &verifiedSolidBlock{checked, targetID, revision}, nil
+}
+
+func checkSolidAnchor(anchor WalletResourceHead, genesisID string) error {
+	genesis, solid, solidID := anchor.GenesisID, anchor.Header, anchor.ID
+	if genesis == ([block.HashLen]byte{}) || solid == nil {
+		return errNileSolidUnavailable
 	}
-	return reply, err
+	if hex.EncodeToString(genesis[:]) != genesisID || !solidHeaderMatches(solid, solidID, genesisID) {
+		return errNileSolidConflict
+	}
+
+	return nil
+}
+
+func checkSolidTarget(anchor WalletResourceHead, genesisID string, requested int64, candidate *core.Block, targetID [block.HashLen]byte) error {
+	solid, solidID := anchor.Header, anchor.ID
+	height := requested
+	if height == latestNileSolidHeight {
+		height = solid.GetNumber()
+	}
+	if height > solid.GetNumber() {
+		return errNileSolidOutOfRange
+	}
+	raw := candidate.GetBlockHeader().GetRawData()
+	if raw == nil {
+		return errNileSolidUnavailable
+	}
+	if raw.GetNumber() != height || !solidHeaderMatches(raw, targetID, genesisID) {
+		return errNileSolidConflict
+	}
+	if height < solid.GetNumber() && raw.GetTimestamp() >= solid.GetTimestamp() {
+		return errNileSolidConflict
+	}
+	switch solid.GetNumber() - height {
+	case 0:
+		if solidID != targetID {
+			return errNileSolidConflict
+		}
+	case 1:
+		if !bytes.Equal(solid.GetParentHash(), targetID[:]) {
+			return errNileSolidConflict
+		}
+	}
+	return nil
 }
 
 func solidHeaderMatches(raw *core.BlockHeaderRaw, reported [block.HashLen]byte, genesisID string) bool {

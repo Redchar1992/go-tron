@@ -29,10 +29,9 @@ var (
 	errBlockTargetShape  = errors.New("invalid block selector object")
 )
 
-// The ordinary Wallet HTTP routes call this only after binding a valid Nile
-// profile. The other transports and the unbound handlers keep their parsers.
-func readNileHTTPBlockTarget(w http.ResponseWriter, r *http.Request, field string) (nileHTTPBlockTarget, bool) {
-	target, failure := parseNileHTTPBlockTarget(r, field)
+// Wallet and WalletSolidity share a strict body and selector parser.
+func (f *walletJSON) readNileHTTPBlockTarget(w http.ResponseWriter, r *http.Request, field string) (nileHTTPBlockTarget, bool) {
+	target, failure := f.parseNileHTTPBlockTarget(r, field)
 	if failure != nil {
 		if failure.httpCode == http.StatusMethodNotAllowed {
 			w.Header().Set("Allow", "GET, POST")
@@ -43,7 +42,7 @@ func readNileHTTPBlockTarget(w http.ResponseWriter, r *http.Request, field strin
 	return target, true
 }
 
-func parseNileHTTPBlockTarget(r *http.Request, field string) (target nileHTTPBlockTarget, failure *walletBlockFailure) {
+func (f *walletJSON) parseNileHTTPBlockTarget(r *http.Request, field string) (target nileHTTPBlockTarget, failure *walletBlockFailure) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		return target, blockTargetMethod
 	}
@@ -87,7 +86,7 @@ func parseNileHTTPBlockTarget(r *http.Request, field string) (target nileHTTPBlo
 			return target, blockTargetJSON
 		}
 		// httpHandler already wraps this body in the existing MaxBytesReader.
-		text, err = readNileBlockSelectorObject(r.Body, field)
+		text, err = f.readNileBlockSelectorObject(r.Body, field)
 		if err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
@@ -114,7 +113,7 @@ func parseNileHTTPBlockTarget(r *http.Request, field string) (target nileHTTPBlo
 	return target, nil
 }
 
-func readNileBlockSelectorObject(body io.Reader, field string) (text string, err error) {
+func (f *walletJSON) readNileBlockSelectorObject(body io.Reader, field string) (text string, err error) {
 	d := json.NewDecoder(body)
 	d.UseNumber() // Retain the original integer token; never round through float64.
 	if start, err := d.Token(); err != nil {
@@ -158,9 +157,11 @@ func readNileBlockSelectorObject(body io.Reader, field string) (text string, err
 			if err != nil {
 				return "", err
 			}
-			if _, ok := token.(bool); !ok {
+			visible, ok := token.(bool)
+			if !ok {
 				return "", errBlockTargetShape
 			}
+			f.visible = visible
 			haveVisible = true
 		default:
 			return "", errBlockTargetShape

@@ -128,12 +128,12 @@ func TestWalletReadHandlers(t *testing.T) {
 	r = httptest.NewRecorder()
 	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet,
 		"/wallet/getaccount?address="+addr.Base58(), nil))
-	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"balance":"12345"`)) {
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"balance":12345`)) {
 		t.Fatalf("getaccount status/body = %d/%s", r.Code, r.Body.String())
 	}
 	r = httptest.NewRecorder()
 	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/getblockbynum?num=7", nil))
-	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"number":"7"`)) {
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"number":7`)) {
 		t.Fatalf("getblockbynum status/body = %d/%s", r.Code, r.Body.String())
 	}
 	id, err := block.ID(backend.HeadBlock())
@@ -142,7 +142,7 @@ func TestWalletReadHandlers(t *testing.T) {
 	}
 	r = httptest.NewRecorder()
 	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/wallet/getblockbyid?value=0x"+hex.EncodeToString(id), nil))
-	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"number":"7"`)) {
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"number":7`)) {
 		t.Fatalf("getblockbyid status/body = %d/%s", r.Code, r.Body.String())
 	}
 	tx := transferTestTransaction(t)
@@ -157,7 +157,7 @@ func TestWalletReadHandlers(t *testing.T) {
 	body, _ := json.Marshal(map[string]string{"value": hex.EncodeToString(txID)})
 	r = httptest.NewRecorder()
 	s.httpHandler().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/wallet/gettransactioninfobyid", bytes.NewReader(body)))
-	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"blockNumber":"7"`)) {
+	if r.Code != http.StatusOK || !bytes.Contains(r.Body.Bytes(), []byte(`"blockNumber":7`)) {
 		t.Fatalf("gettransactioninfobyid status/body = %d/%s", r.Code, r.Body.String())
 	}
 }

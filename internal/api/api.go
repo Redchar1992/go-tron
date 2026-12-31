@@ -208,6 +208,14 @@ func (s *Server) httpHandler() http.Handler {
 	mux.HandleFunc("/wallet/getnodeinfo", s.handleNodeInfo)
 	mux.HandleFunc("/wallet/getshadowstatus", s.handleShadowStatus)
 	mux.HandleFunc("/wallet/broadcasttransaction", s.handleBroadcastTransaction)
+	mux.HandleFunc("/walletsolidity/getnowblock", s.handleSolidBlock)
+	mux.HandleFunc("/walletsolidity/getblockbynum", s.handleSolidBlock)
+	mux.HandleFunc("/walletsolidity/getblockbyid", s.handleSolidBlock)
+	mux.HandleFunc("/walletsolidity/getaccount", s.handleSolidState)
+	mux.HandleFunc("/walletsolidity/getaccountresource", s.handleSolidState)
+	mux.HandleFunc("/walletsolidity/getchainparameters", s.handleSolidState)
+	mux.HandleFunc("/walletsolidity/gettransactionbyid", s.handleSolidState)
+	mux.HandleFunc("/walletsolidity/gettransactioninfobyid", s.handleSolidState)
 	return limitBody(mux, 4<<20)
 }
 
@@ -239,10 +247,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
-func (s *Server) handleNowBlock(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleNowBlock(w http.ResponseWriter, r *http.Request) {
+	f := walletListFormat(r)
 	b, revision := s.backendBinding()
 	if head, checked, failure := s.readNileWalletNowBlock(b, revision); checked {
-		(walletBlockRead{checked: true}).writeHTTP(w, head, failure)
+		f.writeBlock(w, head, failure)
 		return
 	}
 	if b == nil {
@@ -254,14 +263,14 @@ func (s *Server) handleNowBlock(w http.ResponseWriter, _ *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "chain head is not initialized")
 		return
 	}
-	writeProtoJSON(w, head)
+	f.write(w, head)
 }
 
 type witnessLister interface {
 	ListWitnesses() ([]*core.Witness, error)
 }
 
-func (s *Server) handleListWitnesses(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListWitnesses(w http.ResponseWriter, r *http.Request) {
 	b := s.backendSnapshot()
 	if b == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "node state is not ready")
@@ -277,7 +286,7 @@ func (s *Server) handleListWitnesses(w http.ResponseWriter, _ *http.Request) {
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeProtoJSON(w, &apiProto.WitnessList{Witnesses: list})
+	walletListFormat(r).write(w, &apiProto.WitnessList{Witnesses: list})
 }
 
 func (s *Server) readNileWalletNowBlock(b Backend, revision uint64) (*core.Block, bool, *walletBlockFailure) {
@@ -582,38 +591,28 @@ func (seen nileTxIDs) repeated(id []byte) bool {
 	return false
 }
 
-func (q walletBlockRead) writeHTTP(w http.ResponseWriter, result *core.Block, failure *walletBlockFailure) {
+func (f walletJSON) writeBlock(w http.ResponseWriter, result *core.Block, failure *walletBlockFailure) {
 	if failure != nil {
 		writeAPIError(w, failure.httpCode, failure.message)
 		return
 	}
-	if !q.checked {
-		writeProtoJSON(w, result)
-		return
-	}
-	raw, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(result)
-	if err != nil {
-		writeAPIError(w, http.StatusBadGateway, "invalid local block encoding")
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	f.write(w, result)
 }
 
 func (s *Server) handleBlockByNumber(w http.ResponseWriter, r *http.Request) {
+	f := walletFormat(r)
 	q, failure := s.walletBlockReader()
 	if failure != nil {
-		q.writeHTTP(w, nil, failure)
+		f.writeBlock(w, nil, failure)
 		return
 	}
-	if q.checked {
-		target, ok := readNileHTTPBlockTarget(w, r, "num")
+	if q.checked || (r.Method == http.MethodPost && !r.URL.Query().Has("num")) {
+		target, ok := f.readNileHTTPBlockTarget(w, r, "num")
 		if !ok {
 			return
 		}
 		result, failure := q.byNumber(target.number)
-		q.writeHTTP(w, result, failure)
+		f.writeBlock(w, result, failure)
 		return
 	}
 	value := strings.TrimSpace(r.URL.Query().Get("num"))
@@ -623,36 +622,37 @@ func (s *Server) handleBlockByNumber(w http.ResponseWriter, r *http.Request) {
 	}
 	number, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || number < 0 {
-		q.writeHTTP(w, nil, walletBlockBadNumber)
+		f.writeBlock(w, nil, walletBlockBadNumber)
 		return
 	}
 	result, failure := q.byNumber(number)
-	q.writeHTTP(w, result, failure)
+	f.writeBlock(w, result, failure)
 }
 
 func (s *Server) handleBlockByID(w http.ResponseWriter, r *http.Request) {
+	f := walletFormat(r)
 	q, failure := s.walletBlockReader()
 	if failure != nil {
-		q.writeHTTP(w, nil, failure)
+		f.writeBlock(w, nil, failure)
 		return
 	}
-	if q.checked {
-		target, ok := readNileHTTPBlockTarget(w, r, "value")
+	if q.checked || (r.Method == http.MethodPost && !r.URL.Query().Has("value")) {
+		target, ok := f.readNileHTTPBlockTarget(w, r, "value")
 		if !ok {
 			return
 		}
 		result, failure := q.byID(target.id)
-		q.writeHTTP(w, result, failure)
+		f.writeBlock(w, result, failure)
 		return
 	}
 	value := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("value")), "0x"), "0X")
 	id, err := hex.DecodeString(value)
 	if err != nil || len(id) != block.HashLen {
-		q.writeHTTP(w, nil, walletBlockBadID)
+		f.writeBlock(w, nil, walletBlockBadID)
 		return
 	}
 	result, failure := q.byID(id)
-	q.writeHTTP(w, result, failure)
+	f.writeBlock(w, result, failure)
 }
 
 type walletTransactionFailure struct {
@@ -744,6 +744,7 @@ func (q walletTransactionRead) get(id []byte) (*core.Transaction, *walletTransac
 }
 
 func (s *Server) handleTransactionByID(w http.ResponseWriter, r *http.Request) {
+	f := walletFormat(r)
 	q, failure := s.walletTransactionReader()
 	if failure != nil {
 		writeAPIError(w, failure.httpCode, failure.message)
@@ -752,13 +753,13 @@ func (s *Server) handleTransactionByID(w http.ResponseWriter, r *http.Request) {
 	var id []byte
 	if q.checked {
 		var ok bool
-		id, ok = readNileHTTPTransactionID(w, r)
+		id, ok = f.readNileHTTPTransactionID(w, r)
 		if !ok {
 			return
 		}
 	} else {
 		var err error
-		id, err = parseBytesParam(r, block.HashLen)
+		id, err = f.parseBytesParam(r, block.HashLen)
 		if err != nil {
 			writeAPIError(w, http.StatusBadRequest, err.Error())
 			return
@@ -769,18 +770,7 @@ func (s *Server) handleTransactionByID(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, failure.httpCode, failure.message)
 		return
 	}
-	if !q.checked {
-		writeProtoJSON(w, tx)
-		return
-	}
-	raw, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(tx)
-	if err != nil {
-		writeAPIError(w, http.StatusBadGateway, "invalid local transaction encoding")
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	f.write(w, tx)
 }
 
 type walletReceiptFailure struct {
@@ -854,6 +844,11 @@ func (q walletReceiptRead) get(id []byte) (*core.TransactionInfo, *walletReceipt
 		}
 		return nil, walletReceiptReadFailed
 	}
+	return snapshot.walletReceipt(id, q.server.expectedGenesisID())
+}
+
+func (snapshot nileReceiptSnapshot) walletReceipt(id []byte, genesisID string) (*core.TransactionInfo, *walletReceiptFailure) {
+	info := snapshot.info
 	if _, failure := checkNileTransactionReceipt(info, id); failure != nil {
 		code := http.StatusBadGateway
 		switch failure {
@@ -862,7 +857,7 @@ func (q walletReceiptRead) get(id []byte) (*core.TransactionInfo, *walletReceipt
 		}
 		return nil, &walletReceiptFailure{code, failure.message}
 	}
-	if failure := snapshot.checkHeader(q.server.expectedGenesisID()); failure != nil {
+	if failure := snapshot.checkHeader(genesisID); failure != nil {
 		code := http.StatusBadGateway
 		if failure == errRPCReceiptNoLocation {
 			code = http.StatusServiceUnavailable
@@ -873,6 +868,7 @@ func (q walletReceiptRead) get(id []byte) (*core.TransactionInfo, *walletReceipt
 }
 
 func (s *Server) handleTransactionInfoByID(w http.ResponseWriter, r *http.Request) {
+	f := walletFormat(r)
 	q, failure := s.walletReceiptReader()
 	if failure != nil {
 		writeAPIError(w, failure.httpCode, failure.message)
@@ -881,13 +877,13 @@ func (s *Server) handleTransactionInfoByID(w http.ResponseWriter, r *http.Reques
 	var id []byte
 	if q.checked {
 		var ok bool
-		id, ok = readNileHTTPTransactionID(w, r)
+		id, ok = f.readNileHTTPTransactionID(w, r)
 		if !ok {
 			return
 		}
 	} else {
 		var err error
-		id, err = parseBytesParam(r, block.HashLen)
+		id, err = f.parseBytesParam(r, block.HashLen)
 		if err != nil {
 			writeAPIError(w, http.StatusBadRequest, err.Error())
 			return
@@ -898,18 +894,7 @@ func (s *Server) handleTransactionInfoByID(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, failure.httpCode, failure.message)
 		return
 	}
-	if !q.checked {
-		writeProtoJSON(w, info)
-		return
-	}
-	raw, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(info)
-	if err != nil {
-		writeAPIError(w, http.StatusBadGateway, "invalid local receipt encoding")
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	f.write(w, info)
 }
 
 type walletAccountFailure struct {
@@ -1034,15 +1019,16 @@ func checkNileAccount(a *core.Account, addr []byte) *walletAccountFailure {
 }
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
+	f := walletFormat(r)
 	q, failure := s.walletAccountReader()
 	if failure != nil {
 		writeAPIError(w, failure.httpCode, failure.message)
 		return
 	}
 	var addr []byte
-	if q.checked {
+	if q.checked || (r.Method == http.MethodPost && !r.URL.Query().Has("address")) {
 		var invalid *walletAccountFailure
-		addr, invalid = parseNileHTTPAccountTarget(r)
+		addr, invalid = f.parseHTTPAccountTarget(r, false)
 		if invalid != nil {
 			if invalid.httpCode == http.StatusMethodNotAllowed {
 				w.Header().Set("Allow", "GET, POST")
@@ -1063,18 +1049,7 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, failure.httpCode, failure.message)
 		return
 	}
-	if !q.checked {
-		writeProtoJSON(w, a)
-		return
-	}
-	raw, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(a)
-	if err != nil {
-		writeAPIError(w, http.StatusBadGateway, "invalid local account encoding")
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	f.write(w, a)
 }
 
 func (s *Server) handleNodeInfo(w http.ResponseWriter, _ *http.Request) {
@@ -2541,7 +2516,7 @@ func decodeFixedHex(value string, size int) ([]byte, error) {
 	return b, nil
 }
 
-func parseBytesParam(r *http.Request, size int) ([]byte, error) {
+func (f *walletJSON) parseBytesParam(r *http.Request, size int) ([]byte, error) {
 	value := strings.TrimSpace(r.URL.Query().Get("value"))
 	if value == "" && r.Body != nil {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -2553,10 +2528,12 @@ func parseBytesParam(r *http.Request, size int) ([]byte, error) {
 			return append([]byte(nil), message.GetValue()...), nil
 		}
 		var object struct {
-			Value string `json:"value"`
+			Value   string `json:"value"`
+			Visible bool   `json:"visible"`
 		}
 		if err := json.Unmarshal(body, &object); err == nil {
 			value = object.Value
+			f.visible = object.Visible
 		}
 	}
 	if value == "" {
@@ -2615,17 +2592,6 @@ func rawID(id json.RawMessage) json.RawMessage {
 		return id
 	}
 	return nil
-}
-
-func writeProtoJSON(w http.ResponseWriter, msg proto.Message) {
-	b, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(msg)
-	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(b)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

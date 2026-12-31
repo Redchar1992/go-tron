@@ -53,49 +53,60 @@ func TestLiveNavigationLinks(t *testing.T) {
 	}
 }
 
-func TestSiteLiveBlockAndProbe(t *testing.T) {
-	httpUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/wallet/getnodeinfo":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"headBlockId":  "0000000004680f401d058ac14f289fffdbbb38446d7ccee8682517d686307c92",
-				"headBlockNum": 73928512,
-				"p2pPort":      18888,
-				"p2pVersion":   201910292,
-			})
-		case "/wallet/getblockbynum":
-			var req struct {
-				Num int64 `json:"num"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"blockID": "0000000004680f401d058ac14f289fffdbbb38446d7ccee8682517d686307c92",
-				"block_header": map[string]any{
-					"raw_data": map[string]any{
-						"number":          req.Num,
-						"timestamp":       1798338384000,
-						"witness_address": "411f960e7e84aaa63ef073b52568cf77a7d5262043",
-					},
-				},
-				"transactions": []any{
-					map[string]any{
-						"raw_data": map[string]any{
-							"timestamp": 1798338384000,
-							"contract":  []any{map[string]any{"type": "TriggerSmartContract"}},
-						},
-						"ret": []any{map[string]any{"contractRet": "SUCCESS"}},
-					},
-				},
-			})
-		case "/wallet/getaccount":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"balance": "840647106254",
-				"assetV2": map[string]any{"1000606": "100"},
-			})
-		default:
-			http.NotFound(w, r)
+type walletUpstream struct{}
+
+func (u walletUpstream) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	u.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
+func (walletUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/wallet/getnodeinfo":
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"headBlockId":  "0000000004680f401d058ac14f289fffdbbb38446d7ccee8682517d686307c92",
+			"headBlockNum": 73928512,
+			"p2pPort":      18888,
+			"p2pVersion":   201910292,
+		})
+	case "/wallet/getblockbynum":
+		var req struct {
+			Num int64 `json:"num"`
 		}
-	}))
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"blockID": "0000000004680f401d058ac14f289fffdbbb38446d7ccee8682517d686307c92",
+			"block_header": map[string]any{
+				"raw_data": map[string]any{
+					"number":          req.Num,
+					"timestamp":       1798338384000,
+					"witness_address": "411f960e7e84aaa63ef073b52568cf77a7d5262043",
+				},
+			},
+			"transactions": []any{
+				map[string]any{
+					"raw_data": map[string]any{
+						"timestamp": 1798338384000,
+						"contract":  []any{map[string]any{"type": "TriggerSmartContract"}},
+					},
+					"ret": []any{map[string]any{"contractRet": "SUCCESS"}},
+				},
+			},
+		})
+	case "/wallet/getaccount":
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"balance": 840647106254,
+			"assetV2": []any{map[string]any{"key": "1000606", "value": 100}},
+		})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func TestSiteLiveBlockAndProbe(t *testing.T) {
+	httpUpstream := httptest.NewServer(walletUpstream{})
+
 	defer httpUpstream.Close()
 
 	rpcUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -177,4 +188,37 @@ func TestSiteLiveBlockAndProbe(t *testing.T) {
 		t.Fatalf("expected 400 for write RPC method, got %v %v", err, resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+func TestSiteWalletJSON(t *testing.T) {
+	srv := NewServer(Config{HTTPClient: &http.Client{Transport: walletUpstream{}}})
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/block?num=73928512", nil))
+	resp := w.Result()
+	if resp.StatusCode != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var detail blockDetailResp
+	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if detail.Summary.Witness != "0x1f960e…2043" || detail.Summary.Hash != "0000000004680f401d058ac14f289fffdbbb38446d7ccee8682517d686307c92" || detail.Summary.ContractTypes["TriggerSmartContract"] != 1 {
+		t.Fatalf("bad block summary %+v", detail.Summary)
+	}
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/api/probe", strings.NewReader(`{"preset":"energy_pool"}`)))
+	resp = w.Result()
+	var pool struct{ Highlights []struct{ Value string } }
+	if err := json.NewDecoder(resp.Body).Decode(&pool); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || len(pool.Highlights) < 3 || pool.Highlights[1].Value != "840647.11 TRX" || pool.Highlights[2].Value != "1" {
+		t.Fatalf("bad energy pool response %+v", pool)
+	}
+
+	if got := decodeAddressShort(defaultEnergyPoolB58); got != "TCrDi8…WvoN" {
+		t.Fatalf("visible witness %s", got)
+	}
 }

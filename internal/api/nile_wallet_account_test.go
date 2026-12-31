@@ -17,7 +17,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/address"
@@ -44,7 +43,7 @@ func queryAccount50(t *testing.T, s *Server, text string, addr []byte, before ..
 	out := nativeAccountReply50{httpCode: r.Code, body: r.Body.String()}
 	if r.Code == http.StatusOK {
 		out.json = new(core.Account)
-		if err := protojson.Unmarshal(r.Body.Bytes(), out.json); err != nil {
+		if err := decodeWalletResponse(r.Body.Bytes(), out.json); err != nil {
 			t.Fatalf("bad native body: %v", err)
 		}
 	}
@@ -166,7 +165,7 @@ func checkAccount50(t *testing.T, s *Server, b *balance49Backend, label, text st
 			t.Fatal("native account contents changed")
 		}
 		if _, present := fields["balance"]; present != (want.want.GetBalance() != 0) {
-			t.Fatalf("changed protojson zero behavior: %s", out.body)
+			t.Fatalf("changed Wallet zero omission: %s", out.body)
 		}
 		return
 	}

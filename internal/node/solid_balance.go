@@ -26,29 +26,11 @@ func (m *Manager) SampleSolidBalance() (SolidBalanceSample, error) {
 	m.chainMu.RLock()
 	defer m.chainMu.RUnlock()
 	var empty SolidBalanceSample
-	if !m.nileLedger || m.lowestRetained <= 0 {
-		return empty, errors.New("no imported ledger")
-	}
-	view, err := (&managerNileView{m: m}).snapshotLocked()
+	view, depth, err := m.solidSessionLocked()
 	if err != nil {
 		return empty, err
 	}
 	point := view.Solid
-	base := view.Head.Number - int64(len(m.applied))
-	if point.Number < base {
-		return empty, errors.New("solid state predates imported snapshot")
-	}
-	depth := int(point.Number - base)
-	if depth > 0 {
-		ref := m.applied[depth-1]
-		if ref.num != point.Number || !bytes.Equal(ref.id, point.ID[:]) {
-			return empty, errors.New("solid session does not match canonical block")
-		}
-	}
-	tip, err := m.db.GetAtDepth([]byte(localTxIndexTip), depth)
-	if err != nil || !bytes.Equal(tip, point.ID[:]) {
-		return empty, errors.New("solid state lacks matching transaction index tip")
-	}
 	kb := m.khaos.Get(point.ID[:])
 	if kb == nil || kb.Block == nil || kb.Num != point.Number {
 		return empty, errors.New("solid block outside sampling window")

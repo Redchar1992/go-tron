@@ -32,10 +32,9 @@ var (
 	errTxTargetShape  = errors.New("invalid transaction target object")
 )
 
-// Used by the two ordinary HTTP transaction read routes after checking their
-// Nile profile. All request errors are static and contain no target data.
-func readNileHTTPTransactionID(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	id, failure := parseNileHTTPTransactionID(w, r)
+// Transaction and receipt requests share the same ID validation.
+func (f *walletJSON) readNileHTTPTransactionID(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	id, failure := f.parseNileHTTPTransactionID(w, r)
 	if failure != nil {
 		if failure.httpCode == http.StatusMethodNotAllowed {
 			w.Header().Set("Allow", "GET, POST")
@@ -46,7 +45,7 @@ func readNileHTTPTransactionID(w http.ResponseWriter, r *http.Request) ([]byte, 
 	return id, true
 }
 
-func parseNileHTTPTransactionID(w http.ResponseWriter, r *http.Request) ([]byte, *walletTransactionFailure) {
+func (f *walletJSON) parseNileHTTPTransactionID(w http.ResponseWriter, r *http.Request) ([]byte, *walletTransactionFailure) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		return nil, txTargetMethod
 	}
@@ -95,7 +94,7 @@ func parseNileHTTPTransactionID(w http.ResponseWriter, r *http.Request) ([]byte,
 	if r.Body == nil {
 		return nil, txTargetJSON
 	}
-	raw, err := readNileTxTargetObject(http.MaxBytesReader(w, r.Body, nileTransactionBodyLimit))
+	raw, err := f.readNileTxTargetObject(http.MaxBytesReader(w, r.Body, nileTransactionBodyLimit))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -110,8 +109,7 @@ func parseNileHTTPTransactionID(w http.ResponseWriter, r *http.Request) ([]byte,
 	if id := nileTxTargetHex(text); id != nil {
 		return id, nil
 	}
-	// visible is only a compatibility flag for this request; a transaction
-	// ID is not an address. Preserve protojson's existing bytes decoding,
+	// The visible flag changes only the response. Preserve bytes decoding
 	// but only after checking the original object's fields and full extent.
 	encoded := append([]byte("{\"value\":"), raw...)
 	encoded = append(encoded, '}')
@@ -139,7 +137,7 @@ func nileTxTargetHex(text string) []byte {
 	return id
 }
 
-func readNileTxTargetObject(body io.Reader) (json.RawMessage, error) {
+func (f *walletJSON) readNileTxTargetObject(body io.Reader) (json.RawMessage, error) {
 	dec := json.NewDecoder(body)
 	start, err := dec.Token()
 	if err != nil {
@@ -174,9 +172,11 @@ func readNileTxTargetObject(body io.Reader) (json.RawMessage, error) {
 			if err != nil {
 				return nil, err
 			}
-			if _, ok := token.(bool); !ok {
+			visible, ok := token.(bool)
+			if !ok {
 				return nil, errTxTargetShape
 			}
+			f.visible = visible
 			haveVisible = true
 		default:
 			return nil, errTxTargetShape

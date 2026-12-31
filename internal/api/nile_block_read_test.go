@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/block"
@@ -161,7 +160,7 @@ func TestNileRPCBlockReadSubsecondAndZero(t *testing.T) {
 	r := httptest.NewRecorder()
 	s.httpHandler().ServeHTTP(r, httptest.NewRequest("GET", "/wallet/getblockbynum?num=73819931", nil))
 	var native core.Block
-	if r.Code != 200 || protojson.Unmarshal(r.Body.Bytes(), &native) != nil || !proto.Equal(before, &native) {
+	if r.Code != 200 || decodeWalletResponse(r.Body.Bytes(), &native) != nil || !proto.Equal(before, &native) {
 		t.Fatalf("native HTTP changed: status=%d; timestamp_ms=%d", r.Code, native.GetBlockHeader().GetRawData().GetTimestamp())
 	}
 	grpc, err := (&walletGRPCServer{api: s}).getBlockByNumber(context.Background(), &apiProto.NumberMessage{Num: nile45Height})

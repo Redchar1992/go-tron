@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"testing"
 
@@ -213,14 +214,15 @@ func TestNileExactHeaderPreservesLegalUnknown(t *testing.T) {
 		backend := &walletBody59Backend{rpc45Backend: rpc45Backend{head: candidate, zero: zero, response: candidate}}
 		s.SetBackend(backend)
 		got := query47(t, s, q)
-		// protoJSON cannot express unknown wire fields; gRPC can. The
+		// Wallet fields omit unknown wire data. The
 		// selector is nevertheless matched to the unmodified raw header.
-		t.Logf("legal unknown method=%s http=%d grpc=%s grpcID=%s protoJSON=%s", q.method, got.httpCode, got.grpcCode,
+		t.Logf("legal unknown method=%s http=%d grpc=%s grpcID=%s walletJSON=%s", q.method, got.httpCode, got.grpcCode,
 			summary47(got.grpcBlock), got.httpBody)
-		if got.httpCode != 200 || got.grpcCode != codes.OK || !proto.Equal(got.jsonBlock, clean) ||
+		var response struct{ BlockID string }
+		if json.Unmarshal([]byte(got.httpBody), &response) != nil || response.BlockID != id[2:] || got.httpCode != 200 || got.grpcCode != codes.OK || !proto.Equal(got.jsonBlock, clean) ||
 			!proto.Equal(got.grpcBlock, candidate) ||
 			!bytes.Equal(got.grpcBlock.GetBlockHeader().GetRawData().ProtoReflect().GetUnknown(), wire) {
-			t.Fatal("expected original proto wire at gRPC and existing protoJSON projection")
+			t.Fatal("expected original proto wire at gRPC and Wallet JSON with the original block ID")
 		}
 		readCounts59(t, backend, q.method, id[2:], 1)
 	}

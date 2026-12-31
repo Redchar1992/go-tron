@@ -916,6 +916,10 @@ func (m *Manager) TransactionInfoWithHeaderByID(id []byte) (*core.TransactionInf
 	if err != nil {
 		return nil, nil, err
 	}
+	return retainedReceipt(tx, containing, id)
+}
+
+func retainedReceipt(tx *core.Transaction, containing *core.Block, id []byte) (*core.TransactionInfo, *core.BlockHeaderRaw, error) {
 	if !matchesRetainedReceiptBlock(tx, containing, id) {
 		return nil, nil, errInvalidRetainedReceipt
 	}
