@@ -99,7 +99,20 @@ func TestWalletJSON(t *testing.T) {
 	walletRequest(t, s, "/wallet/gettransactioninfobyid?visible=true&value="+id, "", 200, `"contract_address":"`+a.Base58()+`"`, `"address":"`+to.Base58()+`"`, `"topics":["ff"]`)
 	walletRequest(t, s, "/wallet/getnowblock?visible=true", "{}", 200, `"witness_address":"`+a.Base58()+`"`)
 	walletRequest(t, s, "/wallet/listwitnesses", "", 200, `"address":"`+a.Hex()+`"`, `"voteCount":4`, `"pubKey":"ab"`)
-	walletRequest(t, s, "/wallet/listwitnesses", `{"visible":true}`, 200, `"address":"`+a.Base58()+`"`)
+	for path, field := range map[string]string{"/wallet/getnowblock": "witness_address", "/wallet/listwitnesses": "address"} {
+		want := func(value string) string { return fmt.Sprintf(`"%s":"%s"`, field, value) }
+		walletRequest(t, s, path+"?visible=true", "", 200, want(a.Base58()))
+		walletRequest(t, s, path, `{"visible":true}`, 200, want(a.Hex()))
+		for query, value := range map[string]string{"": a.Base58(), "?visible=false": a.Hex()} {
+			r := httptest.NewRequest("POST", path+query, strings.NewReader("visible=true"))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+			w := httptest.NewRecorder()
+			s.httpHandler().ServeHTTP(w, r)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), want(value)) {
+				t.Errorf("POST %s%s: %d %s", path, query, w.Code, w.Body.String())
+			}
+		}
+	}
 
 	// Use the strict profile's POST parser as well as the legacy transport.
 	s.cfg, _ = nile44(t)

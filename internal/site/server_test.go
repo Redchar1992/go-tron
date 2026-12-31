@@ -2,6 +2,7 @@ package site
 
 import (
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -220,5 +221,49 @@ func TestSiteWalletJSON(t *testing.T) {
 
 	if got := decodeAddressShort(defaultEnergyPoolB58); got != "TCrDi8…WvoN" {
 		t.Fatalf("visible witness %s", got)
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestWalletResponseLimit(t *testing.T) {
+	// A valid JSON prefix must not hide additional bytes past the limit.
+	body := "{}" + strings.Repeat(" ", (16<<20)-2)
+	s := NewServer(Config{HTTPClient: &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}})
+	const path = "/wallet/getblockbynum"
+	got, err := s.postHTTPBytes(t.Context(), path, nil)
+	if err != nil || len(got) != len(body) {
+		t.Fatalf("at limit: read %d bytes, err %v", len(got), err)
+	}
+	body += "x"
+	if got, err := s.postHTTPBytes(t.Context(), path, nil); err == nil || !strings.Contains(err.Error(), "exceeds") || got != nil {
+		t.Fatalf("over limit: read %d bytes, err %v", len(got), err)
+	}
+}
+
+func TestCachedRemoteHeadConcurrentFallback(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	first := true
+	s := NewServer(Config{RemoteNile: "http://nile.test", HTTPClient: &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		if first {
+			first = false
+			close(started)
+			<-release
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"block_header":{"raw_data":{"number":12}}}`))}, nil
+	})}})
+	s.remoteHead = 10
+	fallback := make(chan int64, 1)
+	go func() { fallback <- s.cachedRemoteHead(t.Context()) }()
+	<-started
+	refreshed := s.cachedRemoteHead(t.Context())
+	close(release)
+	if got := <-fallback; got != 10 || refreshed != 12 || s.cachedRemoteHead(t.Context()) != 12 {
+		t.Fatalf("fallback %d, refreshed %d", got, refreshed)
 	}
 }

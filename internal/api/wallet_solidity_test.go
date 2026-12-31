@@ -83,7 +83,12 @@ func TestWalletSolidityHTTP(t *testing.T) {
 	b.tx = nil
 	walletRequest(t, s, prefix+paths[3], "", 404)
 	walletRequest(t, s, prefix+paths[4], "", 200, "{}")
-	walletRequest(t, s, prefix+paths[6], "", 404)
+	for _, path := range paths[6:] {
+		walletRequest(t, s, prefix+path, "", 404)
+		b.err = ErrSolidTxIndexIncomplete
+		walletRequest(t, s, prefix+path, "", 503)
+		b.err = nil
+	}
 	b.anchor.GenesisID[31] ^= 1
 	for _, path := range paths[3:] {
 		walletRequest(t, s, prefix+path, "", 502)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Redchar1992/go-tron/internal/actuator"
+	"github.com/Redchar1992/go-tron/internal/api"
 	"github.com/Redchar1992/go-tron/internal/db"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
 )
@@ -69,7 +70,7 @@ func TestSampleSolidBalance(t *testing.T) {
 			t.Fatalf("solid receipt %v, error %v", row, err)
 		}
 		row, h, err = m.ReadVerifiedNileSolidTransaction(actuator.TxID(second.Transactions[0]), false)
-		if err != nil || row != nil || h.ID != head.ID {
+		if err != api.ErrSolidTxIndexIncomplete || row != nil || h.ID != head.ID {
 			t.Fatalf("head transaction at solid %v, error %v", row, err)
 		}
 		got, err := m.SampleSolidBalance()

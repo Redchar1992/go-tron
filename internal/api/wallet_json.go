@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -32,14 +31,12 @@ func walletFormat(r *http.Request) walletJSON {
 	}
 }
 
-// getnowblock and listwitnesses have no selector.
+// Both servlets use request.getParameter even for POST. Query parameters
+// precede form values, and JSON bodies don't supply servlet parameters.
 func walletListFormat(r *http.Request) walletJSON {
 	f := walletFormat(r)
-	if r.Method == http.MethodPost && r.Body != nil && !r.URL.Query().Has("visible") {
-		var body struct{ Visible bool }
-		if json.NewDecoder(r.Body).Decode(&body) == nil {
-			f.visible = body.Visible
-		}
+	if r.Method == http.MethodPost && !r.URL.Query().Has("visible") && r.ParseForm() == nil {
+		f.visible = strings.EqualFold(r.PostForm.Get("visible"), "true")
 	}
 	return f
 }

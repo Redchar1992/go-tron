@@ -98,7 +98,7 @@ func (m *Manager) ReadVerifiedNileSolidAccount(addr []byte) (*core.Account, api.
 	if err != nil {
 		return nil, h, err
 	}
-	a, err := st.Accounts.Get(addr)
+	a, err := walletAccount(st, addr, h.Header)
 	if err == db.ErrNotFound {
 		return nil, h, nil
 	}
@@ -139,7 +139,10 @@ func (m *Manager) ReadVerifiedNileSolidTransaction(id []byte, receipt bool) (*ap
 	}
 	row, err := st.DB.Get(key)
 	if err == db.ErrNotFound {
-		return nil, h, nil
+		// solidSessionLocked only serves imported ledgers. The tip pins the
+		// session, but imports can omit legacy rows and have no proof of
+		// continuous transaction indexing from genesis.
+		return nil, h, api.ErrSolidTxIndexIncomplete
 	}
 	if err != nil {
 		return nil, h, err

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 
 	"github.com/Redchar1992/go-tron/internal/actuator"
@@ -11,6 +12,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// ErrSolidTxIndexIncomplete indicates a miss without proof of non-membership.
+// Like other solid read failures it maps to 503, never 404.
+var ErrSolidTxIndexIncomplete = errors.New("incomplete solid transaction index coverage")
 
 // VerifiedSolidStateReader must pin the verified session, including the index and any
 // resource properties, until both the detached result and anchor are read.

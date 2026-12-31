@@ -579,26 +579,26 @@ func (s *Server) cachedRemoteHead(ctx context.Context) int64 {
 		return 0
 	}
 	s.remoteMu.Lock()
-	if s.remoteHead > 0 && time.Since(s.remoteFetched) < 6*time.Second {
-		v := s.remoteHead
-		s.remoteMu.Unlock()
-		return v
-	}
+	cached := s.remoteHead
+	fresh := cached > 0 && time.Since(s.remoteFetched) < 6*time.Second
 	s.remoteMu.Unlock()
+	if fresh {
+		return cached
+	}
 
 	url := strings.TrimRight(s.cfg.RemoteNile, "/") + "/wallet/getnowblock"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte("{}")))
 	if err != nil {
-		return 0
+		return cached
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return s.remoteHead
+		return cached
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return s.remoteHead
+		return cached
 	}
 	var payload struct {
 		BlockHeader struct {
@@ -608,7 +608,7 @@ func (s *Server) cachedRemoteHead(ctx context.Context) int64 {
 		} `json:"block_header"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&payload); err != nil {
-		return s.remoteHead
+		return cached
 	}
 	if payload.BlockHeader.RawData.Number > 0 {
 		s.remoteMu.Lock()
@@ -617,8 +617,10 @@ func (s *Server) cachedRemoteHead(ctx context.Context) int64 {
 		s.remoteMu.Unlock()
 		return payload.BlockHeader.RawData.Number
 	}
-	return s.remoteHead
+	return cached
 }
+
+const walletResponseLimit = 16 << 20
 
 func (s *Server) postHTTPBytes(ctx context.Context, path string, body any) ([]byte, error) {
 	var payload []byte
@@ -640,12 +642,15 @@ func (s *Server) postHTTPBytes(ctx context.Context, path string, body any) ([]by
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, walletResponseLimit+1))
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("upstream %s returned HTTP %d", path, resp.StatusCode)
+	}
+	if len(data) > walletResponseLimit {
+		return nil, fmt.Errorf("upstream %s response exceeds %d bytes", path, walletResponseLimit)
 	}
 	return data, nil
 }
