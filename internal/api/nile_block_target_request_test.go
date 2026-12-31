@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/config"
@@ -130,7 +129,7 @@ func blockResult80(t *testing.T, w *httptest.ResponseRecorder, status int, want 
 	height := int64(-1)
 	if w.Code == 200 {
 		got = new(core.Block)
-		if protojson.Unmarshal(w.Body.Bytes(), got) != nil || got.GetBlockHeader().GetRawData() == nil {
+		if decodeWalletResponse(w.Body.Bytes(), got) != nil || got.GetBlockHeader().GetRawData() == nil {
 			t.Fatalf("invalid response block %s", w.Body)
 		}
 		raw := got.GetBlockHeader().GetRawData()

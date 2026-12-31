@@ -859,11 +859,11 @@ func (m *Manager) removePending(txs []*core.Transaction) {
 func (m *Manager) Account(addr []byte) (*core.Account, error) {
 	m.chainMu.RLock()
 	defer m.chainMu.RUnlock()
-	a, err := m.state.Accounts.Get(addr)
-	if err != nil {
-		return nil, err
+	var header *core.BlockHeaderRaw
+	if head := m.headUnsafe(); head != nil {
+		header = head.Block.GetBlockHeader().GetRawData()
 	}
-	return proto.Clone(a).(*core.Account), nil
+	return walletAccount(m.state, addr, header)
 }
 
 // TransactionByID searches the retained canonical ancestry for a transaction id and
@@ -918,6 +918,10 @@ func (m *Manager) TransactionInfoWithHeaderByID(id []byte) (*core.TransactionInf
 	if err != nil {
 		return nil, nil, err
 	}
+	return retainedReceipt(tx, containing, id)
+}
+
+func retainedReceipt(tx *core.Transaction, containing *core.Block, id []byte) (*core.TransactionInfo, *core.BlockHeaderRaw, error) {
 	if !matchesRetainedReceiptBlock(tx, containing, id) {
 		return nil, nil, errInvalidRetainedReceipt
 	}

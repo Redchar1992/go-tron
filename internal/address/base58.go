@@ -61,13 +61,13 @@ func checksum(payload []byte) []byte {
 	return crypto.Sha256(crypto.Sha256(payload))[:4]
 }
 
-// b58CheckEncode appends a 4-byte double-sha256 checksum and base58-encodes.
-func b58CheckEncode(payload []byte) string {
+// EncodeBase58Check appends a 4-byte double-sha256 checksum and base58-encodes.
+func EncodeBase58Check(payload []byte) string {
 	return b58Encode(append(append([]byte(nil), payload...), checksum(payload)...))
 }
 
-// b58CheckDecode base58-decodes and verifies the trailing 4-byte checksum.
-func b58CheckDecode(s string) ([]byte, error) {
+// DecodeBase58Check base58-decodes and verifies the trailing 4-byte checksum.
+func DecodeBase58Check(s string) ([]byte, error) {
 	dec, err := b58Decode(s)
 	if err != nil {
 		return nil, err

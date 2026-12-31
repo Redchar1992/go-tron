@@ -11,7 +11,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/block"
@@ -57,7 +56,7 @@ func query47(t *testing.T, s *Server, q walletTarget47, before ...func()) wallet
 	out := walletReply47{httpCode: r.Code, httpBody: r.Body.String()}
 	if r.Code == 200 {
 		out.jsonBlock = new(core.Block)
-		if err := protojson.Unmarshal(r.Body.Bytes(), out.jsonBlock); err != nil {
+		if err := decodeWalletResponse(r.Body.Bytes(), out.jsonBlock); err != nil {
 			t.Fatalf("native JSON: %v", err)
 		}
 	}

@@ -13,8 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"google.golang.org/protobuf/encoding/protojson"
-
 	"github.com/Redchar1992/go-tron/internal/address"
 	"github.com/Redchar1992/go-tron/internal/config"
 	"github.com/Redchar1992/go-tron/internal/db"
@@ -92,7 +90,7 @@ func (f *accountRequestFixture78) probe(t *testing.T, req accountHTTPRequest78, 
 	}
 	if status == 200 {
 		a := new(core.Account)
-		if protojson.Unmarshal(w.Body.Bytes(), a) != nil || hex.EncodeToString(a.GetAddress()) != id || a.GetBalance() != balance {
+		if decodeWalletResponse(w.Body.Bytes(), a) != nil || hex.EncodeToString(a.GetAddress()) != id || a.GetBalance() != balance {
 			t.Errorf("wrong account: %s", w.Body.String())
 		}
 		if balance == 0 && bytes.Contains(w.Body.Bytes(), []byte("\"balance\"")) {
@@ -246,7 +244,7 @@ func TestNileAccountRequestBodyLimit78(t *testing.T) {
 		}
 		if wantReads == 1 {
 			a := new(core.Account)
-			if protojson.Unmarshal(w.Body.Bytes(), a) != nil || a.GetBalance() != 123 || !bytes.Equal(a.Address, f.a.Bytes()) {
+			if decodeWalletResponse(w.Body.Bytes(), a) != nil || a.GetBalance() != 123 || !bytes.Equal(a.Address, f.a.Bytes()) {
 				t.Fatal("valid body at the limit lost its selected account")
 			}
 		}
@@ -296,7 +294,7 @@ func TestNileAccountRequestViewAndLegacy78(t *testing.T) {
 	w := f.request(t, accountHTTPRequest78{"POST", "?address=" + b, body, "text/plain"})
 	out := new(core.Account)
 	t.Logf("legacy status=%d body=%s", w.Code, strings.TrimSpace(w.Body.String()))
-	if w.Code != 200 || protojson.Unmarshal(w.Body.Bytes(), out) != nil ||
+	if w.Code != 200 || decodeWalletResponse(w.Body.Bytes(), out) != nil ||
 		!bytes.Equal(out.Address, f.b.Bytes()) || out.Balance != 456 ||
 		f.source.headReads != oldView || !slices.Equal(f.keys[oldKeys:], []string{b}) ||
 		!slices.Equal(f.source.lookupIDs, []string{b}) {

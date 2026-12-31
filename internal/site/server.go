@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"embed"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -401,7 +399,10 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 		balSun := parseAnyInt64(acct["balance"])
 		balTrx := fmt.Sprintf("%.2f TRX", float64(balSun)/1e6)
 		trc10Count := 0
-		if m, ok := acct["assetV2"].(map[string]any); ok {
+		switch m := acct["assetV2"].(type) {
+		case []any:
+			trc10Count = len(m)
+		case map[string]any:
 			trc10Count = len(m)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -578,26 +579,26 @@ func (s *Server) cachedRemoteHead(ctx context.Context) int64 {
 		return 0
 	}
 	s.remoteMu.Lock()
-	if s.remoteHead > 0 && time.Since(s.remoteFetched) < 6*time.Second {
-		v := s.remoteHead
-		s.remoteMu.Unlock()
-		return v
-	}
+	cached := s.remoteHead
+	fresh := cached > 0 && time.Since(s.remoteFetched) < 6*time.Second
 	s.remoteMu.Unlock()
+	if fresh {
+		return cached
+	}
 
 	url := strings.TrimRight(s.cfg.RemoteNile, "/") + "/wallet/getnowblock"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte("{}")))
 	if err != nil {
-		return 0
+		return cached
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return s.remoteHead
+		return cached
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return s.remoteHead
+		return cached
 	}
 	var payload struct {
 		BlockHeader struct {
@@ -607,7 +608,7 @@ func (s *Server) cachedRemoteHead(ctx context.Context) int64 {
 		} `json:"block_header"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&payload); err != nil {
-		return s.remoteHead
+		return cached
 	}
 	if payload.BlockHeader.RawData.Number > 0 {
 		s.remoteMu.Lock()
@@ -616,8 +617,10 @@ func (s *Server) cachedRemoteHead(ctx context.Context) int64 {
 		s.remoteMu.Unlock()
 		return payload.BlockHeader.RawData.Number
 	}
-	return s.remoteHead
+	return cached
 }
+
+const walletResponseLimit = 16 << 20
 
 func (s *Server) postHTTPBytes(ctx context.Context, path string, body any) ([]byte, error) {
 	var payload []byte
@@ -639,12 +642,15 @@ func (s *Server) postHTTPBytes(ctx context.Context, path string, body any) ([]by
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, walletResponseLimit+1))
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("upstream %s returned HTTP %d", path, resp.StatusCode)
+	}
+	if len(data) > walletResponseLimit {
+		return nil, fmt.Errorf("upstream %s response exceeds %d bytes", path, walletResponseLimit)
 	}
 	return data, nil
 }
@@ -655,8 +661,13 @@ func (s *Server) postHTTPMap(ctx context.Context, path string, body any) (map[st
 		return nil, err
 	}
 	var out map[string]any
-	if err := json.Unmarshal(data, &out); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
 		return nil, err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, errors.New("unexpected trailing wallet response data")
 	}
 	return out, nil
 }
@@ -761,6 +772,9 @@ func parseHexInt64(h string) (int64, error) {
 
 func parseAnyInt64(v any) int64 {
 	switch t := v.(type) {
+	case json.Number:
+		n, _ := t.Int64()
+		return n
 	case float64:
 		return int64(t)
 	case int64:
@@ -811,12 +825,6 @@ func decodeAddressShort(v any) string {
 	}
 	if len(s) == 42 && strings.HasPrefix(s, "41") {
 		return "0x" + s[2:8] + "…" + s[len(s)-4:]
-	}
-	if b, err := base64.StdEncoding.DecodeString(s); err == nil && len(b) >= 20 {
-		hx := hex.EncodeToString(b)
-		if len(hx) >= 12 {
-			return "0x" + hx[len(hx)-40:len(hx)-34] + "…" + hx[len(hx)-4:]
-		}
 	}
 	if len(s) > 12 {
 		return s[:6] + "…" + s[len(s)-4:]

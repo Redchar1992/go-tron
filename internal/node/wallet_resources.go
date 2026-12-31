@@ -10,6 +10,7 @@ import (
 	"github.com/Redchar1992/go-tron/internal/db"
 	apiProto "github.com/Redchar1992/go-tron/internal/proto/api"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
+	"github.com/Redchar1992/go-tron/internal/state"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -33,7 +34,11 @@ func (m *Manager) LocalAccountResourceAtHead(addr []byte) (*apiProto.AccountReso
 	if err != nil || h.Header == nil {
 		return nil, h, err
 	}
-	a, err := m.state.Accounts.Get(addr)
+	return walletAccountResource(m.state, addr, h)
+}
+
+func walletAccountResource(st *state.State, addr []byte, h api.WalletResourceHead) (*apiProto.AccountResourceMessage, api.WalletResourceHead, error) {
+	a, err := st.Accounts.Get(addr)
 	if err == db.ErrNotFound {
 		return nil, h, nil
 	}
@@ -43,7 +48,7 @@ func (m *Manager) LocalAccountResourceAtHead(addr []byte) (*apiProto.AccountReso
 	if !bytes.Equal(a.GetAddress(), addr) || a.GetBalance() < 0 {
 		return nil, h, errors.New("invalid resource account")
 	}
-	result, err := actuator.AccountResource(m.state, a)
+	result, err := actuator.AccountResource(st, a)
 	return result, h, err
 }
 

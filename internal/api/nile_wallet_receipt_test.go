@@ -16,7 +16,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/config"
@@ -44,7 +43,7 @@ func queryReceipt51(t *testing.T, s *Server, id []byte, before ...func()) native
 	reply := nativeReceiptReply51{httpCode: w.Code, body: w.Body.String()}
 	if w.Code == 200 {
 		reply.json = new(core.TransactionInfo)
-		if err := protojson.Unmarshal(w.Body.Bytes(), reply.json); err != nil {
+		if err := decodeWalletResponse(w.Body.Bytes(), reply.json); err != nil {
 			t.Fatalf("native JSON: %v", err)
 		}
 	}

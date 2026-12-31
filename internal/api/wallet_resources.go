@@ -3,18 +3,12 @@ package api
 import (
 	"bytes"
 	"encoding/hex"
-	"encoding/json"
-	"maps"
 	"net/http"
-	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/Redchar1992/go-tron/internal/block"
 	apiProto "github.com/Redchar1992/go-tron/internal/proto/api"
 	core "github.com/Redchar1992/go-tron/internal/proto/core"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/proto"
 )
 
 // WalletResourceHead is captured under the same chain lock as the data.
@@ -29,7 +23,7 @@ type resourceReader interface {
 	LocalChainParametersAtHead() (*core.ChainParameters, WalletResourceHead, error)
 }
 
-func (s *Server) readWalletResources(w http.ResponseWriter, read func(resourceReader) (any, WalletResourceHead, error)) {
+func (s *Server) readWalletResources(w http.ResponseWriter, f walletJSON, read func(resourceReader) (proto.Message, WalletResourceHead, error)) {
 	q, failure := s.walletAccountReader()
 	if failure != nil {
 		writeAPIError(w, failure.httpCode, failure.message)
@@ -60,55 +54,12 @@ func (s *Server) readWalletResources(w http.ResponseWriter, read func(resourceRe
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, data)
-}
-
-func walletInt64AsString(r *http.Request) bool {
-	return r.Method == http.MethodGet && strings.EqualFold(r.URL.Query().Get("int64_as_string"), "true")
-}
-
-func resourceInt64(value int64, asString bool) any {
-	if asString {
-		return strconv.FormatInt(value, 10)
-	}
-	return value
-}
-
-// java-tron's JsonFormat renders protobuf maps as repeated entry messages.
-// Keep the asset order deterministic.
-type assetNetEntry struct {
-	Key   string `json:"key"`
-	Value any    `json:"value"`
-}
-
-func assetNetEntries(values map[string]int64, asString bool) []assetNetEntry {
-	out := make([]assetNetEntry, 0, len(values))
-	for _, k := range slices.Sorted(maps.Keys(values)) {
-		out = append(out, assetNetEntry{k, resourceInt64(values[k], asString)})
-	}
-	return out
-}
-
-func accountResourceJSON(msg *apiProto.AccountResourceMessage, asString bool) map[string]any {
-	out := make(map[string]any)
-	// Range visits populated fields only, preserving proto3 zero omission.
-	msg.ProtoReflect().Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-		if field.Kind() == protoreflect.Int64Kind {
-			out[string(field.Name())] = resourceInt64(value.Int(), asString)
-		}
-		return true
-	})
-	if len(msg.AssetNetUsed) > 0 {
-		out["assetNetUsed"] = assetNetEntries(msg.AssetNetUsed, asString)
-	}
-	if len(msg.AssetNetLimit) > 0 {
-		out["assetNetLimit"] = assetNetEntries(msg.AssetNetLimit, asString)
-	}
-	return out
+	f.write(w, data)
 }
 
 func (s *Server) handleAccountResource(w http.ResponseWriter, r *http.Request) {
-	addr, invalid := parseHTTPAccountTarget(r, true)
+	f := walletFormat(r)
+	addr, invalid := f.parseHTTPAccountTarget(r, true)
 	if invalid != nil {
 		if invalid.httpCode == http.StatusMethodNotAllowed {
 			w.Header().Set("Allow", "GET, POST")
@@ -116,13 +67,9 @@ func (s *Server) handleAccountResource(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, invalid.httpCode, invalid.message)
 		return
 	}
-	s.readWalletResources(w, func(reader resourceReader) (any, WalletResourceHead, error) {
-		msg, head, err := reader.LocalAccountResourceAtHead(addr)
-		if msg == nil || err != nil {
-			// A verified absent account is an empty object in GetAccountResourceServlet.
-			return struct{}{}, head, err
-		}
-		return accountResourceJSON(msg, walletInt64AsString(r)), head, nil
+	s.readWalletResources(w, f, func(reader resourceReader) (proto.Message, WalletResourceHead, error) {
+		// A typed nil for a verified absent account projects to an empty object.
+		return reader.LocalAccountResourceAtHead(addr)
 	})
 }
 
@@ -132,14 +79,7 @@ func (s *Server) handleChainParameters(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusMethodNotAllowed, "chain parameters require GET or POST")
 		return
 	}
-	s.readWalletResources(w, func(reader resourceReader) (any, WalletResourceHead, error) {
-		params, head, err := reader.LocalChainParametersAtHead()
-		if err != nil || !walletInt64AsString(r) {
-			return params, head, err
-		}
-		// ChainParameters has no maps, so standard protobuf JSON already
-		// provides the requested string encoding for int64 values.
-		raw, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(params)
-		return json.RawMessage(raw), head, err
+	s.readWalletResources(w, walletFormat(r), func(reader resourceReader) (proto.Message, WalletResourceHead, error) {
+		return reader.LocalChainParametersAtHead()
 	})
 }

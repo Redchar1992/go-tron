@@ -14,7 +14,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Redchar1992/go-tron/internal/config"
@@ -58,7 +57,7 @@ func httpNow56(t *testing.T, s *Server) nowHead56Reply {
 	reply := nowHead56Reply{http: rec.Code, body: rec.Body.String()}
 	if rec.Code == http.StatusOK {
 		reply.block = new(core.Block)
-		if err := protojson.Unmarshal(rec.Body.Bytes(), reply.block); err != nil {
+		if err := decodeWalletResponse(rec.Body.Bytes(), reply.block); err != nil {
 			t.Fatalf("bad native response: %v", err)
 		}
 	} else {

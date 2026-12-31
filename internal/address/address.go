@@ -66,7 +66,7 @@ func FromPublicKey(pub []byte) (Address, error) {
 
 // FromBase58 decodes a Base58Check ("T...") address and validates it.
 func FromBase58(s string) (Address, error) {
-	payload, err := b58CheckDecode(s)
+	payload, err := DecodeBase58Check(s)
 	if err != nil {
 		return Address{}, err
 	}
@@ -83,7 +83,7 @@ func (a Address) Hash() []byte { return append([]byte(nil), a[1:]...) }
 func (a Address) Hex() string { return hex.EncodeToString(a[:]) }
 
 // Base58 returns the Base58Check ("T...") form.
-func (a Address) Base58() string { return b58CheckEncode(a[:]) }
+func (a Address) Base58() string { return EncodeBase58Check(a[:]) }
 
 // String returns the Base58Check form.
 func (a Address) String() string { return a.Base58() }

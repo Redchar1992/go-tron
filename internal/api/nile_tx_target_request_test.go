@@ -136,7 +136,7 @@ func (f *txTargetFixture79) response(t *testing.T, path string, w *httptest.Resp
 		} else {
 			message = new(core.TransactionInfo)
 		}
-		if err := protojson.Unmarshal(w.Body.Bytes(), message); err != nil {
+		if err := decodeWalletResponse(w.Body.Bytes(), message); err != nil {
 			t.Fatal(err)
 		}
 		switch out := message.(type) {
@@ -250,7 +250,7 @@ func TestNileTxTargetFormats79(t *testing.T) {
 				t.Run(c.name, func(t *testing.T) {
 					// Compare each positive format to the unchanged old decoder;
 					// protojson's own padding rules determine what it accepts.
-					id, err := parseBytesParam(httptest.NewRequest("POST", path, strings.NewReader(c.body)), 32)
+					id, err := (&walletJSON{}).parseBytesParam(httptest.NewRequest("POST", path, strings.NewReader(c.body)), 32)
 					if err != nil || hex.EncodeToString(id) != c.want {
 						t.Fatalf("not a compatible fixture: %x %v", id, err)
 					}

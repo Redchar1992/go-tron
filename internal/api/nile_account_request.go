@@ -26,13 +26,9 @@ var (
 	errAccountRequestShape  = errors.New("invalid account request object")
 )
 
-func parseNileHTTPAccountTarget(r *http.Request) ([]byte, *walletAccountFailure) {
-	return parseHTTPAccountTarget(r, false)
-}
-
 // Only getaccountresource accepts form submissions. Both POST formats use
 // the same address validation and reject targets supplied in the query.
-func parseHTTPAccountTarget(r *http.Request, allowForm bool) ([]byte, *walletAccountFailure) {
+func (f *walletJSON) parseHTTPAccountTarget(r *http.Request, allowForm bool) ([]byte, *walletAccountFailure) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		return nil, accountRequestMethod
 	}
@@ -114,6 +110,7 @@ func parseHTTPAccountTarget(r *http.Request, allowForm bool) ([]byte, *walletAcc
 	if err != nil {
 		return nil, walletAccountBadAddress
 	}
+	f.visible = visible
 	return addr.Bytes(), nil
 }
 

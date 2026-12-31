@@ -109,8 +109,8 @@ func TestMainnetAccountAndChainIDEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &acctResp); err != nil {
 		t.Fatal(err)
 	}
-	if got := acctResp["balance"]; got != "440924237" {
-		t.Fatalf("/wallet/getaccount balance = %v, want \"440924237\" (body=%s)", got, rec.Body.String())
+	if got := acctResp["balance"]; got != float64(440924237) {
+		t.Fatalf("/wallet/getaccount balance = %v, want 440924237 (body=%s)", got, rec.Body.String())
 	}
 
 	// 2. JSON-RPC eth_chainId, eth_getBalance, and eth_getBlockByNumber(0) must succeed for Mainnet.
