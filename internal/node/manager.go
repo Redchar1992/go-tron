@@ -1311,7 +1311,28 @@ func (m *Manager) scheduledWitnessesUnsafe() ([][]byte, error) {
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		return nil, err
 	}
-	return m.activeWitnessesUnsafe()
+	opt, _, err := m.state.Properties.GetInt64([]byte("CONSENSUS_LOGIC_OPTIMIZATION"))
+	if err != nil {
+		return nil, err
+	}
+	var ranked []*core.Witness
+	if err := m.state.Witnesses.Each(func(w *core.Witness) error {
+		if w != nil && len(w.GetAddress()) > 0 {
+			ranked = append(ranked, w)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	consensus.SortNativeWitnesses(ranked, opt == 1)
+	if len(ranked) > consensus.MaxActiveWitnesses {
+		ranked = ranked[:consensus.MaxActiveWitnesses]
+	}
+	out := make([][]byte, len(ranked))
+	for i, w := range ranked {
+		out[i] = append([]byte(nil), w.GetAddress()...)
+	}
+	return out, nil
 }
 
 func (m *Manager) runMaintenanceUnsafe(parentHeight int64) error {

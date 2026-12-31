@@ -115,3 +115,59 @@ func TestGenesisForkVotes(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+func TestGenesisForkVotes27thSeatTie(t *testing.T) {
+	const start = 1_700_000_000_000
+	cfg := &genesis.Config{Timestamp: start, ParentHash: "00"}
+	// 26 witnesses with strictly higher votes, plus 2 tied candidates competing for seat 27.
+	for i := range 26 {
+		a := address.Address{0: 0x41, 20: byte(i + 1)}
+		cfg.Witnesses = append(cfg.Witnesses, genesis.Witness{Address: a.Base58(), VoteCount: int64(100 - i)})
+	}
+	low := address.Address{0: 0x41, 20: 0x30}
+	high := address.Address{0: 0x41, 20: 0x31}
+	cfg.Witnesses = append(cfg.Witnesses,
+		genesis.Witness{Address: low.Base58(), VoteCount: 1},
+		genesis.Witness{Address: high.Base58(), VoteCount: 1},
+	)
+	m := NewManager(db.NewDatabase(db.NewMemKV()), 0)
+	if err := m.InitGenesis(cfg); err != nil {
+		t.Fatal(err)
+	}
+	props := m.State().Properties
+	// Under CONSENSUS_LOGIC_OPTIMIZATION=1, java-tron breaks ties by descending address bytes,
+	// so `high` wins the 27th seat (unlike ascending ElectActiveWitnesses).
+	if err := props.PutInt64([]byte("CONSENSUS_LOGIC_OPTIMIZATION"), 1); err != nil {
+		t.Fatal(err)
+	}
+	ts := int64(start)
+	pushAddr := func(version int32, addr []byte) {
+		t.Helper()
+		ts += 3000
+		head := m.Head()
+		b := mkBlock(t, head.Num+1, head.ID, ts)
+		b.BlockHeader.RawData.Version = version
+		b.BlockHeader.RawData.WitnessAddress = addr
+		if err := m.PushBlock(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// First 18 active witnesses vote v37.
+	for i := range 18 {
+		a := address.Address{0: 0x41, 20: byte(i + 1)}
+		pushAddr(37, a[:])
+	}
+	if ok, err := props.TVMSelfDestructChecks(); err != nil || ok {
+		t.Fatalf("expected v37 inactive after 18 votes, got %t, %v", ok, err)
+	}
+	// Tied loser `low` must NOT count as the decisive 19th vote.
+	pushAddr(37, low[:])
+	if ok, err := props.TVMSelfDestructChecks(); err != nil || ok {
+		t.Fatalf("expected excluded tie loser not to activate v37, got %t, %v", ok, err)
+	}
+	// Tied winner `high` holds the 27th seat and must activate v37.
+	pushAddr(37, high[:])
+	if ok, err := props.TVMSelfDestructChecks(); err != nil || !ok {
+		t.Fatalf("expected native tie winner at seat 27 to activate v37, got %t, %v", ok, err)
+	}
+}
