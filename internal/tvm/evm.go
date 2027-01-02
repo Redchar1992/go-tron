@@ -133,9 +133,15 @@ func (evm *EVM) doCall(in *interpreter, sc *scope, kind callKind, to []byte,
 		return err
 	}
 
-	// Depth or insufficient balance: the call does not run; push 0, energy untouched.
+	// Depth or insufficient balance: the call does not run; push 0 and refund the
+	// call stipend (java-tron Program.callToAddress / callToPrecompiledAddress
+	// refund msg.getEnergy(), which includes STIPEND_CALL for value-bearing calls,
+	// while childGas itself was not yet deducted from in.meter).
 	if evm.depth >= maxCallDepth ||
 		(transfersValue && evm.spendableBalance(sc.contract.Self).Lt(value)) {
+		if transfersValue {
+			in.meter.restore(stipendCall)
+		}
 		sc.returnData = nil
 		return sc.stack.push(uint256.Int{})
 	}
@@ -264,6 +270,9 @@ func (evm *EVM) doCallToken(in *interpreter, sc *scope, to []byte,
 	}
 
 	if evm.depth >= maxCallDepth {
+		if transfersValue {
+			in.meter.restore(stipendCall)
+		}
 		sc.returnData = nil
 		return sc.stack.push(uint256.Int{})
 	}
@@ -271,6 +280,9 @@ func (evm *EVM) doCallToken(in *interpreter, sc *scope, to []byte,
 	// Program.callToAddress: endowment must fit in signed int64 (BigInteger.longValueExact).
 	if !tokenValue.IsUint64() || tokenValue.Uint64() > math.MaxInt64 {
 		if evm.cfg.AllowConstantinople {
+			if transfersValue {
+				in.meter.restore(stipendCall)
+			}
 			return ErrTransferFailed
 		}
 		return ErrInvalidTokenID
@@ -300,6 +312,9 @@ func (evm *EVM) doCallToken(in *interpreter, sc *scope, to []byte,
 		}
 	}
 	if senderBal < endowment {
+		if transfersValue {
+			in.meter.restore(stipendCall)
+		}
 		sc.returnData = nil
 		return sc.stack.push(uint256.Int{})
 	}
